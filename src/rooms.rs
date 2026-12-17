@@ -109,7 +109,7 @@ pub fn study(c: &mut Canvas, g: &Game, t: f32) {
     tiles(c, 222, [0x513433, 0x825042, 0x945f48]);
     window(c, g.c.cases, t);
     // Fitted shelves, hanging nameplate and pigeonholes.
-    for &(l, r, y) in &crate::room::surfaces(Room::Study)[1..] {
+    for &(l, r, y) in &crate::room::surfaces(Room::Study)[1..3] {
         c.r(l + 2, y + 5, r - l, 8, 0x5c382c);
         c.frame(l - 3, y, r - l + 6, 10, BROWN, WOOD);
         c.r(l - 1, y + 1, r - l + 2, 3, 0xe8a761);
@@ -156,12 +156,57 @@ pub fn study(c: &mut Canvas, g: &Game, t: f32) {
         }
     }
     // Brass nameplates and lit pips on the office cabinets track actual purchases.
-    for (i,&level) in g.c.levels.iter().enumerate(){
-        if level==0 {continue;}
-        let x=[16,102,456,542,102][i];let y=if i==4{179}else{157};
-        c.frame(x,y,80,16,BROWN,INK);
-        c.text(x+4,y+5,["Ruhe","Depot","Technik","Station","Büro"][i],PAPER);
-        for j in 0..3{c.dot(x+54+j*9,y+8,3,if j<level as i32{GOLD}else{SLATE});}
+    for (i, &level) in g.c.levels.iter().enumerate() {
+        if level == 0 {
+            continue;
+        }
+        let x = [16, 102, 456, 542, 16][i];
+        let y = [157, 195, 152, 188, 179][i];
+        c.frame(x, y, 80, 16, BROWN, INK);
+        c.text(
+            x + 4,
+            y + 5,
+            ["Ruhe", "Depot", "Technik", "Station", "Büro"][i],
+            PAPER,
+        );
+        for j in 0..3 {
+            c.dot(
+                x + 54 + j * 9,
+                y + 8,
+                3,
+                if j < level as i32 { GOLD } else { SLATE },
+            );
+        }
+    }
+    // Recessed bays. Their bottom lips follow the actual collision planes.
+    for &(l, r, y) in &crate::room::surfaces(Room::Study)[3..5] {
+        let top = 133;
+        c.frame(l - 6, top - 5, r - l + 12, y - top + 14, NIGHT, BROWN);
+        c.r(l - 2, top, r - l + 4, y - top, 0x342c32);
+        for k in 0..6 {
+            c.r(l + k, top + k, 1, y - top - k, 0x795044);
+            c.r(r - k, top + k, 1, y - top - k, 0x4b3331);
+        }
+        for k in 0..5 {
+            c.r(l + 5 - k, y - 5 + k, r - l - 10 + k * 2, 1, WOOD);
+        }
+        c.frame(l - 5, y, r - l + 10, 9, BROWN, 0x985a3d);
+        c.r(l - 3, y + 1, r - l + 6, 2, 0xfab75c);
+    }
+    // A brass rail fills with stamps and a new enamel plate for each project.
+    c.frame(14, 132, 77, 18, BROWN, INK);
+    for j in 0..5 {
+        let ink = if j < g.c.progress.stars { GOLD } else { STEEL };
+        c.cross(23 + j * 15, 141, 2, ink);
+    }
+    for j in 0..3 {
+        if g.c.progress.has(j) {
+            let x = 193 + j as i32 * 22;
+            c.frame(x, 167, 19, 24, NIGHT, WOOD);
+            c.r(x + 2, 169, 15, 20, [TEAL, RUST, STEEL][j]);
+            c.cross(x + 9, 179, 2, GOLD);
+            c.r(x + 4, 186, 11, 1, PAPER);
+        }
     }
     c.oval(329, 300, 285, 32, 0x57382f);
     for x in [75, 542] {
@@ -229,6 +274,30 @@ pub fn study(c: &mut Canvas, g: &Game, t: f32) {
             },
         );
     }
+    // Leather writing pad, raised monitor stand and reflection of the blinds.
+    for i in 0..26 {
+        c.r(
+            243 - i / 2,
+            222 + i,
+            99 + i,
+            1,
+            if i == 0 || i == 25 { INK } else { 0x336059 },
+        );
+    }
+    for i in 0..4 {
+        c.r(
+            331 + i * 23,
+            222 + i * 5,
+            59,
+            2,
+            if lit { 0xffca79 } else { WOOD },
+        );
+    }
+    c.oval(496, 241, 50, 5, 0x814630);
+    c.frame(451, 228, 86, 14, BROWN, WOOD);
+    c.r(453, 229, 82, 2, 0xffcb71);
+    c.frame(462, 233, 62, 7, NIGHT, 0x41323a);
+    c.r(470, 234, 43, 3, RULE);
     c.frame(28, 250, 585, 63, BROWN, 0x864532);
     c.r(30, 251, 581, 5, 0xe89c54);
     c.r(30, 257, 581, 3, 0x663530);
@@ -240,7 +309,9 @@ pub fn study(c: &mut Canvas, g: &Game, t: f32) {
     if lit && let Some(lamp) = g.scene().and_then(|s| s.pos(Kind::Lamp)) {
         let x = lamp.x as i32;
         if lamp.y < 242. && lamp.y > 168. && x > 44 && x < 593 {
+            c.oval(x - 5, 240, 54, 9, 0xdf9a44);
             c.oval(x - 5, 240, 45, 7, 0xf2bc69);
+            c.oval(x - 5, 238, 32, 4, 0xffd989);
         }
     }
     // Call slip pinned to the wall.
@@ -261,7 +332,15 @@ pub fn study(c: &mut Canvas, g: &Game, t: f32) {
     );
     c.text(211, 81, g.patient().name, INK);
     c.dash(211, 95, 109, RULE);
-    c.text(211, 104, &format!("Fixkosten {} $", g.c.bills()), WOOD);
+    c.text(
+        211,
+        104,
+        &format!(
+            "Fixkosten {} $",
+            g.c.bills() + if g.c.story.is_some() { 100 } else { 0 }
+        ),
+        WOOD,
+    );
     c.text(
         211,
         114,
@@ -352,10 +431,14 @@ pub fn operating(c: &mut Canvas, g: &Game, t: f32) {
     c.oval(358, 61, 13, 8, NIGHT);
     c.oval(358, 60, 10, 6, MINT);
     // Wall sockets and equipment shelf.
-    c.frame(447, 121, 165, 11, INK, STEEL);
-    c.r(449, 122, 160, 3, LIGHT);
-    c.frame(447, 189, 181, 9, INK, STEEL);
-    c.r(449, 190, 177, 3, LIGHT);
+    c.frame(423, 121, 214, 11, INK, STEEL);
+    c.r(425, 122, 210, 3, LIGHT);
+    c.frame(420, 189, 217, 9, INK, STEEL);
+    c.r(422, 190, 213, 3, LIGHT);
+    for x in [490, 565] {
+        c.r(x, 112, 3, 9, SLATE);
+        c.r(x, 180, 3, 9, SLATE);
+    }
     for x in [464, 605] {
         c.frame(x, 198, 9, 10, SLATE, SILVER);
     }
@@ -440,7 +523,7 @@ pub fn operating(c: &mut Canvas, g: &Game, t: f32) {
     if g.page == Page::Admission
         && let Some(s) = g.scene()
     {
-        let ready = s.in_place(g.primary(), g.order().is_none() && !g.training());
+        let ready = s.in_place(g.primary(), false);
         c.ring(319, 195, 16, INK);
         c.ring(319, 195, 15, if ready { MINT } else { GOLD });
         c.cross(319, 195, 2, if ready { TEAL } else { WOOD });
@@ -485,6 +568,8 @@ pub fn operating(c: &mut Canvas, g: &Game, t: f32) {
         } else {
             match g.order() {
                 Some(task) => task.kind().label(),
+                _ if g.is_film(g.c.cases) => "Röntgen erforderlich",
+                _ if g.special().is_some() => "Sonde erforderlich",
                 _ => "Befund mildert Schaden",
             }
         },
@@ -527,16 +612,24 @@ pub fn loose(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
         };
         match g.page {
             Page::Desk => {
-                mark(c, Kind::File, if g.parked.is_some(){"Fortsetzen"}else{"Fall öffnen"});
+                mark(
+                    c,
+                    Kind::File,
+                    if g.parked.is_some() {
+                        "Fortsetzen"
+                    } else {
+                        "Fall öffnen"
+                    },
+                );
+                if g.parked.is_none() && g.c.story.is_some() {
+                    mark(c, Kind::Terminal, "Aufträge");
+                }
                 if g.parked.is_none() && s.hint_time > 0. {
                     mark(c, Kind::Phone, "Anruf");
                 }
             }
             Page::Admission => {
                 mark(c, g.primary(), g.primary().label());
-                if !g.training() && g.order().is_none() {
-                    mark(c, Kind::Xray, "Röntgen");
-                }
             }
             Page::Work => {
                 if let Some(b) = &g.table {
@@ -551,7 +644,7 @@ pub fn loose(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
         && g.page == Page::Admission
         && let Some(index) = s.held().or_else(|| s.hover(p))
         && let Some((_, kind, at, _)) = s.objects().find(|it| it.0 == index)
-        && (kind == g.primary() || (g.order().is_none() && !g.training() && kind == Kind::Xray))
+        && kind == g.primary()
     {
         let path = ARM - at;
         let mut d = 24. + (t * 32.) % 11.;
@@ -561,15 +654,27 @@ pub fn loose(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
             c.dot(pt.x as i32, pt.y as i32, 1, GOLD);
             d += 11.;
         }
-        label = Some(
-            if s.in_place(g.primary(), g.order().is_none() && !g.training()) {
-                "Jetzt loslassen"
-            } else if s.dragging() {
-                "Langsam zum Kreuz"
-            } else {
-                "Klick oder zum Kreuz ziehen"
-            },
-        );
+        label = Some(if s.in_place(g.primary(), false) {
+            "Jetzt loslassen"
+        } else if s.dragging() {
+            "Langsam zum Kreuz"
+        } else {
+            "Klick oder zum Kreuz ziehen"
+        });
+    }
+    if g.page == Page::Desk
+        && !s.dragging()
+        && !g.training()
+        && let Some(i) = s.hover(cursor)
+        && let Some((_, kind, _, _)) = s.objects().find(|it| it.0 == i)
+    {
+        label = match kind {
+            Kind::Globe => Some("Projekte und Verlauf"),
+            Kind::Clock => Some("Schichtkasse öffnen"),
+            Kind::PenCup => Some("Personal und Geräte"),
+            Kind::Terminal | Kind::Keyboard if g.c.story.is_some() => Some("Ruf und Schwarzmarkt"),
+            _ => None,
+        };
     }
     props::draw(c, s, cursor, label);
 }

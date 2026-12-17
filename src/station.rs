@@ -187,7 +187,15 @@ pub fn draw(c: &mut crate::pixel::Canvas, g: &crate::game::Game, p: Vec2, time: 
                 .join(" + ")
         )
     } else {
-        if s.level>=3 {format!("Packe {} oder {} kg. Kombiniere frei.",s.target,s.target+1)}else{format!("Packe genau {} kg. Kombiniere die Pakete frei.", s.target)}
+        if s.level >= 3 {
+            format!(
+                "Packe {} oder {} kg. Kombiniere frei.",
+                s.target,
+                s.target + 1
+            )
+        } else {
+            format!("Packe genau {} kg. Kombiniere die Pakete frei.", s.target)
+        }
     };
     c.text(69, 40, &goal, INK);
     c.text(
@@ -204,7 +212,11 @@ pub fn draw(c: &mut crate::pixel::Canvas, g: &crate::game::Game, p: Vec2, time: 
     c.center(
         503,
         18,
-        &format!("{}   /   Reha {}",if care { "Nachttisch" } else { "Paketwaage" },g.rehab().0),
+        &format!(
+            "{}   /   Reha {}",
+            if care { "Nachttisch" } else { "Paketwaage" },
+            g.rehab().0
+        ),
         WHITE,
         1,
     );
@@ -340,7 +352,7 @@ pub fn draw(c: &mut crate::pixel::Canvas, g: &crate::game::Game, p: Vec2, time: 
         c.center(190, 246, &label, PAPER, 1);
     }
     let hint = if s.ready() {
-        "Prämie bezahlt. Mit 1 zur Rechnung."
+        "Prämie bezahlt. Zur Rechnung anklicken."
     } else if active.is_some() {
         "Erst anheben, dann nach rechts ziehen. Zum Ablegen rechts lösen."
     } else if s.extra {

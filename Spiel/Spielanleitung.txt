@@ -1,4 +1,4 @@
-ST. KLEMM    +    NACHTDIENST                         0.5
+ST. KLEMM    +    NACHTDIENST                         0.7
 ==========================================================
 
 Erst die ZIP vollständig entpacken. St-Klemm.exe im
@@ -8,13 +8,68 @@ kein Internet nötig.
 
 SCHNELLSTART
 
-5 im Titelmenü startet direkt die Spritzenübung.
+Spielen öffnet die Aufnahme. Alle Einträge sind direkt
+anklickbar. Neue Karriere führt zum Brief. Für das freie
+Spiel wählst du Arcade oder Realismus. Die Zahlentasten
+funktionieren weiterhin als optionale Kürzel.
 H zeigt am Tisch eine animierte Anleitung und pausiert
 die Behandlung. H oder ein Klick bringt dich zurück.
 F2 öffnet die Einstellungen für Lautstärke, Vollbild,
-Zielpfad und Lupe. Ein Klick wechselt den Wert.
+Zielpfad und Lupe. Klicke direkt auf den Lautstärkepegel.
 Esc schließt das Menü. M schaltet den Ton vorübergehend
 stumm. Die Einstellungen stehen in st-klemm.cfg.
+
+KARRIERE
+
+Erst den Brief bestätigen. In der Karriere gilt der Euro.
+Drei Fälle pro Nacht. Nach Miete, Gehalt und Strafen
+zieht der Gläubiger 100 € von Kasse und Schulden ab.
+Startschuld 10.000 €. Nach der letzten Rate bist du frei.
+
+Öffne vor dem ersten Fall den Rechner. Kasse und Mafia
+starten mit je 50 Ruf. Der Verdacht beginnt bei 0 und
+senkt mit jedem Punkt den Polizeiruf. Öffne Schwarzmarkt.
+Prüfe Foto, Namen und Fallnummer. Nimm die gewünschten
+Aufträge an. Esc führt über den Rechner ins Büro.
+
+  Krankenkasse   Fall behandeln und auf dem Beleg
+                 den markierten Bericht ausstellen.
+  Mafia          Vor der Untersuchung im OP Nulllicht wählen.
+                 Die violette Nulllicht-Variante ist
+                 fiktiv und endet tödlich für die Figur.
+                 Sie ersetzt die normale Behandlung.
+
+Je erledigtem Auftrag erhältst du sofort 15 Ruf bis zum
+Maximum von 100. Jeder offene Auftrag kostet morgens 5,
+auch wenn du ihn nicht angenommen hast. Bei weniger als
+20 Ruf bei Kasse oder Mafia, 100 Verdacht, verlorenem
+Klinikruf oder unbezahlter Rate ist die Karriere vorbei.
+Mit Sekretariat I schaltest du die Revision am PC frei.
+Sie kostet 35 € und senkt den Verdacht einmal pro Nacht
+um bis zu 15. Planst du einen Ausbau, prüfe die Kasse.
+
+NACHTZIELE UND PROJEKTE
+
+Klicke im Büro oben auf Projekte oder auf den Globus.
+Erfülle das angezeigte Ziel bei zwei Fällen. Du erhältst
+beim Abrechnen einmal 80 und einen Stern. Sterne bleiben
+beim Bauen erhalten. Die Preise gelten in Spielwährung.
+
+  Eillabor       1 Stern, 150. Befund für 24 Aufpreis
+                 sofort erhalten oder selbst messen.
+  Botendienst    2 Sterne, 240. Für 18 die Station
+                 abgeben. Vorteil ja, Prämie nein.
+  Meisterprüfung 4 Sterne, 380. Im OP zuschalten.
+                 Schwerere Ziele. Für 65 extra korrekt
+                 in 45 Sekunden abschließen und dabei
+                 mindestens 90 Prozent stabil bleiben.
+
+Am Morgen zeigt der Bericht die nächste Freigabe.
+Nächster Fall öffnet sofort den OP im bisherigen Dienst.
+Ins Büro führt zu Aufträgen und Käufen, Dienstwahl
+wechselt die Rolle. Tilgen zahlt den gezeigten Betrag
+sofort zusätzlich ab, höchstens 500 € pro Klick.
+Das Diagramm im Projektbuch zeigt die letzten sechs Salden.
 
 ERSTER DIENST
 
@@ -23,10 +78,10 @@ oder übe ein Werkzeug einzeln. F1 bringt dich zurück.
 In der geführten Schicht übst du erst Pflege, dann
 Verwaltung und kaufst einen Ausbau. Die 300 $ Startgeld
 gehören nur zur Übung. Die echte Schicht bleibt pausiert.
-Drücke Esc, um sie fortzusetzen.
+Mit F1 kehrst du zur vorherigen Ansicht zurück.
 
-Für den schnellen Einstieg im Titelmenü 1 für Arcade
-und danach 1 für Pflege wählen. Du sitzt im Arztbüro.
+Für den schnellen Einstieg in der Aufnahme Arcade
+und danach Pflege wählen. Du sitzt im Arztbüro.
 
 IM ARZTBÜRO
 
@@ -34,14 +89,17 @@ IM ARZTBÜRO
   Handy       Einen Anruf vom Schwarzmarkt annehmen.
   Koffer      Werkzeuge einmalig kalibrieren.
   Ausweis     Mia nach dem ersten Aufstieg einstellen.
-  Rechner     Personal, Werkbank und Anruf.
-  Taste 4     Kasse, Beschwerden und Klinikausbau.
+  Rechner     Karriere mit Kontakten und Aufträgen.
+              Im freien Spiel Personal und Werkbank.
+  Uhr         Kasse, Beschwerden und Klinikausbau.
+  Globus      Nachtziel, Projekte und Verlauf.
+  Stifte      Personal und Geräte.
   Lampe       Leselicht umschalten.
   Radio       Einen kurzen Jingle abspielen.
 
-Mit 3 kommst du in die Lobby. Dort kannst du die
-aufgerufene Person anklicken. Die Bücher öffnen die
-Übungen. Mit 2 geht es ins Büro.
+In der Lobby kannst du die aufgerufene Person
+anklicken. Die Bücher öffnen die Übungen.
+Über Ins Büro kommst du zurück.
 
 GEGENSTÄNDE UND WÜRFE
 
@@ -60,17 +118,18 @@ IM OP
 
 Schau auf die Anzeige links und auf das goldene Schild
 über dem passenden Gerät. Klicke es an oder ziehe es
-langsam zum markierten Kreuz. Mit 4 geht es zurück.
+langsam zum markierten Kreuz. Esc geht zurück.
 
 Bei Leuchtfieber oder heißen Flecken ist der Auftrag
-schon bekannt. Starte mit 1 oder nimm das angezeigte
-Werkzeug aus dem mittleren Regal rechts.
+schon bekannt. Nimm das angezeigte Werkzeug aus dem
+mittleren Regal rechts oder klicke auf seinen Namen.
 
-Für eine Untersuchung stehen zwei Geräte zur Wahl.
-1 wählt die Sonde für 12 $ in Arcade oder 20 $ in
-Realismus. 3 wählt das Röntgengerät für 6 $ mehr.
-Beide liefern einen Befund und verringern den Schaden
-durch Stöße. 2 oder das EKG überspringt die Untersuchung.
+Je nach Fall ist entweder die Sonde oder das
+Röntgengerät markiert. Überspringen geht nur mit
+„Ohne Befund“. Nach dem Befund
+und bei Fallende räumt sich die Ablage von selbst auf.
+Bei Farbbefunden steht Blau für Kühlpack, Violett
+für Serum. Eine offene Naht braucht drei Verschlüsse.
 
 Tab wechselt zwischen OP und Nahansicht. Ein Klick auf
 das markierte Werkzeug bringt dich zurück zum Tisch.
@@ -80,6 +139,11 @@ AM TISCH
 Halte die linke Maustaste auf dem Werkzeug und ziehe es.
 Die Lupe rechts zeigt dir die Arbeitsstelle doppelt
 so groß. Harte Stöße an roten Stoppern kosten Stabilität.
+
+  Naht        Klammer links greifen. Am goldenen Ring
+              rechts dazu halten und den Riegel nach
+              unten zum grünen Schloss ziehen. Rechts
+              lösen. Alle drei Paare so verbinden.
 
   Spritze     Links auf dem Spritzenkörper halten. Den
               kleinen Ring der Spitze zum goldenen Ring
@@ -95,7 +159,7 @@ so groß. Harte Stöße an roten Stoppern kosten Stabilität.
               Nach dem Ton zur 2 ziehen und dort halten.
 
   Röntgen     Den gelben Griff mit links greifen und bis
-              zum rechten Anschlag ziehen. Dann auf dem
+              in Pfeilrichtung ziehen.     Dann auf dem
               Bild die Einschlüsse oder den Bruch suchen.
 
   Sonde       Das Kreuz auf die 1 ziehen und ruhig halten,
@@ -124,14 +188,16 @@ so groß. Harte Stöße an roten Stoppern kosten Stabilität.
               der Haken erscheint. Dann zum zweiten Stift.
 
 R holt das Werkzeug zurück. Fertige Schritte bleiben gültig.
-Esc pausiert, M schaltet den Ton um. Die Ziffern 1 bis 7
+Esc geht eine Ebene zurück. Eine laufende Behandlung
+wartet im Büro. Dort die Akte anklicken. Esc im freien
+Büro pausiert. M schaltet den Ton um. Die Ziffern 1 bis 7
 wählen die entsprechend markierten Einträge.
 
 NACH DER BEHANDLUNG
 
 In der Pflege bringst du die gold markierten Dinge auf
 den Nachttisch. Räume falsche Gegenstände wieder weg.
-Erfüllte Wünsche geben 15 Zufriedenheit, 2 Ruf und 6 $.
+Erfüllte Wünsche geben 12 Zufriedenheit, 2 Ruf und 6 $.
 
 In der Verwaltung stellst du die Lieferung auf die grüne
 Waage. Für 6 kg geht zum Beispiel 5 + 1 oder 4 + 2.
@@ -139,9 +205,10 @@ Passendes Gewicht bringt 16 $ und senkt Verdacht um 9.
 
 Links halten und zur Mitte eines Gegenstands ziehen.
 Rechts oder Leertaste dazu halten. Anheben, nach rechts
-bewegen und die Zusatztaste lösen. Warte, bis alles
-ruhig liegt. Mit 1 zur Rechnung. Außerhalb der Übung
-kannst du mit 2 auf den Bonus verzichten. H zeigt die
+bewegen und die Zusatztaste lösen. Die Prämie kommt
+sofort. Zur Rechnung öffnet den Beleg. Außerhalb der
+Übung verzichtest du mit Überspringen auf die Prämie.
+H zeigt die
 Bewegung, R setzt den gleichen Auftrag kostenlos zurück.
 An der Station läuft keine Behandlungszeit.
 
@@ -159,17 +226,19 @@ Gehälter und Fixkosten fällig. Zu hoher Verdacht führt
 zu einer Prüfung. Im Büro kannst du die Werkbank
 verbessern und nach der ersten Beförderung Mia einstellen.
 
-Mit 4 im Büro siehst du die Einnahmen, Ausgaben und den
-Stand bei Feierabend ohne weitere Einnahmen. Der Ruheraum
-kostet 110 $ und gibt allen 8 Zufriedenheit. Das Depot
-kostet 90 $ und spart 6 $ bei Sonde und Röntgen. Beide
-Ausbauten bleiben für die nächsten Nächte erhalten.
+Die Kasse im Büro zeigt Einnahmen, Ausgaben und den
+Stand bei Feierabend ohne weitere Einnahmen. Alle
+Ausbauten öffnet den Bauplan. Die Vorteile siehst du
+vor dem Kauf. Zufriedenheit hängt von Stabilität,
+Diagnose, Zeit, Zielprämie, Stationsdienst und Ruheraum
+ab. Aufstiege bei 2, 6, 12 und 24 Punkten erhöhen das
+Honorar pro Fall um 4, 10, 18 bzw. 28.
 
 Unter 70 Zufriedenheit oder beim Schein-Scan kommt eine
 Beschwerde. Vor dem letzten Fall kannst du in der Kasse
 für 18 $ je Beschwerde 3 Ruf zurückholen und Verdacht
 um 12 senken. Ab zwei offenen Beschwerden kostet jede
-25 $. Ab der Verdachtsgrenze gilt die höhere Strafe
+25 $. Im freien Spiel gilt ab der Grenze die Strafe
 von 155 $ plus Verdacht und 17 Rufpunkten. Wurden auch
 Marken verkauft, sperrt die Polizei den Verkauf für
 die folgende Nacht.
@@ -180,15 +249,15 @@ Die Reihenfolge der Fälle, die Ziele und einige Geräte-
 plätze wechseln von Nacht zu Nacht. Nach dem Laden
 bleibt der Zufallsplan derselben Schicht erhalten.
 Spielstände aus 0.3 behalten bis zum Schichtwechsel die
-alte Reihenfolge. Auch Spielstände aus 0.4 werden
+alte Reihenfolge. Spielstände aus 0.4 bis 0.6 werden
 übernommen. Für ältere Versionen brauchst du nach dem
-Speichern in 0.5 eine Kopie des alten Spielstands.
+Speichern in 0.7 eine Kopie des alten Spielstands.
 
 Das Spiel legt st-klemm.sav neben der EXE ab. Der Ordner
 muss beschreibbar sein. Nach einer Unterbrechung beginnt
 ein noch offener Fall wieder im Arztbüro. Positionen von
 Gegenständen werden beim Beenden zurückgesetzt, bereits
-verbuchte Kosten bleiben. Beim Update die bestehende
+Prämien und Bruchkosten bleiben verbucht. Beim Update die bestehende
 st-klemm.sav behalten. Zum Weitergeben die ursprüngliche
 ZIP verwenden.
 

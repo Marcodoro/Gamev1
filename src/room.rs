@@ -1,6 +1,6 @@
 //! Loose contents of a room. Rapier uses +Y down, at 32 pixels per metre.
 //! Shelves support resting objects. A held item is lifted in front of the shelf,
-//! but still collides with other objects and the outer walls.
+//! and still hits the walls. In the OP it also clears the neighbouring tools.
 use crate::table::{DT, Hand};
 use bevy::math::{Vec2, vec2};
 use bevy_rapier3d::rapier::prelude::*;
@@ -174,6 +174,23 @@ impl Kind {
             self.mass()
         }
     }
+    // Grip, bounce and air drag are separate. A heavy instrument keeps its
+    // momentum in flight but still brakes on the felt and wooden worktops.
+    fn handling(self, station: bool) -> (f32, f32, f32, f32) {
+        if self == Ball && !station {
+            return (0.81, 0.89, 0.31, 1.25);
+        }
+        if self == Ice {
+            return (0.54, 0.08, 0.55, 2.1);
+        }
+        match self.material() {
+            Material::Glass => (0.87, 0.13, 0.52, 2.45),
+            Material::Metal => (0.84, 0.085, 0.40, 2.05),
+            Material::Wood => (1.02, 0.095, 0.60, 2.55),
+            Material::Plastic => (0.97, 0.12, 0.64, 2.85),
+            Material::Paper => (1.16, 0.025, 1.18, 4.2),
+        }
+    }
     fn limit(self) -> f32 {
         match self.material() {
             Material::Glass => 305.,
@@ -193,14 +210,21 @@ impl Kind {
 pub fn surfaces(room: Room) -> &'static [(i32, i32, i32)] {
     match room {
         Room::Station => &[(0, 640, 238)],
-        Room::Study => &[(38, 603, 250), (27, 190, 115), (468, 608, 118)],
+        Room::Study => &[
+            (38, 603, 250),
+            (27, 190, 115),
+            (468, 608, 118),
+            (100, 181, 183),
+            (542, 615, 173),
+            (453, 534, 228),
+        ],
         Room::Lobby => &[(150, 441, 255), (451, 608, 209)],
         Room::Op => &[
             (15, 190, 253),
-            (450, 625, 251),
+            (440, 634, 251),
             (202, 437, 221),
-            (448, 609, 121),
-            (449, 625, 189),
+            (424, 636, 121),
+            (421, 636, 189),
         ],
     }
 }
@@ -210,28 +234,28 @@ const STUDY: &[(Kind, i32, i32)] = &[
     (Clock, 169, 115),
     (Kit, 516, 118),
     (Badge, 575, 118),
-    (Radio, 431, 250),
-    (Lamp, 83, 250),
-    (PenCup, 142, 250),
+    (Radio, 578, 173),
+    (Lamp, 70, 250),
+    (PenCup, 141, 183),
     (Mug, 208, 250),
     (File, 292, 250),
     (Phone, 382, 250),
-    (Terminal, 503, 250),
+    (Terminal, 493, 228),
     (Keyboard, 570, 250),
 ];
 const OP: &[(Kind, i32, i32)] = &[
-    (Syringe, 483, 189),
-    (Xray, 543, 189),
-    (Ice, 600, 189),
+    (Syringe, 455, 189),
+    (Xray, 528, 189),
+    (Ice, 602, 189),
     (Tank, 41, 253),
     (Scanner, 99, 253),
     (Flask, 153, 253),
-    (Dressing, 474, 251),
+    (Dressing, 466, 251),
     (Forceps, 535, 251),
-    (Press, 594, 251),
-    (Monitor, 490, 121),
-    (Tube, 548, 121),
-    (Splint, 589, 121),
+    (Press, 606, 251),
+    (Monitor, 463, 121),
+    (Tube, 531, 121),
+    (Splint, 595, 121),
 ];
 const LOBBY: &[(Kind, i32, i32)] = &[
     (Terminal, 198, 255),
@@ -257,7 +281,19 @@ fn rot(b: &RigidBody) -> f32 {
     let q = b.rotation();
     2. * q.z.atan2(q.w)
 }
-fn layers(held: bool) -> InteractionGroups {
+fn layers(held: bool, room: Room) -> InteractionGroups {
+    // Lift an OP instrument above its neighbours. Released props still
+    // collide with one another, the shelves and the room boundaries.
+    if room == Room::Op {
+        let mask = if held {
+            Group::ALL & !(Group::GROUP_2 | Group::GROUP_3)
+        } else {
+            Group::ALL
+        };
+        return InteractionGroups::default()
+            .with_memberships(Group::GROUP_3)
+            .with_filter(mask);
+    }
     InteractionGroups::default().with_filter(if held {
         Group::ALL & !Group::GROUP_2
     } else {
@@ -360,7 +396,8 @@ impl Scene {
             world.insert_collider(
                 ColliderBuilder::cuboid(w / SCALE, h / SCALE, 2.)
                     .translation(v(vec2(x, y)))
-                    .restitution(0.28),
+                    .friction(1.02)
+                    .restitution(if y > 300. { 0.06 } else { 0.22 }),
                 None,
             );
         }
@@ -374,7 +411,13 @@ impl Scene {
             world.insert_collider(
                 ColliderBuilder::cuboid((r - l) as f32 / 64., 0.105, 1.)
                     .translation(v(vec2((l + r) as f32 * 0.5, y as f32 + 3.36)))
-                    .friction(0.74)
+                    .friction(match room {
+                        Room::Study if y == 250 => 1.2,
+                        Room::Study => 1.02,
+                        Room::Station => 1.05,
+                        Room::Op => 0.91,
+                        _ => 0.98,
+                    })
                     .collision_groups(groups),
                 None,
             );
@@ -386,9 +429,9 @@ impl Scene {
                 (Room::Study, 208 | 382) if seed & 1 != 0 => 590 - x,
                 (Room::Study, 58 | 122) if seed & 2 != 0 => 180 - x,
                 (Room::Op, 99 | 153) if seed & 4 != 0 => 252 - x,
-                (Room::Op, 474 | 594) if seed & 8 != 0 => 1068 - x,
+                (Room::Op, 466 | 606) if seed & 8 != 0 => 1072 - x,
                 (Room::Study, 516 | 575) if seed & 32 != 0 => 1091 - x,
-                (Room::Op, 483 | 600) if seed & 64 != 0 => 1083 - x,
+                (Room::Op, 455 | 602) if seed & 64 != 0 => 1057 - x,
                 (Room::Lobby, 48 | 106) if seed & 128 != 0 => 154 - x,
                 (Room::Lobby, 478 | 583) if seed & 16 != 0 => 1061 - x,
                 _ => x,
@@ -405,20 +448,14 @@ impl Scene {
                     2. / SCALE,
                 )
             };
+            let (grip, bounce, drag, spin) = kind.handling(station);
             let (id, collider) = world.insert(
-                body(start),
+                body(start).linear_damping(drag).angular_damping(spin),
                 shape
                     .mass(kind.mass_in(room))
-                    .friction(if station {
-                        match kind {
-                            Ice => 0.26,
-                            Dressing | Books => 0.91,
-                            _ => 0.62,
-                        }
-                    } else {
-                        0.72
-                    })
-                    .restitution(if kind == Ball && !station { 0.90 } else { 0.18 }),
+                    .collision_groups(layers(false, room))
+                    .friction(grip)
+                    .restitution(bounce),
             );
             items.push(Item {
                 kind,
@@ -510,7 +547,7 @@ impl Scene {
         self.previous = None;
         if let Some(h) = self.grip.take() {
             let o = &self.items[h.index];
-            self.world.colliders[o.collider].set_collision_groups(layers(false));
+            self.world.colliders[o.collider].set_collision_groups(layers(false, self.room));
             self.world.bodies[o.id].set_linvel(Vector::ZERO, true);
         }
     }
@@ -554,25 +591,25 @@ impl Scene {
                 .lerp(((mouse - grab.previous) / DT).clamp_length_max(1600.), 0.22);
             grab.previous = mouse;
             if grab.moved {
-                self.world.colliders[it.collider].set_collision_groups(layers(true));
+                self.world.colliders[it.collider].set_collision_groups(layers(true, self.room));
                 grab.angle += h.turn * DT * 3.1;
                 let angle = rot(b);
                 let offset = Vec2::from_angle(angle).rotate(grab.local);
                 let target = v(mouse - offset);
-                let k = 850. / mass.sqrt();
+                let k = 970. / mass.sqrt();
                 let accel = (target - b.translation()) * k
-                    - b.linvel() * (1.70 * k.sqrt())
+                    - b.linvel() * (1.89 * k.sqrt())
                     - self.world.gravity;
                 b.apply_impulse(accel.clamp_length_max(640.) * mass * DT, true);
                 let error = grab.angle - angle;
-                let torque = error.sin().atan2(error.cos()) * 125. - b.angvel().z * 16.;
+                let torque = error.sin().atan2(error.cos()) * 158. - b.angvel().z * 21.;
                 let inertia = mass * it.kind.half().length_squared() / (3. * SCALE * SCALE);
                 b.apply_torque_impulse(Vector::Z * (torque * inertia * DT), true);
             }
             return;
         }
         let g = self.grip.take().unwrap();
-        self.world.colliders[it.collider].set_collision_groups(layers(false));
+        self.world.colliders[it.collider].set_collision_groups(layers(false, self.room));
         if !g.moved {
             out.use_item = Some(it.kind);
             return;
@@ -596,6 +633,11 @@ impl Scene {
             b.set_angvel(Vector::Z * (spin + velocity.x / 190.), true);
             out.sound = 1040;
         } else {
+            // A careful placement releases residual spring tension. A real throw
+            // keeps both its linear and its off-centre angular momentum.
+            let roll = (velocity.length() / 190.).clamp(0.08, 1.);
+            velocity.x *= roll;
+            b.set_angvel(b.angvel() * roll, true);
             // If lowered inside a thin support, set it down on the upper surface.
             let a = rot(b);
             let half = it.kind.half();
@@ -606,7 +648,11 @@ impl Scene {
                     && (location.y - y as f32).abs() < height + 2.
                 {
                     b.set_translation(v(vec2(location.x, y as f32 - height - 0.1)), true);
-                    velocity.y = 0.;
+                    // Snapping onto the support skips the landing impulse. Apply
+                    // grip here too, without braking airborne releases or throws.
+                    velocity = Vec2::ZERO;
+                    b.set_angvel(Vector::ZERO, true);
+                    break;
                 }
             }
         }
@@ -648,7 +694,12 @@ impl Scene {
                     .ccd_enabled(false),
                 ColliderBuilder::cuboid(size as f32 / SCALE, 0.05, 0.1)
                     .mass(0.025)
-                    .restitution(0.36),
+                    .friction(1.1)
+                    .restitution(if matches!(kind.material(), Material::Glass) {
+                        0.41
+                    } else {
+                        0.23
+                    }),
             );
             self.shards.push(Fragment {
                 id,
@@ -721,7 +772,8 @@ impl Scene {
                     breaks.push(i);
                 } else if self.sound_cd <= 0. && out.sound == 0 {
                     out.sound = it.kind.sound(false);
-                    out.volume = Some((hit / 285.).clamp(0.22, 1.22));
+                    out.volume =
+                        Some(((hit / 320.) * it.kind.mass_in(self.room).sqrt()).clamp(0.17, 1.15));
                     self.sound_cd = 0.09;
                 }
             }

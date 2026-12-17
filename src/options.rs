@@ -62,103 +62,157 @@ impl Prefs {
     }
 }
 pub fn hit(p: Vec2) -> Option<usize> {
-    if (175.0..465.).contains(&p.x) {
-        for i in 0..4 {
-            let y = 90. + 37. * i as f32;
-            if (y..y + 31.).contains(&p.y) {
-                return Some(i + 1);
-            }
+    if (248.0..531.).contains(&p.x) && (83.0..235.).contains(&p.y) {
+        let i = (p.y as usize - 83) / 38;
+        if i == 0 && p.x >= 411. {
+            return Some(11 + ((p.x as usize - 411) / 20).min(5));
         }
-        if (263.0..293.).contains(&p.y) {
-            return Some(if p.x < 320. { 5 } else { 9 });
+        return Some(i + 1);
+    }
+    if (273.0..302.).contains(&p.y) {
+        if (248.0..380.).contains(&p.x) {
+            return Some(5);
+        }
+        if (393.0..531.).contains(&p.x) {
+            return Some(9);
         }
     }
     None
 }
-pub fn settings(c: &mut Canvas, g: &Game, p: Vec2, muted: bool) {
+pub fn settings(c: &mut Canvas, g: &Game, p: Vec2, muted: bool, t: f32) {
     let o = g.prefs;
-    let h = hit(p);
-    c.r(157, 43, 338, 275, NIGHT);
-    c.frame(151, 37, 338, 275, NIGHT, STEEL);
-    c.frame(155, 41, 330, 267, LIGHT, SLATE);
-    c.frame(160, 46, 320, 257, STEEL, INK);
-    c.cross(185, 65, 3, CORAL);
-    c.print(206, 58, "Einstellungen", PAPER, 2);
-    c.text(417, 63, "V 0.6", SILVER);
-    c.dash(175, 80, 290, STEEL);
-    for (i, (name, val)) in [
-        (
-            "Lautstärke",
-            if muted {
-                "Stumm".into()
-            } else {
-                format!("{} %", o.volume * 20)
-            },
-        ),
-        (
-            "Bildmodus",
-            if o.fullscreen { "Vollbild" } else { "Fenster" }.to_owned(),
-        ),
-        ("Zielpfad", if o.guides { "Ein" } else { "Aus" }.into()),
-        ("Lupe", if o.zoom { "4x" } else { "2x" }.into()),
+    let key = hit(p);
+    c.r(93, 39, 468, 285, NIGHT);
+    c.frame(87, 33, 468, 285, NIGHT, STEEL);
+    c.frame(91, 37, 460, 277, SILVER, INK);
+    c.r(94, 40, 454, 32, TEAL);
+    c.cross(114, 56, 3, PAPER);
+    c.print(139, 49, "Einstellungen", WHITE, 2);
+    c.right(529, 53, "ST. KLEMM  /  TECHNIK", MINT);
+    for (x, y) in [(99, 79), (542, 79), (99, 306), (542, 306)] {
+        c.dot(x, y, 3, STEEL);
+        c.line(x - 1, y + 1, x + 1, y - 1, INK);
+    }
+    c.frame(108, 91, 124, 111, STEEL, 0x0c2229);
+    for j in 0..10 {
+        c.r(114 + j * 12, 98, 1, 79, 0x1b3941);
+    }
+    for j in 0..8 {
+        c.r(114, 99 + j * 11, 111, 1, 0x1b3941);
+    }
+    let level = if muted { 0 } else { o.volume };
+    let wave = |x: i32| {
+        let a = (x as f32 + t * 45.) * 0.19;
+        138 + ((a.sin() * 0.32 + (a * 0.39).sin() * 0.7) * level as f32 * 6.) as i32
+    };
+    for k in 115..225 {
+        c.line(k - 1, wave(k - 1), k, wave(k), MINT);
+    }
+    c.center(
+        170,
+        184,
+        if level == 0 { "Stumm" } else { "Audiotest" },
+        GOLD,
+        1,
+    );
+    c.text(110, 219, "Bedienung", GOLD);
+    for (i, line) in [
+        "M   Ton an / aus",
+        "H   Werkzeughilfe",
+        "F1  Üben",
+        "Esc Zurück",
     ]
-    .into_iter()
+    .iter()
     .enumerate()
     {
-        let y = 90 + i as i32 * 37;
-        c.frame(
-            175,
-            y,
-            290,
-            31,
-            if h == Some(i + 1) { GOLD } else { NIGHT },
-            SLATE,
-        );
-        c.frame(181, y + 6, 18, 19, NIGHT, PAPER);
-        c.center(190, y + 12, &(i + 1).to_string(), INK, 1);
-        c.text(208, y + 12, name, WHITE);
+        c.text(110, 239 + i as i32 * 15, line, LIGHT);
+    }
+    for (i, (name, value)) in [
+        ("Lautstärke", format!("{}%", level * 20)),
+        (
+            "Anzeige",
+            if o.fullscreen { "Vollbild" } else { "Fenster" }.to_owned(),
+        ),
+        (
+            "Zielpfad",
+            if o.guides { "Sichtbar" } else { "Aus" }.to_owned(),
+        ),
+        ("Lupe", if o.zoom { "4x" } else { "2x" }.to_owned()),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let y = 83 + i as i32 * 38;
+        let lit = key == Some(i + 1) || i == 0 && key.is_some_and(|k| k >= 11);
+        if lit {
+            c.r(248, y, 283, 36, SLATE);
+            c.r(248, y, 3, 36, GOLD);
+        }
+        c.text(258, y + 15, name, if lit { GOLD } else { PAPER });
         if i == 0 {
-            for j in 0..5 {
+            c.right(402, y + 15, value, MINT);
+            for j in 0..6 {
+                let x = 412 + j * 20;
+                let h = 6 + j * 3;
                 c.r(
-                    338 + 10 * j,
-                    y + 18 - 2 * j,
-                    7,
-                    5 + 2 * j,
-                    if j < o.volume as i32 && !muted {
+                    x,
+                    y + 28 - h,
+                    16,
+                    h,
+                    if key == Some(j as usize + 11) {
+                        GOLD
+                    } else if j == 0 {
+                        RUST
+                    } else if j <= level as i32 {
                         MINT
                     } else {
-                        INK
+                        STEEL
                     },
                 );
             }
-        }
-        c.right(442, y + 12, &val, MINT);
-        c.text(451, y + 12, ">", GOLD);
-    }
-    c.center(
-        320,
-        241,
-        if g.options_error {
-            "Speichern fehlgeschlagen"
         } else {
-            "Klick wechselt den Wert. M schaltet stumm."
-        },
-        if g.options_error { CORAL } else { LIGHT },
-        1,
-    );
-    for (x, id, label) in [(175, 5, "5  Standard"), (322, 9, "Esc  Zurück")] {
+            c.right(460, y + 15, value, MINT);
+            let on = [false, o.fullscreen, o.guides, o.zoom][i];
+            c.frame(474, y + 10, 47, 18, NIGHT, if on { TEAL } else { SLATE });
+            c.r(
+                477 + if on { 24 } else { 0 },
+                y + 12,
+                17,
+                14,
+                if lit { GOLD } else { PAPER },
+            );
+        }
+        c.dash(249, y + 37, 280, STEEL);
+    }
+    let hint = match key {
+        _ if g.options_error => "Einstellungen nicht gespeichert.",
+        Some(2) => "Fenster oder randloses Vollbild.",
+        Some(3) => "Zeigt den Weg zum nächsten Ziel.",
+        Some(4) => "Vergrößerung am OP-Tisch wechseln.",
+        Some(5) => "Werkseinstellungen wiederherstellen.",
+        Some(1 | 11..=16) => "Auf einen Pegel klicken. Rot schaltet stumm.",
+        _ => "Änderungen werden sofort gespeichert.",
+    };
+    c.text(250, 248, hint, if g.options_error { CORAL } else { SILVER });
+    for (id, x, label) in [(5, 248, "Standard"), (9, 393, "Zurück")] {
+        let hover = key == Some(id);
         c.frame(
             x,
-            263,
-            143,
-            30,
-            if h == Some(id) { GOLD } else { NIGHT },
-            if id == 9 { TEAL } else { SLATE },
+            273,
+            if id == 9 { 138 } else { 132 },
+            29,
+            NIGHT,
+            if hover {
+                GOLD
+            } else if id == 9 {
+                TEAL
+            } else {
+                SLATE
+            },
         );
-        c.center(x + 71, 275, label, WHITE, 1);
+        c.center(x + 66, 284, label, if hover { INK } else { WHITE }, 1);
     }
 }
-
 pub fn help(c: &mut Canvas, g: &Game) {
     if let Some(station) = &g.counter {
         let item = station
@@ -216,9 +270,20 @@ pub fn help(c: &mut Canvas, g: &Game) {
     }
     let Some(b) = g.table.as_ref() else { return };
     let lines = match b.task {
+        Task::Seal => [
+            "Klammer mit links greifen und halten.",
+            "Zum oberen goldenen Ring ziehen.",
+            "Zusätzlich rechts oder Leertaste halten.",
+            "Zum grünen Schloss darunter ziehen.",
+            "Rechts lösen. Drei Riegel schließen.",
+        ],
         Task::Inject => [
             "Links den Spritzenkörper greifen und halten.",
-            "Spitze zum goldenen Ring am Serum ziehen.",
+            if b.shadow {
+                "Violetten Nulllicht-Ring wählen."
+            } else {
+                "Spitze zum goldenen Ring am Serum ziehen."
+            },
             "Leertaste oder rechts halten, bis sie voll ist.",
             "Taste lösen. Spitze auf das markierte Kreuz.",
             "Wieder Leertaste oder rechts halten.",
@@ -335,6 +400,21 @@ fn demo(c: &mut Canvas, b: &crate::table::Table, t: f32) {
     let mut angle = 0.;
     let mut label = "Links halten";
     match b.task {
+        Task::Seal => {
+            let a = vec2(491., 155.);
+            let end = vec2(491., 210.);
+            dot(c, a, false);
+            dot(c, end, true);
+            at = from.lerp(a, ease(1., 1.9)).lerp(end, ease(3., 3.85));
+            if step >= 2 {
+                c.line(491, 155, at.x as i32, at.y as i32, GOLD);
+                label = if step == 4 {
+                    "Rechts lösen"
+                } else {
+                    "Beide halten"
+                };
+            }
+        }
         Task::Inject => {
             let p = vec2(496., 139.);
             c.frame(479, 124, 80, 30, INK, SLATE);

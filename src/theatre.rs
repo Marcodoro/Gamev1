@@ -147,6 +147,67 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32, game: &crate::gam
         Task::Inject => crate::instruments::syringe(c, b, t),
         Task::Cool => crate::instruments::cool(c, b, t),
         Task::Xray => crate::instruments::xray(c, b, t),
+        Task::Seal => {
+            // A fabric practice pad with three interlocking catches.
+            let (cx, cy) = coords(b.center);
+            c.frame(cx - 78, cy - 36, 156, 72, NIGHT, SLATE);
+            c.frame(cx - 75, cy - 33, 150, 29, STEEL, SEA);
+            c.frame(cx - 75, cy + 4, 150, 29, STEEL, TEAL);
+            c.dash(cx - 70, cy - 8, 140, MINT);
+            c.dash(cx - 70, cy + 8, 140, MINT);
+            for i in 0..3 {
+                let (a, z) = b.seam(i);
+                let (u, v) = coords(a);
+                let (j, k) = coords(z);
+                let active = i == b.stitches;
+                let tip = if i < b.stitches {
+                    z
+                } else if active && b.hooked {
+                    p
+                } else {
+                    a
+                };
+                let (tx, ty) = coords(tip);
+                c.frame(
+                    j - 11,
+                    k - 8,
+                    23,
+                    17,
+                    INK,
+                    if active || i < b.stitches {
+                        MINT
+                    } else {
+                        STEEL
+                    },
+                );
+                c.r(j - 6, k - 2, 13, 5, NIGHT);
+                if i < b.stitches || active && b.hooked {
+                    stroke(c, a, tip, 5, INK);
+                    stroke(c, a, tip, 3, if i < b.stitches { MINT } else { GOLD });
+                }
+                c.dot(u, v, 8, NIGHT);
+                c.dot(tx, ty, 7, if active { GOLD } else { SILVER });
+                if i < b.stitches {
+                    check(c, j, k);
+                } else if active {
+                    bracket(
+                        c,
+                        if b.hooked { z } else { a },
+                        14 + pulse,
+                        if b.hooked { MINT } else { GOLD },
+                    );
+                }
+            }
+            if b.broken {
+                return;
+            }
+            c.frame(x - 14, y - 10, 29, 22, NIGHT, STEEL);
+            c.frame(x - 19, y - 7, 13, 15, INK, PAPER);
+            c.cross(x - 13, y, 1, RUST);
+            c.dot(x, y, 9, INK);
+            c.ring(x, y, 7, if b.seam_ready() { MINT } else { GOLD });
+            c.dot(x, y, 2, WHITE);
+        }
         Task::Patch => {
             // Dispenser with a second backing sheet and the same shape as the loose strip.
             c.frame(44, 225, 78, 48, NIGHT, SLATE);
@@ -568,7 +629,9 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32, game: &crate::gam
             21,
             312,
             match b.task {
+                Task::Seal => "Zug",
                 Task::Press => "Druck",
+                Task::Inject if b.shadow => "Ladung",
                 Task::Inject => "Serum",
                 Task::Xray => "Bild",
                 Task::Cool => "Kälte",
@@ -603,6 +666,7 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32, game: &crate::gam
     } else if success && !matches!(b.task, Task::Inject | Task::Cool) {
         match b.task {
             Task::Probe => "Messung gespeichert",
+            Task::Seal => "Verschluss sitzt",
             Task::Patch => "Pflaster sitzt",
             Task::Press => "Stift eingerastet",
             Task::Inject => "Spritze gefüllt",

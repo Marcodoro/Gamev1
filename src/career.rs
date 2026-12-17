@@ -9,6 +9,8 @@ use std::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct Career {
     pub hard: bool,
+    pub progress: crate::progress::Progress,
+    pub story: Option<crate::story::Story>,
     pub seed: u32,
     pub day: i32,
     pub cases: i32,
@@ -37,7 +39,7 @@ pub struct Career {
     // Paid during the current case, cleared only when its bill is posted.
     pub paid: u8,
     pub premiums: i32,
-    pub examined:bool,
+    pub examined: bool,
     pub audit_heat: i32,
     pub market: i32,
     pub embargo: bool,
@@ -47,6 +49,8 @@ impl Career {
     pub fn new(hard: bool) -> Self {
         Self {
             hard,
+            progress: Default::default(),
+            story: None,
             seed: 0,
             day: 1,
             cases: 0,
@@ -73,7 +77,8 @@ impl Career {
             complaints: 0,
             levels: [0; 5],
             paid: 0,
-            premiums: 0,examined:false,
+            premiums: 0,
+            examined: false,
             audit_heat: 0,
             market: 0,
             embargo: false,
@@ -93,7 +98,12 @@ impl Career {
         }
     }
     pub fn lost(&self) -> bool {
-        self.rep <= 0 || self.cash < 0
+        self.rep <= 0
+            || self.cash < 0
+            || self
+                .story
+                .as_ref()
+                .is_some_and(|s| self.heat >= 100 || s.missed || s.standing.iter().any(|&v| v < 20))
     }
     pub fn points(&self, care: bool) -> i32 {
         if care { self.medical } else { self.admin }
@@ -183,6 +193,11 @@ impl Career {
             .get(level)
             .copied()
             .unwrap_or((0, "Alle Vorteile aktiv"));
+        let desc = if self.story.is_some() && i == 4 && level == 0 {
+            "PC-Revision + regulär -10 Verdacht"
+        } else {
+            desc
+        };
         (name, cost, desc)
     }
     pub fn refund_cost(&self) -> i32 {
@@ -192,6 +207,9 @@ impl Career {
         self.medical.max(self.admin) >= 2
     }
     pub fn risk_limit(&self) -> i32 {
+        if self.story.is_some() {
+            return 100;
+        }
         if self.hard { 65 } else { 80 }
     }
     pub fn risk(&self, n: i32) -> i32 {
@@ -199,7 +217,8 @@ impl Career {
         (n - discount).max(0)
     }
     pub fn add_heat(&mut self, n: i32) {
-        self.heat = (self.heat + self.risk(n)).clamp(0, 200);
+        self.heat =
+            (self.heat + self.risk(n)).clamp(0, if self.story.is_some() { 100 } else { 200 });
     }
     pub fn receive(&mut self, n: i32) {
         self.cash += n;
@@ -278,8 +297,15 @@ impl Career {
             }
             self.heat = (self.heat - 14).max(0);
         }
+        if let Some(s) = &mut self.story {
+            s.close(&mut self.cash);
+        }
     }
     pub fn next_day(&mut self) {
+        self.progress.advance(self.net());
+        if let Some(s) = &mut self.story {
+            s.next_night();
+        }
         self.embargo = self.deal && self.audit_heat >= self.risk_limit();
         self.day += 1;
         self.cases = 0;
@@ -291,7 +317,8 @@ impl Career {
         self.investment = 0;
         self.resolved = 0;
         self.refunds = 0;
-        self.premiums = 0;self.examined=false;
+        self.premiums = 0;
+        self.examined = false;
         self.paid = 0;
         self.complaints = 0;
         self.audit_heat = 0;
@@ -339,22 +366,32 @@ impl Career {
             self.refunds,
             self.examined as i32,
         ];
-        format!(
-            "KLEMM-4 {} {}\n",
+        let mut line = format!(
+            "KLEMM-6 {} {}",
             self.seed,
             data.map(|v| v.to_string()).join(" ")
-        )
+        );
+        line.push(' ');
+        line.push_str(&self.progress.fields().map(|n| n.to_string()).join(" "));
+        if let Some(story) = &self.story {
+            line.push(' ');
+            line.push_str(&story.fields().map(|n| n.to_string()).join(" "));
+        }
+        line.push('\n');
+        line
     }
     fn parse(s: &str) -> Option<Self> {
         let mut words = s.split_whitespace();
         let version = words.next()?;
         let seed = match version {
             "KLEMM-1" => 0,
-            "KLEMM-2" | "KLEMM-3" | "KLEMM-4" => words.next()?.parse().ok()?,
+            "KLEMM-2" | "KLEMM-3" | "KLEMM-4" | "KLEMM-5" | "KLEMM-6" => {
+                words.next()?.parse().ok()?
+            }
             _ => return None,
         };
         let mut v = [0; 34];
-        let count = if version == "KLEMM-4" {
+        let count = if matches!(version, "KLEMM-4" | "KLEMM-5" | "KLEMM-6") {
             34
         } else if version == "KLEMM-3" {
             27
@@ -367,6 +404,20 @@ impl Career {
         if count < 33 {
             v[32] = v[20].checked_mul(Self::REFUND)?;
         }
+        let progress = if version == "KLEMM-6" {
+            crate::progress::Progress::parse(&mut words)?
+        } else {
+            Default::default()
+        };
+        let story = if matches!(version, "KLEMM-5" | "KLEMM-6") && words.clone().next().is_some() {
+            let mut fields = [0; 8];
+            for n in &mut fields {
+                *n = words.next()?.parse().ok()?;
+            }
+            Some(crate::story::Story::parse(&fields)?)
+        } else {
+            None
+        };
         if words.next().is_some()
             || v.iter().any(|&i| !(-2000..=100_000_000).contains(&i))
             || v.iter().enumerate().any(|(i, &n)| i != 3 && n < 0)
@@ -382,13 +433,15 @@ impl Career {
             || v[25] + v[31] > v[13]
             || [22, 23, 27, 28, 29, 30].iter().any(|&i| v[i] > 3)
             || v[24] > 200
-            || [0, 6, 10, 11, 17, 26,33].iter().any(|&i| v[i] > 1)
+            || [0, 6, 10, 11, 17, 26, 33].iter().any(|&i| v[i] > 1)
             || (v[2] > 0 && v[17] == 0)
         {
             return None;
         }
         Some(Self {
             hard: v[0] != 0,
+            progress,
+            story,
             seed,
             day: v[1],
             cases: v[2],
@@ -415,7 +468,8 @@ impl Career {
             levels: [22, 23, 27, 28, 29].map(|i| v[i] as u8),
             paid: v[30] as u8,
             premiums: v[31],
-            refunds: v[32],examined:v[33]!=0,
+            refunds: v[32],
+            examined: v[33] != 0,
             audit_heat: if count == 18 && v[15] > 0 {
                 v[15] - 155
             } else {

@@ -438,11 +438,12 @@ pub fn draw(c: &mut Canvas, scene: &Scene, p: Vec2, custom: Option<&str>) {
             .min()
             .unwrap_or(348);
         let w = kind.half().x as i32;
+        let lift = ((ground as f32 - at.y - kind.half().y).max(0.) / 9.).min(14.) as i32;
         c.oval(
-            at.x as i32,
+            at.x as i32 + lift / 2,
             ground,
-            w.max(6),
-            3,
+            (w - lift).max(5),
+            if lift > 5 { 2 } else { 3 },
             if scene.room == Room::Study {
                 BROWN
             } else {
@@ -526,6 +527,14 @@ pub fn draw(c: &mut Canvas, scene: &Scene, p: Vec2, custom: Option<&str>) {
     if let Some((loc, time)) = scene.impact {
         let age = scene.time - time;
         if age < 0.24 {
+            if age < 0.11 {
+                c.ring(
+                    loc.x as i32,
+                    loc.y as i32,
+                    4 + (age * 215.) as i32,
+                    if age < 0.055 { WHITE } else { GOLD },
+                );
+            }
             for j in 0..11 {
                 let axis = Vec2::from_angle(0.57 * j as f32);
                 let a = loc + axis * (age * 126. + 6.);

@@ -157,13 +157,7 @@ fn office_and_audit_persist_without_double_settlement() {
     assert_eq!(g.c.cash, after);
     for n in [2, 3, 1] {
         g.choose(1);
-        if g.order().is_some() {
-            g.choose(1);
-        } else {
-            g.choose(2);
-            let correct = if g.patient().shard { 1 } else { 2 };
-            g.choose(correct);
-        }
+        g.choose(if g.is_film(g.c.cases) { 3 } else { 1 });
         assert_eq!(g.page, Page::Work);
         g.page = Page::Bill;
         g.table = None;
@@ -171,7 +165,10 @@ fn office_and_audit_persist_without_double_settlement() {
     }
     assert_eq!(g.page, Page::Report);
     assert!(g.c.fines > 0 && g.c.heat == 22);
-    assert_eq!(g.c.cash, 165 + g.c.receipts - g.c.bills() - g.c.fines);
+    assert_eq!(
+        g.c.cash,
+        165 + g.c.receipts - g.c.expenses - g.c.bills() - g.c.fines
+    );
     let mut restored = Game::new(Some(path.clone()));
     restored.choose(3);
     assert_eq!(restored.page, Page::Report);
@@ -233,6 +230,18 @@ fn treat(g: &mut Game) {
     g.tick(DT, h);
     h.clicked = false;
     match task {
+        Task::Seal => {
+            for i in 0..3 {
+                let (a, z) = g.table.as_ref().unwrap().seam(i);
+                move_hand(g, &mut h, a, 40);
+                h.pinch = true;
+                g.tick(DT, h);
+                assert!(g.table.as_ref().unwrap().hooked);
+                move_hand(g, &mut h, z, 46);
+                h.pinch = false;
+                g.tick(DT, h);
+            }
+        }
         Task::Inject => {
             for p in targets {
                 let center = p - vec2(41., 0.);
@@ -370,6 +379,62 @@ fn render_and_check_click_targets() {
             .unwrap();
     };
     render("start", &g);
+    {
+        let mut night = Game::launch(None);
+        render("title", &night);
+        assert_eq!(view::hit(&night, vec2(88., 217.)), Some(1));
+        night.choose(1);
+        assert_eq!(view::hit(&night, vec2(460., 212.)), Some(6));
+        night.choose(6);
+        render("letter", &night);
+        choices(&mut night, &[1, 1, 5]);
+        render("pc", &night);
+        night.choose(1);
+        render("market", &night);
+        choices(&mut night, &[1, 2, 3, 2]);
+        night.notice_secs = 0.;
+        render("career", &night);
+        night.choose(6);
+        render("projects", &night);
+        night.escape();
+        choices(&mut night, &[1, 1]);
+        treat(&mut night);
+        render("signal", &night);
+        night.choose(1);
+        night.notice_secs = 0.;
+        render("seam", &night);
+        night.page = Page::Desk;
+        night.table = None;
+        night.c.cases = night.c.target(crate::story::MOB);
+        night.choose(1);
+        night.c.progress.installed = 7;
+        night.c.progress.stars = 5;
+        render("target", &night);
+        assert_eq!(view::hit(&night, vec2(293., 306.)), Some(5));
+        night.choose(5);
+        render("confirm", &night);
+        night.choose(1);
+        render("nulllicht", &night);
+        night.c.cases = night.c.target(crate::story::FUNDS);
+        night.page = Page::Bill;
+        night.table = None;
+        night.shadow = false;
+        render("contract", &night);
+        assert_eq!(view::hit(&night, vec2(442., 278.)), Some(4));
+        night.c.cash = 900;
+        night.c.cases = 3;
+        night.c.finish_day();
+        night.page = Page::Report;
+        render("night-report", &night);
+        night.c.progress.history = [0, 80, -30, 195, -150, 65];
+        night.page = Page::Projects;
+        render("projects-full", &night);
+        night.c.heat = 100;
+        night.page = Page::Ending;
+        render("ending", &night);
+        night.choose(1);
+        render("continue", &night);
+    }
     {
         let mut data = vec![0; W * H * 4];
         view::loading(&mut Canvas::new(&mut data), 0.4, 2, 0);
@@ -715,6 +780,32 @@ fn grab_prop(g: &mut Game, k: crate::room::Kind) -> Hand {
 }
 
 #[test]
+fn shelf_grip_stops_a_sideways_placement() {
+    use crate::room::{Kind, Room, Scene};
+    let mut scene = Scene::new(Room::Study);
+    let start = scene.pos(Kind::Phone).unwrap();
+    let mut h = Hand {
+        cursor: start,
+        clicked: true,
+        down: true,
+        ..Default::default()
+    };
+    scene.update(DT, h);
+    h.clicked = false;
+    for _ in 0..38 {
+        h.cursor.x += 150. * DT;
+        scene.update(DT, h);
+    }
+    let release = scene.pos(Kind::Phone).unwrap();
+    assert!(release.x > start.x + 25.);
+    for _ in 0..90 {
+        scene.update(DT, Hand::default());
+    }
+    let rest = scene.pos(Kind::Phone).unwrap();
+    assert!((rest.x - release.x).abs() < 2., "{release:?} -> {rest:?}");
+}
+
+#[test]
 fn office_phone_responds_to_click_placement_and_impact() {
     use crate::room::Kind;
     let mut g = Game::new(None);
@@ -895,10 +986,16 @@ fn randomized_full_shift_with_xray() {
             g.choose(1);
             treat(&mut g);
         } else {
-            g.choose(3);
+            let film = g.is_film(g.c.cases);
+            g.choose(if film { 3 } else { 1 });
             treat(&mut g);
-            assert!(g.xray && g.scanned && g.page == Page::Diagnosis);
-            g.choose(if g.patient().shard { 1 } else { 2 });
+            assert!(g.xray == film && g.scanned && g.page == Page::Diagnosis);
+            g.choose(match g.special() {
+                Some(Task::Inject) => 2,
+                Some(_) => 1,
+                None if g.patient().shard => 1,
+                _ => 2,
+            });
             treat(&mut g);
             if g.page == Page::Work {
                 treat(&mut g);
@@ -959,7 +1056,7 @@ fn shelf_tools_reach_patient_on_direct_drag() {
         choices(&mut g, &[1, 1]);
         g.c.seed = (1..100)
             .find(|seed| match (kind, crate::shift::queue(*seed, 1)[0]) {
-                (Kind::Syringe, 6 | 7) | (Kind::Ice, 8 | 9) | (Kind::Xray, 0..=5) => true,
+                (Kind::Syringe, 6 | 7) | (Kind::Ice, 8 | 9) | (Kind::Xray, 1 | 3 | 4 | 5) => true,
                 _ => false,
             })
             .unwrap();
@@ -1007,6 +1104,8 @@ fn first_piece_bonus_is_optional_and_layout_persists() {
             .find(|seed| {
                 g.c.seed = *seed;
                 g.order().is_none()
+                    && !g.is_film(0)
+                    && g.special().is_none()
                     && g.patient().shard
                     && g.priority(Task::Extract) == Some(want_right)
             })
@@ -1212,6 +1311,8 @@ fn seeded_heavy_glass_can_be_delivered() {
             .find(|seed| {
                 g.c.seed = *seed;
                 g.order().is_none()
+                    && !g.is_film(0)
+                    && g.special().is_none()
                     && g.patient().shard
                     && Table::new(Task::Extract, g.variant(), true, false)
                         .heavy
@@ -1331,5 +1432,267 @@ fn xray_sweeps_both_directions_without_jumps() {
             }
         }
         assert!(seen == [true, true]);
+    }
+}
+#[test]
+fn three_case_campaign_and_contracts() {
+    use crate::story::{FUNDS, MOB};
+    let mut g = Game::launch(None);
+    g.choose(2);
+    assert!(g.settings);
+    g.escape();
+    assert_eq!(g.page, Page::Title);
+    choices(&mut g, &[1, 6]);
+    assert_eq!(g.page, Page::Letter);
+    assert!(g.c.story.is_none());
+    choices(&mut g, &[1, 1, 5, 1]);
+    assert_eq!(g.page, Page::Market);
+    g.c.seed = (1..128)
+        .find(|seed| {
+            g.c.seed = *seed;
+            g.c.target(MOB) == 2
+        })
+        .unwrap();
+    assert_ne!(g.c.target(FUNDS), 2);
+    choices(&mut g, &[1, 2]);
+    g.escape();
+    assert_eq!(g.page, Page::Computer);
+    g.escape();
+    assert_eq!(g.page, Page::Desk);
+    assert!(g.instruction().is_some());
+    for slot in 0..3 {
+        g.choose(1);
+        assert_eq!(g.page, Page::Admission);
+        if slot == 2 {
+            choices(&mut g, &[5, 1]);
+            assert!(g.shadow);
+            treat(&mut g);
+        } else {
+            let start: Vec<_> = g.scene().unwrap().objects().collect();
+            g.choose(if slot == 0 { 1 } else { 3 });
+            treat(&mut g);
+            assert_eq!(g.page, Page::Diagnosis);
+            assert_eq!(start, g.scene().unwrap().objects().collect::<Vec<_>>());
+            g.choose(slot + 1);
+            treat(&mut g);
+            if g.page == Page::Work {
+                treat(&mut g);
+            }
+            assert!(g.rooms[crate::room::Room::Op as usize].is_none());
+            serve(&mut g);
+            g.choose(if g.c.active(FUNDS) { 4 } else { 1 });
+        }
+        assert_eq!(g.c.cases, slot as i32 + 1);
+    }
+    assert_eq!(g.page, Page::Report);
+    let s = g.c.story.as_ref().unwrap();
+    assert_eq!(
+        (s.debt, s.standing, s.done, s.installment),
+        (9900, [65, 65], 3, 100)
+    );
+    let path = std::env::temp_dir().join(format!("klemm-night-{}.sav", std::process::id()));
+    g.c.save(&path).unwrap();
+    let mut loaded = Game::new(Some(path.clone()));
+    loaded.choose(3);
+    assert_eq!(loaded.c.story, g.c.story);
+    assert_eq!(loaded.page, Page::Report);
+    std::fs::remove_file(path).unwrap();
+    loaded.choose(1);
+    assert_eq!(loaded.page, Page::Admission);
+    assert_eq!(loaded.c.story.unwrap().accepted, 0);
+}
+#[test]
+fn debt_reputation_and_heat_limits() {
+    let mut g = Game::launch(None);
+    choices(&mut g, &[1, 6, 1, 1]);
+    let c = &mut g.c;
+    c.cash = c.bills() + 99;
+    c.finish_day();
+    assert!(c.ending().is_some());
+    assert_eq!(c.story.as_ref().unwrap().debt, 10000);
+    c.story = Some(Default::default());
+    c.cash = 5000;
+    c.story.as_mut().unwrap().standing = [25, 30];
+    c.finish_day();
+    assert!(c.ending().is_none());
+    c.finish_day();
+    assert!(c.lost());
+    c.story = Some(Default::default());
+    c.heat = 100;
+    assert!(c.lost());
+    c.heat = 0;
+    c.story.as_mut().unwrap().debt = 100;
+    c.finish_day();
+    assert!(c.ending().is_some() && !c.lost());
+}
+#[test]
+fn special_scan_routes_and_police_stop() {
+    for (id, task, choice) in [(12, Task::Cool, 1), (13, Task::Inject, 2)] {
+        let mut g = Game::new(None);
+        choices(&mut g, &[1, 2]);
+        g.c.seed = (1..500)
+            .find(|s| crate::shift::queue(*s, 1)[0] == id)
+            .unwrap();
+        g.choose(1);
+        g.choose(3);
+        assert_eq!(g.page, Page::Admission);
+        g.choose(1);
+        treat(&mut g);
+        g.choose(3 - choice);
+        assert_eq!(g.page, Page::Diagnosis);
+        g.choose(choice);
+        assert_eq!(g.table.as_ref().unwrap().task, task);
+        treat(&mut g);
+        assert_eq!(g.page, Page::Station);
+    }
+    let mut g = Game::launch(None);
+    choices(&mut g, &[1, 6, 1, 1]);
+    g.c.heat = 99;
+    choices(&mut g, &[2, 1]);
+    assert_eq!(g.page, Page::Ending);
+    assert_eq!(g.c.heat, 100);
+    assert_eq!(g.checkpoint.as_ref().unwrap().heat, 100);
+}
+#[test]
+fn new_career_goals_projects_and_early_payoff() {
+    let mut g = Game::launch(None);
+    choices(&mut g, &[1, 6, 1, 1]);
+    assert_eq!(g.c.heat, 0);
+    g.choose(6);
+    assert_eq!(g.page, Page::Projects);
+    let initial = g.c.cash;
+    g.choose(1);
+    assert_eq!(g.c.cash, initial);
+    g.escape();
+    for i in 1..=2 {
+        g.choose(1);
+        g.page = Page::Bill;
+        g.served = true;
+        let preview = g.invoice(1);
+        assert_eq!(preview.progress.hits, i);
+        assert_eq!(
+            preview.cash,
+            g.c.cash + g.fee() + if i == 2 { 80 } else { 0 }
+        );
+        assert_eq!(g.c.progress.hits, i - 1);
+        g.choose(1);
+        assert_eq!(g.c, preview);
+    }
+    assert_eq!(g.c.progress.stars, 1);
+    let cash = g.c.cash;
+    choices(&mut g, &[6, 1, 1]);
+    assert!(g.c.progress.has(0));
+    assert_eq!(g.c.cash, cash - 150);
+    g.escape();
+    g.choose(1);
+    g.page = Page::Bill;
+    g.served = true;
+    g.choose(1);
+    assert_eq!(g.page, Page::Report);
+    assert_eq!(g.c.progress.stars, 1);
+    g.c.cash = 750;
+    let old = g.c.net();
+    g.choose(4);
+    assert_eq!(g.c.cash, 250);
+    assert_eq!(g.c.story.as_ref().unwrap().debt, 9400);
+    assert_eq!(g.c.net(), old - 500);
+    let path = std::env::temp_dir().join(format!("klemm-progress-{}.sav", std::process::id()));
+    g.c.save(&path).unwrap();
+    assert_eq!(Career::load(&path), Some(g.c.clone()));
+    std::fs::remove_file(path).unwrap();
+    g.choose(2);
+    assert_eq!(g.page, Page::Desk);
+    assert!(g.c.care);
+    assert_eq!(g.c.progress.history[5], old - 500);
+    assert_eq!(g.c.progress.hits, 0);
+    assert_eq!(g.c.progress.extra, 0);
+    assert!(g.c.progress.has(0));
+}
+#[test]
+fn alternative_treatment_is_optional_and_charged_once() {
+    let mut g = Game::launch(None);
+    choices(&mut g, &[1, 6, 1, 1]);
+    g.c.seed = 42;
+    g.c.cash = 1500;
+    g.c.progress.stars = 4;
+    choices(&mut g, &[6, 1, 2, 3, 4, 1]);
+    assert_eq!(g.c.progress.installed, 7);
+    assert_eq!(g.c.cash, 730);
+    let cost = g.express_cost();
+    choices(&mut g, &[7, 6]);
+    assert_eq!(g.page, Page::Diagnosis);
+    assert!(g.scanned && g.exam && g.express);
+    assert_eq!(g.c.cash, 730 - cost);
+    g.choose(1);
+    treat(&mut g);
+    assert_eq!(g.page, Page::Station);
+    assert!(g.exam_won());
+    let fee = g.fee();
+    g.seconds = 46.;
+    assert_eq!(g.fee(), fee - 65);
+    g.choose(3);
+    assert!(g.served && g.delegated);
+    assert_eq!(g.c.paid & 2, 0);
+    assert_eq!(g.bonus(), 12);
+    let cash = 730 - cost + 12 - 18;
+    assert_eq!(g.c.cash, cash);
+    let fee = g.fee();
+    g.choose(1);
+    assert_eq!(g.c.cash, cash + fee);
+}
+#[test]
+fn volume_meter_uses_real_click_targets() {
+    let mut g = Game::launch(None);
+    g.choose(2);
+    for j in 0..6 {
+        let at = vec2(417. + j as f32 * 20., 103.);
+        g.choose(view::hit(&g, at).unwrap());
+        assert_eq!(g.prefs.volume, j);
+    }
+    g.choose(view::hit(&g, vec2(444., 281.)).unwrap());
+    assert!(!g.settings);
+}
+#[test]
+fn legacy_story_keeps_police_and_can_finish_with_a_final_payment() {
+    let mut g = Game::launch(None);
+    choices(&mut g, &[1, 6, 1, 1]);
+    let path = std::env::temp_dir().join(format!("klemm-legacy-night-{}.sav", std::process::id()));
+    g.c.heat = 37;
+    g.c.save(&path).unwrap();
+    // Version 5 had the same campaign payload immediately after the base fields.
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut fields: Vec<_> = text.split_whitespace().collect();
+    fields[0] = "KLEMM-5";
+    fields.drain(36..46);
+    std::fs::write(&path, fields.join(" ")).unwrap();
+    let old = Career::load(&path).unwrap();
+    assert_eq!(old, g.c);
+    std::fs::remove_file(path).unwrap();
+    g.c.cases = 3;
+    g.c.cash = 550;
+    g.c.story.as_mut().unwrap().debt = 400;
+    g.page = Page::Report;
+    g.choose(4);
+    assert_eq!(g.page, Page::Ending);
+    assert_eq!(g.c.cash, 150);
+    assert!(!g.c.lost());
+    assert_eq!(g.checkpoint.unwrap().story.unwrap().debt, 0);
+}
+#[test]
+fn office_shelf_items_open_their_actual_destinations() {
+    use crate::room::Kind;
+    let mut g = Game::new(None);
+    choices(&mut g, &[1, 1]);
+    for (item, page) in [
+        (Kind::PenCup, Page::Office),
+        (Kind::Clock, Page::Ledger),
+        (Kind::Globe, Page::Projects),
+    ] {
+        let mut h = grab_prop(&mut g, item);
+        h.down = false;
+        g.tick(DT, h);
+        assert_eq!(g.page, page);
+        g.escape();
+        assert_eq!(g.page, Page::Desk);
     }
 }

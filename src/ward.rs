@@ -194,6 +194,46 @@ pub fn ward(c: &mut Canvas, g: &Game, t: f32, mouse: Vec2) {
             c.r(x + 27, 224, 17, 3, LIGHT);
         }
     }
+    // Damp plaster, emergency repairs and the later renovations.
+    let levels = if title {
+        g.checkpoint.as_ref().map(|s| s.levels).unwrap_or_default()
+    } else {
+        g.c.levels
+    };
+    if levels[2] == 0 {
+        c.r(257, 8, 134, 9, SLATE);
+        for x in [261, 315, 369] {
+            c.r(
+                x,
+                12,
+                16,
+                3,
+                if (t * 3.) as i32 % 9 == 2 {
+                    PAPER
+                } else {
+                    STEEL
+                },
+            );
+        }
+        for (x, y) in [(196, 58), (389, 52), (287, 22)] {
+            c.line(x, y, x - 9, y + 7, INK);
+            c.line(x - 9, y + 7, x - 5, y + 14, INK);
+            c.line(x - 5, y + 14, x - 16, y + 25, SLATE);
+            c.r(x - 18, y + 25, 5, 3, STEEL);
+        }
+    }
+    if levels[0] == 0 {
+        c.oval(85, 270, 49, 6, SLATE);
+        c.oval(77, 269, 36, 3, STEEL);
+        c.frame(62, 244, 27, 24, INK, 0x956442);
+        c.r(60, 243, 31, 5, INK);
+        c.r(65, 250, 4, 15, 0xc79962);
+        c.r(74, 49 + (t * 78.) as i32 % 195, 2, 6, MINT);
+        c.ring(75, 267, 2 + (t * 11.) as i32 % 6, SILVER);
+    } else {
+        c.frame(48, 256, 86, 17, WOOD, TEAL);
+        c.center(91, 261, "Ruhezone", PAPER, 1);
+    }
     // Waiting room with three linked vinyl chairs.
     c.oval(97, 231, 96, 10, 0x496b77);
     for x in [24, 75, 126] {
@@ -371,7 +411,7 @@ pub fn skin(i: usize) -> [Ink; 3] {
         [0x994937, 0xc6734e, 0xe39c70],
     ][i % 3]
 }
-fn patient(c: &mut Canvas, x: i32, y: i32, i: usize, t: f32) {
+pub fn patient(c: &mut Canvas, x: i32, y: i32, i: usize, t: f32) {
     let coat = [0xc4704e, 0x527a9c, 0x886385, 0xb78135, 0x356b89, 0xa65743][i % 6];
     let skin = skin(i)[2];
     let hair = [0xdfb67b, SLATE, 0xb24432, BROWN, SILVER, 0x48252a][i % 6];

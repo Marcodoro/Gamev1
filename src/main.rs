@@ -3,14 +3,17 @@ mod career;
 mod coach;
 mod game;
 mod instruments;
+mod night;
 mod options;
 mod pixel;
+mod progress;
 mod props;
 mod room;
 mod rooms;
 mod shift;
 mod sound;
 mod station;
+mod story;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -44,6 +47,8 @@ struct Clinic {
     reveal: f32,
     previous: game::Page,
     sweep: f32,
+    hover: Option<usize>,
+    hover_delay: f32,
     smoke: bool,
 }
 
@@ -101,11 +106,13 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     commands.insert_resource(Clinic {
         game: Game::new(None),
         loading: Some(std::thread::spawn(move || {
-            Game::new((!smoke).then_some(path))
+            Game::launch((!smoke).then_some(path))
         })),
         reveal: 1.,
         previous: game::Page::Start,
         sweep: 0.,
+        hover: None,
+        hover_delay: 0.,
         image,
         muted: false,
         frames: 0,
@@ -166,7 +173,20 @@ fn play(
     .into_iter()
     .position(key)
     .map(|i| i + 1);
-    let select = digit.or_else(|| clicked.then(|| view::hit(&state.game, p)).flatten());
+    // Quiet mechanical detents only when moving onto a new action.
+    let hover = view::hit(&state.game, p);
+    state.hover_delay = (state.hover_delay - time.delta_secs()).max(0.);
+    if hover != state.hover
+        && !clicked
+        && hover.is_some()
+        && state.hover_delay == 0.
+        && !mouse.pressed(MouseButton::Left)
+    {
+        state.game.effects.push((401, 0.42));
+        state.hover_delay = 0.105;
+    }
+    state.hover = hover;
+    let select = digit.or_else(|| clicked.then_some(hover).flatten());
     if key(KeyCode::Escape) {
         state.game.escape();
         clicked = false;
@@ -174,7 +194,7 @@ fn play(
         if key(KeyCode::F2) {
             state.game.choose(9);
         } else if let Some(n) = select {
-            if n == 1 || n == 5 {
+            if n == 1 || n == 5 || (11..=16).contains(&n) {
                 state.muted = false;
             }
             state.game.choose(n);
@@ -231,13 +251,23 @@ fn play(
     // The title is interactive immediately. Only the reveal uses the loading art.
     if mouse.just_pressed(MouseButton::Left)
         || keys.get_just_pressed().next().is_some()
-        || state.game.page != game::Page::Start
+        || state.game.page != game::Page::Title
     {
         state.reveal = 0.;
     }
     let dt = time.delta_secs().min(0.06);
     state.reveal = (state.reveal - dt * 2.7).max(0.);
     if state.game.page != state.previous {
+        if state.game.sound == 420 {
+            state.game.sound = if matches!(
+                state.game.page,
+                game::Page::Projects | game::Page::Ledger | game::Page::Report | game::Page::Build
+            ) {
+                403
+            } else {
+                402
+            };
+        }
         state.previous = state.game.page;
         state.sweep = 1.;
     }
@@ -274,6 +304,7 @@ fn smoke_test(
         state.frames += 1;
         match state.frames {
             2 | 4 => state.game.choose(9),
+            5 => state.game.choose(1),
             6 => state.game.choose(5),
             8 | 10 => state.game.choose(10),
             12 => state.game.tutorial(),

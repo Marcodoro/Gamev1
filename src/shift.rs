@@ -31,6 +31,11 @@ pub fn queue(seed: u32, day: i32) -> [usize; 3] {
         1 if day > 1 => [a, b, cold],
         _ => [a, serum, cold],
     };
+    // The diagnostic slot stays intact. Only replace a nonessential slot.
+    if weighted(seed, day, 0, 9, &[42, 35, 23]) != 0 {
+        let i = if matches!(cases[1], 6 | 7) { 2 } else { 1 };
+        cases[i] = 10 + weighted(seed, day, 0, 10, &[38, 18, 22, 22]);
+    }
     cases.swap(2, draw(6) % 3);
     cases.swap(1, draw(7) % 2);
     cases

@@ -20,7 +20,10 @@ fn flake(c: &mut Canvas, x: i32, y: i32, col: Ink) {
 }
 pub fn syringe(c: &mut Canvas, b: &Table, t: f32) {
     let a = usize::from(b.targets[0] == Table::PORTS[1]);
-    let colors = [0x5bc9da, 0xff925c];
+    let mut colors = [0x5bc9da, 0xff925c];
+    if b.shadow {
+        colors[a] = 0xd896ff;
+    }
     let serum = colors[a];
     let pulse = (t * 4.).sin().round() as i32;
     let full = b.completed[0];
@@ -45,7 +48,19 @@ pub fn syringe(c: &mut Canvas, b: &Table, t: f32) {
         c.r(x + 21, y + 14 - fluid, 20, fluid, colors[i]);
         c.r(x + 22, y - 10, 2, 20, WHITE);
         c.frame(x + 25, y - 6, 13, 14, NIGHT, PAPER);
-        c.center(x + 31, y - 2, if i == 0 { "A" } else { "B" }, INK, 1);
+        c.center(
+            x + 31,
+            y - 2,
+            if b.shadow && i == a {
+                "X"
+            } else if i == 0 {
+                "A"
+            } else {
+                "B"
+            },
+            INK,
+            1,
+        );
         c.dot(x, y, 11, NIGHT);
         c.dot(x, y, 8, colors[i]);
         c.dot(x, y, 4, INK);
@@ -64,7 +79,18 @@ pub fn syringe(c: &mut Canvas, b: &Table, t: f32) {
         },
         WHITE,
     );
-    c.text(36, 98, if a == 0 { "Serum A" } else { "Serum B" }, serum);
+    c.text(
+        36,
+        98,
+        if b.shadow {
+            "Nulllicht X"
+        } else if a == 0 {
+            "Serum A"
+        } else {
+            "Serum B"
+        },
+        serum,
+    );
     let target = b.targets[1];
     let (tx, ty) = (target.x as i32, target.y as i32);
     for i in 0..7 {
@@ -199,7 +225,7 @@ pub fn xray(c: &mut Canvas, b: &Table, t: f32) {
             if x % 12 == 0 { 0x1e4355 } else { 0x173447 },
         );
         let y = 173 - (x - 210) / 15;
-        let split = !b.glass && (x - 218 - 2*b.scan_offset).abs() < 4;
+        let split = !b.glass && (x - 218 - 2 * b.scan_offset).abs() < 4;
         for dy in [-14, 14] {
             let h = if (x - 205).abs() > 94 { 10 } else { 6 };
             if !split {

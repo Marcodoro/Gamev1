@@ -15,6 +15,7 @@ pub const CENTER: Vec2 = Vec2::new(211., 174.);
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Task {
     Probe,
+    Seal,
     Extract,
     Patch,
     Align,
@@ -35,6 +36,7 @@ impl Task {
             Self::Probe => Kind::Scanner,
             Self::Press => Kind::Press,
             Self::Patch => Kind::Dressing,
+            Self::Seal => Kind::Forceps,
         }
     }
 }
@@ -90,7 +92,10 @@ pub struct Table {
     pub needs_ice: bool,
     pub wait_release: bool,
     pub glass: bool,
-    pub scan_offset:i32,
+    pub shadow: bool,
+    pub stitches: usize,
+    pub hooked: bool,
+    pub scan_offset: i32,
     pub guides: bool,
     pressed: bool,
     pub home: Vec2,
@@ -251,7 +256,7 @@ impl Table {
                 world.bodies[part.body].set_enabled_translations(true, false, false, true);
                 (part, 0.)
             }
-            Task::Probe => (
+            Task::Probe | Task::Seal => (
                 moving(
                     &mut world,
                     start,
@@ -344,7 +349,7 @@ impl Table {
                     166. + ((variant / 4) % 16) as f32,
                 ),
             ],
-            Task::Xray | Task::Cool => sites,
+            Task::Xray | Task::Cool | Task::Seal => sites,
             Task::Probe | Task::Extract | Task::Patch => sites,
             Task::Align | Task::Press => [center - axis(angle) * 34., center + axis(angle) * 34.],
         };
@@ -396,7 +401,10 @@ impl Table {
             wait_release: false,
             pressed: false,
             glass: true,
-            scan_offset:0,
+            shadow: false,
+            stitches: 0,
+            hooked: false,
+            scan_offset: 0,
             guides: true,
             hard,
             calibrated,
@@ -448,6 +456,9 @@ impl Table {
         self.grip.is_some()
     }
     pub fn count(&self) -> usize {
+        if self.task == Task::Seal {
+            return self.stitches;
+        }
         self.completed.iter().filter(|x| **x).count()
     }
     pub fn aligned(&self) -> bool {
@@ -497,9 +508,12 @@ impl Table {
         body.set_angvel(Vector::ZERO, true);
     }
     pub fn release_input(&mut self) {
+        self.hooked = false;
         self.cancel_flick();
         if self.grip.take().is_some() {
-            let body=&mut self.world.bodies[self.tool.body];body.set_linvel(Vector::ZERO,true);body.set_angvel(Vector::ZERO,true);
+            let body = &mut self.world.bodies[self.tool.body];
+            body.set_linvel(Vector::ZERO, true);
+            body.set_angvel(Vector::ZERO, true);
         }
         self.auto_grip = false;
         self.pick_up = 0.;
@@ -512,6 +526,7 @@ impl Table {
         self.flick = Vec2::ZERO;
     }
     pub fn rest(&mut self) {
+        self.hooked = false;
         self.broken = false;
         self.impact = None;
         self.released = None;
@@ -613,6 +628,16 @@ impl Table {
         let d = self.pos() - self.piece(i);
         d.x.abs() <= 12. && d.y < 0. && d.y > -55.
     }
+    pub fn seam(&self, index: usize) -> (Vec2, Vec2) {
+        let i = index.min(2) as f32 - 1.;
+        let mid = self.center + vec2(i * 46., i * self.angle * 14.);
+        let offset = vec2(4. * i, 20.);
+        (mid - offset, mid + offset)
+    }
+    pub fn seam_ready(&self) -> bool {
+        let (a, b) = self.seam(self.stitches);
+        self.pos().distance(if self.hooked { b } else { a }) < self.tolerance(16., 11.)
+    }
     pub fn in_bin(&self) -> bool {
         self.attached.is_some_and(|i| Self::in_tray(self.piece(i)))
     }
@@ -676,6 +701,13 @@ impl Table {
                         target.x.clamp(91., self.scan_edge() + lead)
                     };
                 }
+                Task::Seal => {
+                    let (a, b) = self.seam(self.stitches);
+                    let pin = if self.hooked { b } else { a };
+                    if target.distance(pin) < 18. {
+                        target = target.lerp(pin, assist);
+                    }
+                }
                 Task::Patch | Task::Probe => {
                     let site = self.targets[self.goal()];
                     if target.distance(site) < self.tolerance(19., 11.) {
@@ -713,13 +745,18 @@ impl Table {
                 }
                 _ => (1., 0.),
             };
+            let spring = if self.hooked {
+                (v(self.seam(self.stitches).0) - v(self.pos())) * 65.
+            } else {
+                Vector::ZERO
+            };
             let body = &mut self.world.bodies[self.tool.body];
             // Bounded spring impulses. A heavier plate accelerates more slowly than the pincers.
             let k: f32 = response * if self.calibrated { 740. } else { 600. };
             let drag = 1.65 * (k * body.mass()).sqrt() + friction;
             // Keep a short mouse jump from snapping a carried piece out of its grip.
             let cap = if self.attached.is_some() { 110. } else { 235. };
-            let force = (delta * k - body.linvel() * drag).clamp_length_max(cap);
+            let force = (delta * k + spring - body.linvel() * drag).clamp_length_max(cap);
             body.apply_impulse(force * DT, true);
             if matches!(self.task, Task::Align | Task::Extract) {
                 let inertia = if self.task == Task::Align { 0.91 } else { 0.24 };
@@ -853,6 +890,30 @@ impl Table {
         let fresh = h.pinch && !self.pressed;
         self.pressed = h.pinch;
         match self.task {
+            Task::Seal => {
+                let (a, b) = self.seam(self.stitches);
+                if self.hooked {
+                    self.load = (self.pos().distance(a) / 46.).min(1.);
+                    if !self.held() || !h.pinch {
+                        let locked = self.seam_ready();
+                        self.hooked = false;
+                        if locked {
+                            self.stitches += 1;
+                            self.flash = Some((b, self.elapsed));
+                            return if self.stitches == 3 {
+                                Event::Done
+                            } else {
+                                Event::Good
+                            };
+                        }
+                        return Event::OffTarget;
+                    }
+                } else if self.held() && h.pinch && self.seam_ready() {
+                    self.hooked = true;
+                    event = Event::Caught;
+                }
+                return event;
+            }
             Task::Inject => {
                 if !h.pinch {
                     self.wait_release = false;

@@ -52,6 +52,10 @@ pub fn current(b: &Table) -> Hint {
     let site = b.targets[i];
     if !b.held() {
         let (tool, help) = match b.task {
+            Task::Seal => ("Klammer greifen", "Zwei Ränder zusammenziehen."),
+            Task::Inject if b.shadow && i == 0 => {
+                ("Spritze greifen", "Zum violetten Nulllicht-Ring.")
+            }
             Task::Inject if i == 1 => ("Spritze greifen", "Spitze zum markierten Kreuz."),
             Task::Inject => ("Spritze greifen", "Spitze zum goldenen Ring."),
             Task::Cool if b.needs_ice => ("Kühlpack greifen", "Erst im Eisfach aufladen."),
@@ -78,6 +82,39 @@ pub fn current(b: &Table) -> Hint {
         return hint(Take, tool, help, "Links auf dem Werkzeug halten.", b.pos());
     }
     match b.task {
+        Task::Seal => {
+            let (a, z) = b.seam(b.stitches);
+            match (b.hooked, b.seam_ready()) {
+                (false, false) => hint(
+                    Drag,
+                    "Zum oberen Ring",
+                    "Links halten und die Spitze",
+                    "auf den goldenen Ring ziehen.",
+                    a,
+                ),
+                (false, true) => hint(
+                    Pinch,
+                    "Zupacken",
+                    "Rechts oder Leertaste halten.",
+                    "Beide Tasten gedrückt lassen.",
+                    a,
+                ),
+                (true, false) => hint(
+                    Drag,
+                    "Naht spannen",
+                    "Mit beiden Tasten nach unten",
+                    "in das grüne Schloss ziehen.",
+                    z,
+                ),
+                (true, true) => hint(
+                    Open,
+                    "Einrasten",
+                    "Rechts lösen. Links halten.",
+                    "Weiter zum nächsten Ring.",
+                    z,
+                ),
+            }
+        }
         Task::Inject if b.wait_release => hint(
             Open,
             "Taste lösen",
@@ -88,7 +125,11 @@ pub fn current(b: &Table) -> Hint {
         Task::Inject if b.ready() => hint(
             Pinch,
             if i == 0 {
-                "Serum aufziehen"
+                if b.shadow {
+                    "Nulllicht laden"
+                } else {
+                    "Serum aufziehen"
+                }
             } else {
                 "Injizieren"
             },
@@ -98,9 +139,19 @@ pub fn current(b: &Table) -> Hint {
         ),
         Task::Inject => hint(
             Drag,
-            if i == 0 { "Zum Serum" } else { "Zum Kreuz" },
+            if i == 0 && b.shadow {
+                "Zu Nulllicht"
+            } else if i == 0 {
+                "Zum Serum"
+            } else {
+                "Zum Kreuz"
+            },
             if i == 0 {
-                "Spitze in den goldenen Ring"
+                if b.shadow {
+                    "Zum violetten Ring"
+                } else {
+                    "Spitze in den goldenen Ring"
+                }
             } else {
                 "Spitze auf das markierte Kreuz"
             },

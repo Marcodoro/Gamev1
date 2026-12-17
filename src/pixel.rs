@@ -21,13 +21,16 @@ pub const WOOD: Ink = 0x844938;
 pub const BROWN: Ink = 0x502f2c;
 pub const WHITE: Ink = 0xfff9df;
 
-pub struct Canvas<'a>(pub &'a mut [u8], i32, i32);
+pub struct Canvas<'a>(pub &'a mut [u8], i32, i32, bool);
 impl<'a> Canvas<'a> {
     pub fn new(pixels: &'a mut [u8]) -> Self {
-        Self(pixels, 0, 0)
+        Self(pixels, 0, 0, false)
+    }
+    pub fn euros(&mut self, active: bool) {
+        self.3 = active;
     }
     pub fn offset(&mut self, dx: i32, dy: i32) -> Canvas<'_> {
-        Canvas(self.0, self.1 + dx, self.2 + dy)
+        Canvas(self.0, self.1 + dx, self.2 + dy, self.3)
     }
 }
 
@@ -108,7 +111,7 @@ impl Canvas<'_> {
     }
     pub fn print(&mut self, mut x: i32, y: i32, label: &str, c: Ink, s: i32) {
         for ch in label.chars() {
-            let rows = glyph(ch);
+            let rows = glyph(if self.3 && ch == '$' { '€' } else { ch });
             for (dy, mut row) in rows.into_iter().enumerate() {
                 while row != 0 {
                     self.r(
@@ -158,6 +161,7 @@ fn glyph(ch: char) -> [u8; 7] {
         'J' => [7, 2, 2, 2, 2, 18, 12],
         'K' => [17, 18, 20, 24, 20, 18, 17],
         'L' => [16, 16, 16, 16, 16, 16, 31],
+        '€' => [7, 8, 30, 8, 30, 8, 7],
         '$' => [4, 15, 20, 14, 5, 30, 4],
         'M' => [17, 27, 21, 21, 17, 17, 17],
         'N' => [17, 25, 25, 21, 19, 19, 17],
