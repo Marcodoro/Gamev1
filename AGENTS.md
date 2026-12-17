@@ -1,0 +1,20 @@
+# Goal
+
+Complete tasks correctly with minimal total Codex usage. Native 2.5D Rust game using Bevy (expected 0.20.1) and bevy_rapier3d. Protect gameplay quality, physics stability and low-end hardware performance.
+
+## Workflow
+
+- Reuse current context. Consult docs/CODE_MAP.md when locating unfamiliar systems; verify relevant details against source.
+- Use targeted symbol searches and bounded reads. Follow necessary callers, dependencies and scheduling; expand scope when correctness requires it.
+- Avoid unrelated scans, repeated unchanged reads, generated files, target/, binary assets and dependency sources unless relevant. Keep tool output and explanations concise.
+- Verify resolved crate versions for version-sensitive APIs; consult matching docs rather than guessing.
+- Make the smallest complete change. Reuse existing systems; avoid cosmetic restructuring, speculative abstractions and unrelated edits.
+- Modularize only to reduce coupling or recurring maintenance effort. No arbitrary file-size targets.
+- Preserve physics, system ordering and unrelated user changes. No broad refactors, engine upgrades or new dependencies without approval.
+
+## Validation
+
+- For routine Rust changes: cargo check --locked --quiet --message-format=short --color never. Handle approved lockfile updates explicitly.
+- Run relevant tests and formatting/runtime checks as needed. Preserve exit status; inspect full relevant errors if required. Never skip necessary validation to save tokens.
+- Update the code map only when its information changes. Review the focused diff.
+- Report changes, checks and unresolved issues briefly. Stop when done.

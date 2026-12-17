@@ -78,6 +78,12 @@ pub struct Table {
     tool: Part,
     pieces: Vec<Part>,
     stops: Vec<ColliderHandle>,
+    pub stop_sites: [Vec2; 2],
+    pub center: Vec2,
+    pub priority: Option<usize>,
+    pub heavy: Option<usize>,
+    pub impact: Option<(Vec2, f32, f32)>,
+    pub released: Option<usize>,
     grip: Option<Vec2>,
     desired_angle: f32,
     pub task: Task,
@@ -153,7 +159,19 @@ impl Table {
     pub const ICE: Vec2 = Vec2::new(339., 91.);
     pub const PORTS: [Vec2; 2] = [Vec2::new(171., 94.), Vec2::new(283., 94.)];
     pub fn new(task: Task, variant: usize, hard: bool, calibrated: bool) -> Self {
-        let angle = [-0.48, 0.39, -0.33, 0.52][variant % 4];
+        // Draw once per case. Clearance bands leave both sides of the puzzle open.
+        let roll = |key: u32, n: u32| crate::shift::mix(variant as u32 ^ key) % n;
+        let mut angle = [-0.48, 0.39, -0.33, 0.52][variant % 4];
+        let mut center = CENTER;
+        let mut stop_sites = STOPS;
+        if variant >= 12 {
+            center += vec2(roll(101, 25) as f32 - 12., roll(102, 9) as f32 - 4.);
+            angle += (roll(103, 13) as f32 - 6.) * 0.01;
+            stop_sites = [
+                vec2(119. + roll(104, 27) as f32, 95. + roll(105, 17) as f32),
+                vec2(265. + roll(106, 29) as f32, 240. + roll(107, 16) as f32),
+            ];
+        }
         let mut world = PhysicsWorld {
             gravity: Vector::ZERO,
             ..Default::default()
@@ -173,7 +191,7 @@ impl Table {
             );
         }
         if !matches!(task, Task::Press | Task::Xray | Task::Inject | Task::Cool) {
-            for p in STOPS {
+            for p in stop_sites {
                 stops.push(
                     world.insert_collider(
                         ColliderBuilder::ball(10. / SCALE).translation(v(p)),
@@ -184,7 +202,13 @@ impl Table {
         }
         let start = match task {
             Task::Xray => vec2(95., 175.),
+            Task::Press if variant >= 12 => {
+                vec2(64. + roll(108, 43) as f32, 88. + roll(109, 16) as f32)
+            }
             Task::Press => vec2(80., 97.),
+            Task::Extract | Task::Cool | Task::Inject | Task::Probe if variant >= 12 => {
+                vec2(73. + roll(110, 36) as f32, 245. + roll(111, 13) as f32)
+            }
             _ => vec2(83., 249.),
         };
         let (tool, desired_angle) = match task {
@@ -276,7 +300,7 @@ impl Table {
             Task::Press => (
                 moving(
                     &mut world,
-                    vec2(80., 97.),
+                    start,
                     0.,
                     ColliderBuilder::ball(13. / SCALE),
                     1.2,
@@ -303,7 +327,7 @@ impl Table {
             for (i, p) in sites.iter_mut().enumerate() {
                 let bits = crate::shift::mix(variant as u32 ^ (i as u32 + 71));
                 let next = *p + vec2((bits % 15) as f32 - 7., ((bits / 15) % 9) as f32 - 4.);
-                if STOPS.iter().all(|stop| {
+                if stop_sites.iter().chain(STOPS.iter()).all(|stop| {
                     next.distance(*stop) > 42. && (next - vec2(30., -17.)).distance(*stop) > 36.
                 }) {
                     *p = next;
@@ -320,10 +344,12 @@ impl Table {
             ],
             Task::Xray | Task::Cool => sites,
             Task::Probe | Task::Extract | Task::Patch => sites,
-            Task::Align | Task::Press => [CENTER - axis(angle) * 34., CENTER + axis(angle) * 34.],
+            Task::Align | Task::Press => [center - axis(angle) * 34., center + axis(angle) * 34.],
         };
         let mut pieces = vec![];
-        for p in targets {
+        let heavy = (task == Task::Extract && variant >= 12 && roll(124, 3) != 0)
+            .then(|| roll(125, 2) as usize);
+        for (i, p) in targets.into_iter().enumerate() {
             if task == Task::Extract {
                 // A separate height lets the jaws reach over a shard without pushing it away.
                 pieces.push(moving(
@@ -331,7 +357,7 @@ impl Table {
                     p,
                     0.,
                     ColliderBuilder::ball(6. / SCALE),
-                    0.23,
+                    if heavy == Some(i) { 0.39 } else { 0.23 },
                     false,
                     0.48,
                 ));
@@ -354,6 +380,12 @@ impl Table {
             tool,
             pieces,
             stops,
+            center,
+            stop_sites,
+            priority: None,
+            heavy,
+            impact: None,
+            released: None,
             grip: None,
             desired_angle,
             task,
@@ -420,7 +452,7 @@ impl Table {
         self.centered() && a < self.tolerance(0.19, 0.10)
     }
     pub fn centered(&self) -> bool {
-        self.pos().distance(CENTER) < self.tolerance(10., 6.)
+        self.pos().distance(self.center) < self.tolerance(10., 6.)
     }
     fn tolerance(&self, easy: f32, hard: f32) -> f32 {
         (if self.hard { hard } else { easy }) * if self.calibrated { 1.24 } else { 1. }
@@ -466,6 +498,21 @@ impl Table {
     }
     pub fn rest(&mut self) {
         self.broken = false;
+        self.impact = None;
+        self.released = None;
+        // A dropped piece can coast into a corner outside the reach of the jaws.
+        if self.task == Task::Extract {
+            for (i, p) in self.pieces.iter().enumerate() {
+                if self.completed[i] {
+                    continue;
+                }
+                let piece = &mut self.world.bodies[p.body];
+                piece.set_translation(v(self.targets[i]) + Vector::Z * 0.48, true);
+                piece.set_linvel(Vector::ZERO, true);
+                piece.set_linear_damping(9.);
+                self.loose[i] = false;
+            }
+        }
         self.flying = 0.;
         self.flick = Vec2::ZERO;
         self.grip = None;
@@ -551,6 +598,7 @@ impl Table {
     fn drive(&mut self, h: Hand) {
         if h.clicked && self.can_grab(h.cursor) {
             self.started = true;
+            self.released = None;
             self.flying = 0.;
             self.pointer = h.cursor;
             self.flick = Vec2::ZERO;
@@ -585,8 +633,8 @@ impl Table {
             // Attraction is applied to the spring target, never to the rigid body.
             let assist = if self.hard { 0.12 } else { 0.46 };
             match self.task {
-                Task::Align if target.distance(CENTER) < self.tolerance(16., 8.) => {
-                    target = target.lerp(CENTER, assist);
+                Task::Align if target.distance(self.center) < self.tolerance(16., 8.) => {
+                    target = target.lerp(self.center, assist);
                     if !self.hard && h.turn == 0. && self.angle_error().abs() < 0.20 {
                         self.desired_angle = self.rot() + self.angle_error();
                     }
@@ -611,6 +659,14 @@ impl Table {
                         target = target.lerp(site, assist);
                     }
                 }
+                Task::Extract if !self.hard && self.attached.is_none() => {
+                    let offset = self.tip() - self.pos();
+                    let jaw = target + offset;
+                    let site = self.piece(self.goal());
+                    if jaw.distance(site) < 16. {
+                        target = target.lerp(site - offset, 0.35);
+                    }
+                }
                 Task::Press => {
                     let pin = self.piece(self.goal());
                     if (target.x - pin.x).abs() < 14. && (target.y - pin.y).abs() < 52. {
@@ -621,11 +677,26 @@ impl Table {
             }
             let error = wrap(self.desired_angle - self.rot());
             let delta = v(target - self.pos());
+            // Brake the probe on a pad and the syringe during a squeeze.
+            // The cold pack glides until the user holds it over a target.
+            let (response, friction) = match self.task {
+                Task::Probe if self.probe_in_range() => (0.95, 10.),
+                Task::Inject if h.pinch && self.tip().distance(self.aim()) < 18. => (0.90, 14.),
+                Task::Cool if self.tip().distance(self.aim()) > 24. => (0.90, -6.),
+                Task::Xray => (0.79, 6.),
+                Task::Patch => (1.13, 0.),
+                Task::Extract if self.attached.is_some() && self.attached == self.heavy => {
+                    (0.90, 5.)
+                }
+                _ => (1., 0.),
+            };
             let body = &mut self.world.bodies[self.tool.body];
             // Bounded spring impulses. A heavier plate accelerates more slowly than the pincers.
-            let k: f32 = if self.calibrated { 610. } else { 490. };
-            let drag = 1.65 * (k * body.mass()).sqrt();
-            let force = (delta * k - body.linvel() * drag).clamp_length_max(235.);
+            let k: f32 = response * if self.calibrated { 740. } else { 600. };
+            let drag = 1.65 * (k * body.mass()).sqrt() + friction;
+            // Keep a short mouse jump from snapping a carried piece out of its grip.
+            let cap = if self.attached.is_some() { 110. } else { 235. };
+            let force = (delta * k - body.linvel() * drag).clamp_length_max(cap);
             body.apply_impulse(force * DT, true);
             if matches!(self.task, Task::Align | Task::Extract) {
                 let inertia = if self.task == Task::Align { 0.91 } else { 0.24 };
@@ -694,13 +765,19 @@ impl Table {
         self.drive(h);
         let mut event = if miss { Event::MissedGrip } else { Event::None };
         if self.task == Task::Extract && self.attached.is_none() {
-            if let Some(i) = self.near().filter(|_| self.held()) {
+            let near = self.near();
+            // Manual release wins over arcade pickup until the tip leaves or the player grips again.
+            if near != self.released || h.pinch {
+                self.released = None;
+            }
+            if let Some(i) = near.filter(|_| self.held() && self.released.is_none()) {
                 if !self.hard && self.speed < 72. {
                     self.pick_up += DT / 0.28;
                 } else {
                     self.pick_up = 0.;
                 }
                 if h.pinch || self.pick_up >= 1. {
+                    self.world.bodies[self.pieces[i].body].set_linear_damping(9.);
                     self.attached = Some(i);
                     self.auto_grip = !h.pinch;
                     self.pick_up = 0.;
@@ -716,27 +793,36 @@ impl Table {
         }
         let pinch = self.held() && (h.pinch || self.auto_grip);
         self.resistance();
+        // A rigid contact can stop all movement in one step. Measure approach before solving.
+        let approaching = self.speed > 35.;
         self.world.step();
         self.speed = self.pos().distance(self.previous) / DT;
-        if self.flying > 0. {
-            let blow = self
-                .world
-                .contact_pairs_with(self.tool.collider)
-                .map(|p| p.total_impulse_magnitude())
-                .fold(0., f32::max);
-            let body = &mut self.world.bodies[self.tool.body];
-            if blow * SCALE / body.mass() > 300. {
-                self.disable();
-                return Event::Broken;
-            }
-        }
         let impact = self
             .stops
             .iter()
             .filter_map(|&c| self.world.contact_pair(self.tool.collider, c))
             .map(|pair| pair.total_impulse_magnitude())
             .fold(0., f32::max);
-        if impact > self.tolerance(2.6, 1.6) {
+        let can_flash = self
+            .impact
+            .is_none_or(|(_, at, _)| self.elapsed - at > 0.13);
+        let hard_hit = impact > self.tolerance(2.6, 1.6);
+        if self.flying > 0. || (can_flash && (approaching || (hard_hit && self.cooldown == 0.))) {
+            let blow = self
+                .world
+                .contact_pairs_with(self.tool.collider)
+                .map(|pair| pair.total_impulse_magnitude())
+                .fold(impact, f32::max);
+            let kick = blow * SCALE / self.world.bodies[self.tool.body].mass();
+            if kick > 60. && can_flash {
+                self.impact = Some((self.pos(), self.elapsed, (kick / 280.).clamp(0.24, 1.)));
+            }
+            if self.flying > 0. && kick > 300. {
+                self.disable();
+                return Event::Broken;
+            }
+        }
+        if hard_hit {
             event = self.hit();
         }
         self.load = (self.load - 2. * DT).max(0.).max((impact / 4.).min(1.));
@@ -849,6 +935,11 @@ impl Table {
                             self.world.bodies[self.pieces[i].body].set_enabled(false);
                             event = Event::Good;
                         } else {
+                            // A loose fragment coasts with its Rapier velocity after the jaws open.
+                            if self.loose[i] {
+                                self.world.bodies[self.pieces[i].body].set_linear_damping(5.5);
+                            }
+                            self.released = Some(i);
                             event = Event::Dropped;
                         }
                     } else if self.load >= 1. {

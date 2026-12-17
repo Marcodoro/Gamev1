@@ -28,6 +28,15 @@ pub struct Career {
     pub fines: i32,
     pub successes: i32,
     pub assigned: bool,
+    pub repairs: i32,
+    pub investment: i32,
+    pub resolved: i32,
+    pub complaints: i32,
+    pub lounge: bool,
+    pub depot: bool,
+    pub audit_heat: i32,
+    pub market: i32,
+    pub embargo: bool,
 }
 
 impl Career {
@@ -53,6 +62,15 @@ impl Career {
             fines: 0,
             successes: 0,
             assigned: false,
+            repairs: 0,
+            investment: 0,
+            resolved: 0,
+            complaints: 0,
+            lounge: false,
+            depot: false,
+            audit_heat: 0,
+            market: 0,
+            embargo: false,
         }
     }
     pub fn bills(&self) -> i32 {
@@ -101,19 +119,61 @@ impl Career {
         self.cash -= n;
         self.expenses += n;
     }
+    pub fn repair(&mut self, cost: i32) {
+        self.spend(cost);
+        self.repairs += cost;
+    }
+    pub fn invest(&mut self, cost: i32) {
+        self.spend(cost);
+        self.investment += cost;
+    }
+    pub const REFUND: i32 = 18;
+    pub fn refund(&mut self) {
+        self.complaints -= 1;
+        self.resolved += 1;
+        self.spend(Self::REFUND);
+        self.rep = (self.rep + 3).min(100);
+        self.heat = (self.heat - 12).max(0);
+    }
+    pub fn supplies(&self) -> i32 {
+        self.expenses - self.repairs - self.investment - self.resolved * Self::REFUND
+    }
     pub fn deal_value(&self) -> i32 {
         65 + self.contacts.min(3) * 25
     }
     pub fn trade(&mut self) {
-        if self.deal {
+        if self.deal || self.embargo {
             return;
         }
-        self.receive(self.deal_value());
+        self.market = self.deal_value();
+        self.receive(self.market);
         self.add_heat(38 + self.contacts.min(3) * 5);
         self.contacts += 1;
         self.deal = true;
     }
+    pub fn inspection(&self, heat: i32) -> &'static str {
+        if heat >= self.risk_limit() {
+            if self.deal {
+                "Polizei sichert die Markenliste"
+            } else {
+                "Kassenprüfung findet Verstöße"
+            }
+        } else if self.complaints >= 2 {
+            "Amt prüft offene Beschwerden"
+        } else if heat >= self.risk_limit() / 2 {
+            "Kasse mahnt zur Vorsicht"
+        } else if self.resolved > 0 {
+            "Schlichtung anerkannt"
+        } else if self.complaints == 1 {
+            "Patientenrat gibt eine Warnung"
+        } else if self.day % 2 == 0 {
+            "Gewerbeamt gibt Station frei"
+        } else {
+            "Kassenprüfung bestanden"
+        }
+    }
     pub fn finish_day(&mut self) {
+        self.audit_heat = self.heat;
         self.cash -= self.bills();
         if self.heat >= self.risk_limit() {
             self.fines = 155 + self.heat;
@@ -121,16 +181,27 @@ impl Career {
             self.rep = (self.rep - 17).max(0);
             self.heat = 22;
         } else {
+            if self.complaints >= 2 {
+                self.fines = 25 * self.complaints;
+                self.cash -= self.fines;
+            }
             self.heat = (self.heat - 14).max(0);
         }
     }
     pub fn next_day(&mut self) {
+        self.embargo = self.deal && self.audit_heat >= self.risk_limit();
         self.day += 1;
         self.cases = 0;
         self.receipts = 0;
         self.expenses = 0;
         self.fines = 0;
         self.successes = 0;
+        self.repairs = 0;
+        self.investment = 0;
+        self.resolved = 0;
+        self.complaints = 0;
+        self.audit_heat = 0;
+        self.market = 0;
         self.deal = false;
         self.assigned = false;
         self.mia_worked = false;
@@ -157,22 +228,33 @@ impl Career {
             self.fines,
             self.successes,
             self.assigned as i32,
+            self.repairs,
+            self.investment,
+            self.resolved,
+            self.complaints,
+            self.lounge as i32,
+            self.depot as i32,
+            self.audit_heat,
+            self.market,
+            self.embargo as i32,
         ];
         format!(
-            "KLEMM-2 {} {}\n",
+            "KLEMM-3 {} {}\n",
             self.seed,
             data.map(|v| v.to_string()).join(" ")
         )
     }
     fn parse(s: &str) -> Option<Self> {
         let mut words = s.split_whitespace();
-        let seed = match words.next()? {
+        let version = words.next()?;
+        let seed = match version {
             "KLEMM-1" => 0,
-            "KLEMM-2" => words.next()?.parse().ok()?,
+            "KLEMM-2" | "KLEMM-3" => words.next()?.parse().ok()?,
             _ => return None,
         };
-        let mut v = [0; 18];
-        for i in &mut v {
+        let mut v = [0; 27];
+        let count = if version == "KLEMM-3" { 27 } else { 18 };
+        for i in &mut v[..count] {
             *i = words.next()?.parse::<i32>().ok()?;
         }
         if words.next().is_some()
@@ -184,7 +266,11 @@ impl Career {
             || v[5] > 200
             || v[16] > v[2]
             || v[9] > 3
-            || [0, 6, 10, 11, 17].iter().any(|&i| v[i] > 1)
+            || v[20] + v[21] > v[2]
+            || v[18] + v[19] + v[20] * Self::REFUND > v[14]
+            || v[24] > 200
+            || v[25] > v[13]
+            || [0, 6, 10, 11, 17, 22, 23, 26].iter().any(|&i| v[i] > 1)
             || (v[2] > 0 && v[17] == 0)
         {
             return None;
@@ -210,6 +296,19 @@ impl Career {
             fines: v[15],
             successes: v[16],
             assigned: v[17] != 0,
+            repairs: v[18],
+            investment: v[19],
+            resolved: v[20],
+            complaints: v[21],
+            lounge: v[22] != 0,
+            depot: v[23] != 0,
+            audit_heat: if count == 18 && v[15] > 0 {
+                v[15] - 155
+            } else {
+                v[24]
+            },
+            market: v[25],
+            embargo: v[26] != 0,
         })
     }
     pub fn load(path: &Path) -> Option<Self> {

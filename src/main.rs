@@ -10,6 +10,7 @@ mod room;
 mod rooms;
 mod shift;
 mod sound;
+mod station;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -127,7 +128,8 @@ fn play(
     }
     if !state.smoke
         && !window.focused
-        && (state.game.page == game::Page::Work || state.game.free_room())
+        && (matches!(state.game.page, game::Page::Work | game::Page::Station)
+            || state.game.free_room())
         && !state.game.paused
         && !state.game.settings
         && !state.game.help

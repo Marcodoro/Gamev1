@@ -1,7 +1,7 @@
 //! Guidance is computed from the same contacts and tolerances that award progress.
 use crate::{
     pixel::*,
-    table::{CENTER, TRAY, Table, Task},
+    table::{TRAY, Table, Task},
 };
 use bevy::math::{Vec2, vec2};
 
@@ -41,11 +41,18 @@ fn hint(
 }
 
 pub fn current(b: &Table) -> Hint {
-    let i = b.goal();
+    let mut i = b.goal();
+    if let Some(first) = b.priority
+        && b.count() == 0
+        && b.near().is_none()
+        && !(b.task == Task::Press && b.above_pin(i))
+    {
+        i = first;
+    }
     let site = b.targets[i];
     if !b.held() {
         let (tool, help) = match b.task {
-            Task::Inject if i == 1 => ("Spritze greifen", "Spitze zum Kreuz am Arm."),
+            Task::Inject if i == 1 => ("Spritze greifen", "Spitze zum markierten Kreuz."),
             Task::Inject => ("Spritze greifen", "Spitze zum goldenen Ring."),
             Task::Cool if b.needs_ice => ("Kühlpack greifen", "Erst im Eisfach aufladen."),
             Task::Cool if i == 1 => ("Kühlpack greifen", "Blaue Flocke zur 2 ziehen."),
@@ -53,9 +60,12 @@ pub fn current(b: &Table) -> Hint {
             Task::Xray => ("Griff nehmen", "Schlitten nach rechts ziehen."),
             Task::Probe if i == 1 => ("Sonde greifen", "Zur 2 ziehen und halten."),
             Task::Probe => ("Sonde greifen", "Der runde Kopf misst an 1 und 2."),
+            Task::Extract if b.heavy.is_some() => {
+                ("Pinzette greifen", "Gold ist schwer. Langsam ziehen.")
+            }
             Task::Extract => ("Pinzette greifen", "Die feine Spitze fasst Glas."),
             Task::Patch => ("Pflaster greifen", "Weißes Polster auf die Wunde."),
-            Task::Align => ("Schiene greifen", "Die Schiene stützt den Arm."),
+            Task::Align => ("Schiene greifen", "Beide Enden passend drehen."),
             Task::Press => ("Presse greifen", "Der rote Kopf drückt die Stifte."),
         };
         return hint(Take, tool, help, "Links auf dem Werkzeug halten.", b.pos());
@@ -81,11 +91,11 @@ pub fn current(b: &Table) -> Hint {
         ),
         Task::Inject => hint(
             Drag,
-            if i == 0 { "Zum Serum" } else { "Zum Arm" },
+            if i == 0 { "Zum Serum" } else { "Zum Kreuz" },
             if i == 0 {
                 "Spitze in den goldenen Ring"
             } else {
-                "Spitze auf das Kreuz am Arm"
+                "Spitze auf das markierte Kreuz"
             },
             "ziehen und ruhig halten.",
             site,
@@ -156,7 +166,11 @@ pub fn current(b: &Table) -> Hint {
         ),
         Task::Extract if b.attached.is_some() => hint(
             Drag,
-            "Zur Ablage ziehen",
+            if b.attached == b.heavy {
+                "Schweres Glas"
+            } else {
+                "Zur Ablage ziehen"
+            },
             if b.auto_grip {
                 "Links halten. Langsam nach oben"
             } else {
@@ -164,6 +178,13 @@ pub fn current(b: &Table) -> Hint {
             },
             "rechts in die Schale ziehen.",
             TRAY,
+        ),
+        Task::Extract if b.released.is_some() => hint(
+            Pinch,
+            "Erneut greifen",
+            "Rechts drücken oder die Spitze",
+            "kurz vom Splitter wegbewegen.",
+            b.piece(i),
         ),
         Task::Extract if b.near().is_some() && b.hard => hint(
             Pinch,
@@ -205,14 +226,14 @@ pub fn current(b: &Table) -> Hint {
             "Ruhig halten",
             "Beide Enden sitzen. Links halten,",
             "bis die Schiene einrastet.",
-            CENTER,
+            b.center,
         ),
         Task::Align if !b.centered() => hint(
             Drag,
             "Mittig auflegen",
             "Mitte der Schiene auf das Kreuz",
             "ziehen. Beide Ringe sind die Ziele.",
-            CENTER,
+            b.center,
         ),
         Task::Align => {
             let cw = b.angle_error() > 0.;
@@ -221,7 +242,7 @@ pub fn current(b: &Table) -> Hint {
                 if cw { "E zum Drehen" } else { "Q zum Drehen" },
                 "Links halten und kurz drehen.",
                 "Alternativ am Mausrad drehen.",
-                CENTER,
+                b.center,
             )
         }
         Task::Press if b.above_pin(i) => hint(

@@ -210,7 +210,7 @@ pub fn ward(c: &mut Canvas, g: &Game, t: f32, mouse: Vec2) {
     }
     for i in slot..3 {
         let x = 50 + i * 51;
-        let id = if title { i as usize } else { g.queue_id(i) };
+        let id = if title { i as usize } else { g.identity(i) };
         patient(c, x, 201, id, t);
         if i == slot && g.page == Page::Lobby && !g.paused {
             let y = 125 + (t * 3.).sin().round() as i32 * 2;
@@ -364,9 +364,16 @@ fn city(c: &mut Canvas, t: f32, slot: i32) {
     c.r(164, 78, 3, 5, GOLD);
 }
 
+pub fn skin(i: usize) -> [Ink; 3] {
+    [
+        [0xad5944, 0xda825b, 0xffbc8c],
+        [0x713b33, 0x985139, 0xb97450],
+        [0x994937, 0xc6734e, 0xe39c70],
+    ][i % 3]
+}
 fn patient(c: &mut Canvas, x: i32, y: i32, i: usize, t: f32) {
     let coat = [0xc4704e, 0x527a9c, 0x886385, 0xb78135, 0x356b89, 0xa65743][i % 6];
-    let skin = [0xffbc8c, 0xb97450, 0xe39c70][i % 3];
+    let skin = skin(i)[2];
     let hair = [0xdfb67b, SLATE, 0xb24432, BROWN, SILVER, 0x48252a][i % 6];
     for u in [-7, 6] {
         c.frame(x + u, y + 2, 10, 26, NIGHT, SLATE);

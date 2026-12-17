@@ -25,7 +25,7 @@ fn bracket(c: &mut Canvas, p: Vec2, r: i32, col: Ink) {
     }
 }
 
-pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32) {
+pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32, game: &crate::game::Game) {
     c.frame(5, 44, 412, 264, NIGHT, SLATE);
     c.frame(7, 45, 408, 258, STEEL, SILVER);
     c.frame(11, 50, 399, 248, SLATE, INK);
@@ -47,15 +47,17 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32) {
     c.r(148, 39, 127, 11, STEEL);
     c.r(150, 40, 123, 6, LIGHT);
     c.r(169, 41, 85, 2, SILVER);
-    // Draped arm, cuff, banding and finger seams.
+    let id = game.identity(game.c.cases);
+    let [deep, shade, skin] = crate::ward::skin(id);
+    let fabric = [0x487da0, TEAL, 0x865071, 0x9f4f35][id % 4];
     let shadow = 0x185155;
     c.oval(214, 198, 181, 32, shadow);
     c.r(16, 137, 81, 91, shadow);
     for (a, z, r, col) in [
         (0, 0, 41, INK),
-        (0, -1, 39, 0xad5944),
-        (0, -6, 32, 0xda825b),
-        (0, -10, 25, 0xffb779),
+        (0, -1, 39, deep),
+        (0, -6, 32, shade),
+        (0, -10, 25, skin),
     ] {
         stroke(
             c,
@@ -65,22 +67,51 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32) {
             col,
         );
     }
-    for i in 0..4 {
-        let y = 147 + i * 15;
-        let end = vec2([370., 382., 378., 361.][i as usize], y as f32 - 3.);
-        let start = vec2(314., y as f32);
-        stroke(c, start, end, 9, INK);
-        stroke(c, start, end, 7, 0xda825b);
-        stroke(c, start - Vec2::Y * 2., end - Vec2::Y * 2., 5, 0xffb779);
-        c.r(353, y - 6, 1, 5, 0xb96443);
+    if game.leg() {
+        // Striped cuff and a hi-top seen in profile.
+        c.frame(295, 130, 38, 83, INK, PAPER);
+        c.r(297, 196, 33, 15, RULE);
+        for x in [300, 310] {
+            c.r(x, 131, 5, 81, RUST);
+        }
+        for (r, col) in [(25, NIGHT), (23, fabric)] {
+            stroke(c, vec2(356., 132.), vec2(356., 192.), r, col);
+            stroke(c, vec2(341., 161.), vec2(341., 188.), r, col);
+        }
+        c.oval(357, 129, 20, 19, WHITE);
+        c.r(337, 129, 40, 7, WHITE);
+        c.frame(372, 119, 10, 87, INK, PAPER);
+        c.r(376, 124, 3, 78, RULE);
+        for y in (128..204).step_by(9) {
+            c.r(378, y, 3, 2, STEEL);
+        }
+        for y in (145..176).step_by(8) {
+            c.dot(328, y, 3, INK);
+            c.dot(346, y + 3, 3, INK);
+            c.line(328, y, 346, y + 3, WHITE);
+            c.line(328, y + 1, 346, y + 4, WHITE);
+        }
+        c.dot(350, 193, 12, INK);
+        c.dot(350, 193, 10, PAPER);
+        c.cross(350, 193, 2, RUST);
+    } else {
+        for i in 0..4 {
+            let y = 147 + i * 15;
+            let end = vec2([370., 382., 378., 361.][i as usize], y as f32 - 3.);
+            let start = vec2(314., y as f32);
+            stroke(c, start, end, 9, INK);
+            stroke(c, start, end, 7, shade);
+            stroke(c, start - Vec2::Y * 2., end - Vec2::Y * 2., 5, skin);
+            c.r(353, y - 6, 1, 5, 0xb96443);
+        }
+        c.oval(313, 170, 28, 34, shade);
+        c.oval(314, 164, 29, 28, skin);
+        stroke(c, vec2(303., 151.), vec2(328., 132.), 10, INK);
+        stroke(c, vec2(302., 153.), vec2(328., 132.), 8, skin);
     }
-    c.oval(313, 170, 28, 34, 0xda825b);
-    c.oval(314, 164, 29, 28, 0xffb779);
-    stroke(c, vec2(303., 151.), vec2(328., 132.), 10, INK);
-    stroke(c, vec2(302., 153.), vec2(328., 132.), 8, 0xffb779);
     c.r(16, 132, 67, 92, INK);
-    c.r(16, 134, 65, 87, 0x487da0);
-    c.r(16, 138, 63, 54, 0x6da6b6);
+    c.r(16, 134, 65, 87, fabric);
+    c.r(16, 138, 63, 54, if game.leg() { SLATE } else { 0x6da6b6 });
     for x in [24, 42, 60] {
         c.line(x, 136, x + 5, 219, 0x345c7d);
         c.line(x + 3, 136, x + 8, 219, 0x96c1c2);
@@ -96,7 +127,7 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32) {
     c.cross(108, 153, 2, RUST);
 
     if !matches!(b.task, Task::Press | Task::Cool | Task::Inject | Task::Xray) {
-        for p in STOPS {
+        for p in b.stop_sites {
             let (x, y) = coords(p);
             c.oval(x + 3, y + 5, 13, 10, shadow);
             c.dot(x, y, 11, NIGHT);
@@ -246,8 +277,17 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32) {
                 for j in 0..13 {
                     c.r(a + 2 - j / 2, d - 7 + j, 1 + j * 2 / 3, 1, NIGHT);
                     if j >= 2 {
-                        c.r(a + 3 - j / 2, d - 7 + j, j * 2 / 3 - 1, 1, 0x83dcde);
+                        c.r(
+                            a + 3 - j / 2,
+                            d - 7 + j,
+                            j * 2 / 3 - 1,
+                            1,
+                            if b.heavy == Some(i) { GOLD } else { 0x83dcde },
+                        );
                     }
+                }
+                if b.heavy == Some(i) {
+                    c.frame(a - 6, d + 2, 13, 5, NIGHT, GOLD);
                 }
                 c.line(a + 2, d - 6, a - 2, d + 4, WHITE);
                 c.r(a - 4, d + 6, 10, 1, INK);
@@ -301,11 +341,11 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32) {
         }
         Task::Align | Task::Press => {
             let axis = Vec2::from_angle(b.angle);
-            stroke(c, CENTER - axis * 46., CENTER + axis * 46., 13, WOOD);
+            stroke(c, b.center - axis * 46., b.center + axis * 46., 13, WOOD);
             stroke(
                 c,
-                CENTER - axis * 45.,
-                CENTER + axis * 45.,
+                b.center - axis * 45.,
+                b.center + axis * 45.,
                 11,
                 if b.aligned() || b.task == Task::Press {
                     TEAL
@@ -314,7 +354,7 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32) {
                 },
             );
             for i in -4..=4 {
-                let u = CENTER + axis * (i as f32 * 10.);
+                let u = b.center + axis * (i as f32 * 10.);
                 stroke(c, u - axis * 2., u + axis * 2., 1, PAPER);
             }
             for &target in &b.targets {
@@ -323,7 +363,7 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32) {
                 bracket(c, target, 12, WHITE);
             }
             if b.task == Task::Align {
-                c.cross(CENTER.x as i32, CENTER.y as i32, 2, WHITE);
+                c.cross(b.center.x as i32, b.center.y as i32, 2, WHITE);
                 if b.broken {
                     return;
                 }
@@ -355,8 +395,8 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32) {
                     c.dot(a, d, 4, SILVER);
                     c.dot(a, d, 3, SLATE);
                 }
-                if b.pos().distance(CENTER) < 18. {
-                    for point in [CENTER - axis * 34., CENTER + axis * 34.] {
+                if b.pos().distance(b.center) < 18. {
+                    for point in [b.center - axis * 34., b.center + axis * 34.] {
                         let (u, v) = coords(point);
                         if b.aligned() {
                             c.ring(u, v, 10, MINT);
@@ -367,8 +407,8 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32) {
                     c.bar(x - 18, y - 19, 36, b.progress, MINT, NIGHT);
                 }
             } else {
-                stroke(c, CENTER - axis * 36., CENTER + axis * 36., 9, INK);
-                stroke(c, CENTER - axis * 36., CENTER + axis * 36., 7, SILVER);
+                stroke(c, b.center - axis * 36., b.center + axis * 36., 9, INK);
+                stroke(c, b.center - axis * 36., b.center + axis * 36., 7, SILVER);
                 for i in 0..2 {
                     let (u, v) = coords(b.targets[i]);
                     if b.completed[i] {
@@ -421,6 +461,34 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32) {
         if b.progress > 0. && b.task != Task::Xray {
             arc(c, b.tip(), 22, b.progress, MINT);
         }
+    }
+    if let Some((at, time, power)) = b.impact {
+        let age = b.elapsed - time;
+        if age < 0.13 {
+            for j in 0..8 {
+                let d = Vec2::from_angle(j as f32 * std::f32::consts::FRAC_PI_4);
+                let from = at + d * (18. + age * 64.);
+                stroke(
+                    c,
+                    from,
+                    from + d * (2. + power * 5.),
+                    1,
+                    if b.cooldown > 0. { CORAL } else { PAPER },
+                );
+            }
+        }
+    }
+    if b.count() == 0
+        && let Some(i) = b.priority
+    {
+        let (u, v) = coords(b.piece(i));
+        let y = if b.task == Task::Press {
+            v + 24
+        } else {
+            v - 23
+        };
+        c.dot(u, y, 8, INK);
+        c.center(u, y - 3, "$", GOLD, 1);
     }
     if let Some((at, time)) = b.flash {
         let age = b.elapsed - time;

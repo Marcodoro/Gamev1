@@ -10,6 +10,7 @@ pub enum Room {
     Study,
     Lobby,
     Op,
+    Station,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -156,6 +157,23 @@ impl Kind {
             _ => 0.52,
         }
     }
+    pub fn units(self) -> i32 {
+        match self {
+            Dressing => 1,
+            Ice => 2,
+            Press => 3,
+            Case => 4,
+            Kit => 5,
+            _ => 0,
+        }
+    }
+    fn mass_in(self, room: Room) -> f32 {
+        if room == Room::Station && self.units() > 0 {
+            self.units() as f32 * 0.4
+        } else {
+            self.mass()
+        }
+    }
     fn limit(self) -> f32 {
         match self.material() {
             Material::Glass => 305.,
@@ -174,6 +192,7 @@ impl Kind {
 // X left, X right, height of the bearing surface.
 pub fn surfaces(room: Room) -> &'static [(i32, i32, i32)] {
     match room {
+        Room::Station => &[(0, 640, 238)],
         Room::Study => &[(38, 603, 250), (27, 190, 115), (468, 608, 118)],
         Room::Lobby => &[(150, 441, 255), (451, 608, 209)],
         Room::Op => &[
@@ -313,6 +332,19 @@ impl Scene {
         Self::decorated(room, 0)
     }
     pub fn decorated(room: Room, seed: u32) -> Self {
+        let objects = match room {
+            Room::Study => STUDY,
+            Room::Op => OP,
+            Room::Lobby => LOBBY,
+            Room::Station => unreachable!("use station with its case inventory"),
+        };
+        Self::build(room, seed, objects)
+    }
+    pub fn station(objects: &[(Kind, i32, i32)]) -> Self {
+        Self::build(Room::Station, 0, objects)
+    }
+    fn build(room: Room, seed: u32, objects: &[(Kind, i32, i32)]) -> Self {
+        let station = room == Room::Station;
         let mut world = PhysicsWorld {
             gravity: Vector::Y * 23.,
             ..Default::default()
@@ -322,7 +354,7 @@ impl Scene {
         for (x, y, w, h) in [
             (-7., 180., 8., 200.),
             (647., 180., 8., 200.),
-            (320., -7., 330., 8.),
+            (320., if station { 77. } else { -7. }, 330., 8.),
             (320., 358., 330., 10.),
         ] {
             world.insert_collider(
@@ -333,7 +365,12 @@ impl Scene {
             );
         }
         for &(l, r, y) in surfaces(room) {
-            let groups = InteractionGroups::default().with_memberships(Group::GROUP_2);
+            // The station is a solid counter, even when carrying an item.
+            let groups = if station {
+                InteractionGroups::default()
+            } else {
+                InteractionGroups::default().with_memberships(Group::GROUP_2)
+            };
             world.insert_collider(
                 ColliderBuilder::cuboid((r - l) as f32 / 64., 0.105, 1.)
                     .translation(v(vec2((l + r) as f32 * 0.5, y as f32 + 3.36)))
@@ -343,11 +380,6 @@ impl Scene {
             );
         }
         let mut items = Vec::new();
-        let objects = match room {
-            Room::Study => STUDY,
-            Room::Op => OP,
-            Room::Lobby => LOBBY,
-        };
         for &(kind, x, y) in objects {
             // Only swap pairs whose full footprints fit each other's shelf slots.
             let x = match (room, x) {
@@ -355,6 +387,9 @@ impl Scene {
                 (Room::Study, 58 | 122) if seed & 2 != 0 => 180 - x,
                 (Room::Op, 99 | 153) if seed & 4 != 0 => 252 - x,
                 (Room::Op, 474 | 594) if seed & 8 != 0 => 1068 - x,
+                (Room::Study, 516 | 575) if seed & 32 != 0 => 1091 - x,
+                (Room::Op, 483 | 600) if seed & 64 != 0 => 1083 - x,
+                (Room::Lobby, 48 | 106) if seed & 128 != 0 => 154 - x,
                 (Room::Lobby, 478 | 583) if seed & 16 != 0 => 1061 - x,
                 _ => x,
             };
@@ -373,9 +408,17 @@ impl Scene {
             let (id, collider) = world.insert(
                 body(start),
                 shape
-                    .mass(kind.mass())
-                    .friction(0.72)
-                    .restitution(if kind == Ball { 0.90 } else { 0.18 }),
+                    .mass(kind.mass_in(room))
+                    .friction(if station {
+                        match kind {
+                            Ice => 0.26,
+                            Dressing | Books => 0.91,
+                            _ => 0.62,
+                        }
+                    } else {
+                        0.72
+                    })
+                    .restitution(if kind == Ball && !station { 0.90 } else { 0.18 }),
             );
             items.push(Item {
                 kind,
@@ -486,7 +529,7 @@ impl Scene {
                     local,
                     velocity: Vec2::ZERO,
                     angle,
-                    moved: false,
+                    moved: self.room == Room::Station,
                     age: 0.,
                 });
                 out.sound = 490;
@@ -499,7 +542,7 @@ impl Scene {
         };
         let it = &mut self.items[grab.index];
         let b = &mut self.world.bodies[it.id];
-        let mass = it.kind.mass();
+        let mass = it.kind.mass_in(self.room);
         grab.age += DT;
         if h.down {
             let distance = mouse - grab.origin;
@@ -540,7 +583,11 @@ impl Scene {
             out.use_item = Some(it.kind);
         }
         let mut velocity = xy(b.linvel()).lerp(g.velocity, 0.68);
-        velocity = velocity.clamp_length_max(1050. / mass.powf(0.18));
+        velocity = velocity.clamp_length_max(if self.room == Room::Station {
+            350.
+        } else {
+            1050. / mass.powf(0.18)
+        });
         if velocity.length() > 190. {
             it.free = 1.6;
             it.hit_cd = 0.;
@@ -660,13 +707,14 @@ impl Scene {
                     .contact_pairs_with(it.collider)
                     .map(|pair| pair.total_impulse_magnitude())
                     .fold(0., f32::max);
-                let hit = impulse * SCALE / it.kind.mass();
+                let hit = impulse * SCALE / it.kind.mass_in(self.room);
                 if hit < 52. {
                     continue;
                 }
                 it.hit_cd = 0.075;
                 // Require a genuine collision impulse. Velocity alone never causes damage.
-                if held != Some(i)
+                if self.room != Room::Station
+                    && held != Some(i)
                     && hit > it.kind.limit()
                     && (it.free > 0. || it.speed > 280. || hit > it.kind.limit() * 1.25)
                 {

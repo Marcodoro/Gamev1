@@ -1,4 +1,4 @@
-ST. KLEMM    +    NACHTDIENST                         0.4
+ST. KLEMM    +    NACHTDIENST                         0.5
 ==========================================================
 
 Erst die ZIP vollständig entpacken. St-Klemm.exe im
@@ -20,7 +20,9 @@ ERSTER DIENST
 
 F1 öffnet die Einarbeitung. Wähle die geführte Schicht
 oder übe ein Werkzeug einzeln. F1 bringt dich zurück.
-Eine laufende Behandlung bleibt dabei pausiert.
+In der geführten Schicht übst du erst Pflege, dann
+Verwaltung und kaufst einen Ausbau. Die 300 $ Startgeld
+gehören nur zur Übung. Die echte Schicht bleibt pausiert.
 Drücke Esc, um sie fortzusetzen.
 
 Für den schnellen Einstieg im Titelmenü 1 für Arcade
@@ -32,7 +34,8 @@ IM ARZTBÜRO
   Handy       Einen Anruf vom Schwarzmarkt annehmen.
   Koffer      Werkzeuge einmalig kalibrieren.
   Ausweis     Mia nach dem ersten Aufstieg einstellen.
-  Rechner     Büroentscheidungen im Überblick.
+  Rechner     Personal, Werkbank und Anruf.
+  Taste 4     Kasse, Beschwerden und Klinikausbau.
   Lampe       Leselicht umschalten.
   Radio       Einen kurzen Jingle abspielen.
 
@@ -48,7 +51,7 @@ oder am Mausrad drehen. Zum Abstellen die Hand ruhig
 halten und loslassen. Für einen Wurf im Schwung lösen.
 
 Glas hält weniger aus als Metall. Ein harter Aufprall
-kann einen Gegenstand zerbrechen. Das kostet 3 M pro
+kann einen Gegenstand zerbrechen. Das kostet 3 $ pro
 Stück, im Tutorial ist es kostenlos. R räumt den Raum
 auf und ersetzt alle kaputten Gegenstände. Personen,
 Möbel und fest montierte Geräte bleiben an ihrem Platz.
@@ -57,15 +60,15 @@ IM OP
 
 Schau auf die Anzeige links und auf das goldene Schild
 über dem passenden Gerät. Klicke es an oder ziehe es
-langsam zum Kreuz auf dem Arm. Mit 4 geht es zurück.
+langsam zum markierten Kreuz. Mit 4 geht es zurück.
 
 Bei Leuchtfieber oder heißen Flecken ist der Auftrag
 schon bekannt. Starte mit 1 oder nimm das angezeigte
 Werkzeug aus dem mittleren Regal rechts.
 
 Für eine Untersuchung stehen zwei Geräte zur Wahl.
-1 wählt die Sonde für 12 M in Arcade oder 20 M in
-Realismus. 3 wählt das Röntgengerät für 6 M mehr.
+1 wählt die Sonde für 12 $ in Arcade oder 20 $ in
+Realismus. 3 wählt das Röntgengerät für 6 $ mehr.
 Beide liefern einen Befund und verringern den Schaden
 durch Stöße. 2 oder das EKG überspringt die Untersuchung.
 
@@ -84,7 +87,7 @@ so groß. Harte Stöße an roten Stoppern kosten Stabilität.
               Leertaste oder die rechte Maustaste halten.
               Sobald der Kolben voll ist, die Zusatztaste
               lösen. Links weiter halten. Die Spitze zum
-              Kreuz auf dem Arm ziehen und die Zusatztaste
+              markierten Kreuz ziehen und die Zusatztaste
               wieder halten, bis das Serum verbraucht ist.
 
   Kühlpack    Flocke auf der 1 halten. Den warmen Pack
@@ -102,6 +105,7 @@ so groß. Harte Stöße an roten Stoppern kosten Stabilität.
               In Arcade kurz stillhalten, dann greift die
               Pinzette selbst. Den Splitter langsam nach
               rechts oben ziehen und in der Schale lösen.
+              Goldene Splitter sind schwerer als blaue.
 
               In Realismus beim Greifen zusätzlich rechts
               oder die Leertaste halten. Erst über der
@@ -123,16 +127,52 @@ R holt das Werkzeug zurück. Fertige Schritte bleiben gültig.
 Esc pausiert, M schaltet den Ton um. Die Ziffern 1 bis 7
 wählen die entsprechend markierten Einträge.
 
+NACH DER BEHANDLUNG
+
+In der Pflege bringst du die gold markierten Dinge auf
+den Nachttisch. Räume falsche Gegenstände wieder weg.
+Erfüllte Wünsche geben 15 Zufriedenheit, 2 Ruf und 6 $.
+
+In der Verwaltung stellst du die Lieferung auf die grüne
+Waage. Für 6 kg geht zum Beispiel 5 + 1 oder 4 + 2.
+Passendes Gewicht bringt 16 $ und senkt Verdacht um 9.
+
+Links halten und zur Mitte eines Gegenstands ziehen.
+Rechts oder Leertaste dazu halten. Anheben, nach rechts
+bewegen und die Zusatztaste lösen. Warte, bis alles
+ruhig liegt. Mit 1 zur Rechnung. Außerhalb der Übung
+kannst du mit 2 auf den Bonus verzichten. H zeigt die
+Bewegung, R setzt den gleichen Auftrag kostenlos zurück.
+An der Station läuft keine Behandlungszeit.
+
 NACHTKASSE
 
 Pro Nacht warten drei Fälle. In der Pflege zählen gute
 Behandlungen, in der Verwaltung reguläre Rechnungen.
 Für jeden Fall gibt es ein freiwilliges Zusatzziel.
+Ein $ am Splitter oder Stift markiert, womit du für
+den Bonus beginnen solltest. R holt verlorene Splitter
+zurück. Bereits abgelegte Splitter bleiben in der Schale.
 Halte die Maus vor der Abrechnung über eine Zeile, um
 Zahlung, Ruf und Verdacht zu prüfen. Am Morgen werden
 Gehälter und Fixkosten fällig. Zu hoher Verdacht führt
 zu einer Prüfung. Im Büro kannst du die Werkbank
 verbessern und nach der ersten Beförderung Mia einstellen.
+
+Mit 4 im Büro siehst du die Einnahmen, Ausgaben und den
+Stand bei Feierabend ohne weitere Einnahmen. Der Ruheraum
+kostet 110 $ und gibt allen 8 Zufriedenheit. Das Depot
+kostet 90 $ und spart 6 $ bei Sonde und Röntgen. Beide
+Ausbauten bleiben für die nächsten Nächte erhalten.
+
+Unter 70 Zufriedenheit oder beim Schein-Scan kommt eine
+Beschwerde. Vor dem letzten Fall kannst du in der Kasse
+für 18 $ je Beschwerde 3 Ruf zurückholen und Verdacht
+um 12 senken. Ab zwei offenen Beschwerden kostet jede
+25 $. Ab der Verdachtsgrenze gilt die höhere Strafe
+von 155 $ plus Verdacht und 17 Rufpunkten. Wurden auch
+Marken verkauft, sperrt die Polizei den Verkauf für
+die folgende Nacht.
 
 SPEICHERN UND WEITERGEBEN
 
@@ -140,8 +180,9 @@ Die Reihenfolge der Fälle, die Ziele und einige Geräte-
 plätze wechseln von Nacht zu Nacht. Nach dem Laden
 bleibt der Zufallsplan derselben Schicht erhalten.
 Spielstände aus 0.3 behalten bis zum Schichtwechsel die
-alte Reihenfolge. Zum Wechsel zurück auf 0.3 brauchst
-du eine Kopie des alten Spielstands.
+alte Reihenfolge. Auch Spielstände aus 0.4 werden
+übernommen. Für ältere Versionen brauchst du nach dem
+Speichern in 0.5 eine Kopie des alten Spielstands.
 
 Das Spiel legt st-klemm.sav neben der EXE ab. Der Ordner
 muss beschreibbar sein. Nach einer Unterbrechung beginnt

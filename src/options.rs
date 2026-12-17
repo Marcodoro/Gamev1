@@ -84,7 +84,7 @@ pub fn settings(c: &mut Canvas, g: &Game, p: Vec2, muted: bool) {
     c.frame(160, 46, 320, 257, STEEL, INK);
     c.cross(185, 65, 3, CORAL);
     c.print(206, 58, "Einstellungen", PAPER, 2);
-    c.text(417, 63, "V 0.4", SILVER);
+    c.text(417, 63, "V 0.5", SILVER);
     c.dash(175, 80, 290, STEEL);
     for (i, (name, val)) in [
         (
@@ -160,13 +160,67 @@ pub fn settings(c: &mut Canvas, g: &Game, p: Vec2, muted: bool) {
 }
 
 pub fn help(c: &mut Canvas, g: &Game) {
+    if let Some(station) = &g.counter {
+        let item = station
+            .wishes
+            .first()
+            .copied()
+            .unwrap_or(crate::room::Kind::Kit);
+        let lines = [
+            "Links halten. Auf die Mitte zielen.",
+            "Rechts oder Leertaste dazu halten.",
+            "Hochziehen und nach rechts bewegen.",
+            "Zum Ablegen die rechte Taste lösen.",
+            if g.c.care {
+                "Nur Gewünschtes rechts liegen lassen."
+            } else {
+                "Gewichte bis zur Zielsumme kombinieren."
+            },
+        ];
+        let t = g.demo_time * 0.5;
+        sheet(c, t, "Greifer", item, lines);
+        c.frame(371, 115, 223, 181, SLATE, INK);
+        c.r(484, 124, 101, 125, TEAL);
+        c.r(381, 243, 204, 6, if t < 4. { GOLD } else { MINT });
+        let carry = (t - 2.).clamp(0., 1.);
+        let at = vec2(
+            427. + carry * 107.,
+            243. - item.half().y - 56. * (carry * std::f32::consts::PI).sin(),
+        );
+        props::paint(c, item, at, 0.);
+        let x = at.x as i32;
+        let y = at.y as i32 - ((1. - t).max(0.) * 63.) as i32;
+        let grip = (1.0..3.0).contains(&t);
+        let col = if grip { MINT } else { GOLD };
+        c.r(x - 1, 120, 3, y - 142, STEEL);
+        c.frame(x - 14, y - 25, 29, 8, NIGHT, col);
+        for sign in [-1, 1] {
+            let jaw = x + sign * if grip { 12 } else { 28 };
+            c.line(x + sign * 11, y - 19, jaw, y - 5, col);
+            c.r(jaw - 2, y - 5, 5, 11, col);
+        }
+        c.center(
+            482,
+            267,
+            [
+                "Links halten",
+                "Rechts dazu",
+                "Beide halten",
+                "Rechts lösen",
+                "Kurz warten",
+            ][t as usize % 5],
+            PAPER,
+            1,
+        );
+        return;
+    }
     let Some(b) = g.table.as_ref() else { return };
     let lines = match b.task {
         Task::Inject => [
             "Links den Spritzenkörper greifen und halten.",
             "Spitze zum goldenen Ring am Serum ziehen.",
             "Leertaste oder rechts halten, bis sie voll ist.",
-            "Taste lösen. Spitze auf das Kreuz am Arm.",
+            "Taste lösen. Spitze auf das markierte Kreuz.",
             "Wieder Leertaste oder rechts halten.",
         ],
         Task::Cool => [
@@ -221,11 +275,15 @@ pub fn help(c: &mut Canvas, g: &Game) {
     };
 
     let phase = g.demo_time * 0.5;
+    sheet(c, phase, b.task.kind().label(), b.task.kind(), lines);
+    demo(c, b, phase);
+}
+fn sheet(c: &mut Canvas, phase: f32, title: &str, kind: crate::room::Kind, lines: [&str; 5]) {
     c.r(38, 61, 573, 251, NIGHT);
     c.frame(33, 56, 573, 251, INK, PAPER);
     c.r(37, 60, 565, 47, TEAL);
-    props::paint(c, b.task.kind(), vec2(80., 84.), 0.);
-    c.print(121, 76, b.task.kind().label(), WHITE, 2);
+    props::paint(c, kind, vec2(80., 84.), 0.);
+    c.print(121, 76, title, WHITE, 2);
     c.right(580, 79, "Beispiel   /   Spiel pausiert", MINT);
     for (j, line) in lines.iter().enumerate() {
         let y = 125 + j as i32 * 26;
@@ -240,7 +298,6 @@ pub fn help(c: &mut Canvas, g: &Game) {
     c.dash(48, 249, 316, RULE);
     c.frame(61, 262, 282, 27, NIGHT, TEAL);
     c.center(202, 272, "H oder Klick   /   Weiter", PAPER, 1);
-    demo(c, b, phase);
 }
 
 // The animated sheet runs independently from the paused treatment. Each movement

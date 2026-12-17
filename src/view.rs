@@ -51,7 +51,7 @@ fn actions(g: &Game) -> Vec<Choice> {
     if g.paused {
         let mut a = vec![Choice::new(1, "Weiterspielen")];
         if g.page == Work {
-            a.push(Choice::new(2, "Fall abgeben  /  0 M").risk());
+            a.push(Choice::new(2, "Fall abgeben  /  0 $").risk());
         }
         a.push(Choice::new(3, "Zum Titel"));
         a.push(Choice::new(4, "Tutorial öffnen"));
@@ -87,11 +87,22 @@ fn actions(g: &Game) -> Vec<Choice> {
             Choice::new(1, "Neu beginnen").risk(),
             Choice::new(2, "Abbrechen"),
         ],
-        Duty => vec![Choice::new(1, "Pflege"), Choice::new(2, "Verwaltung")],
+        Duty => vec![
+            Choice::new(1, "Pflege"),
+            Choice::new(2, "Verwaltung").available(!g.training()),
+        ],
         Desk => vec![
             Choice::new(1, "Fall zum OP"),
-            Choice::new(2, "Verwaltung"),
+            Choice::new(2, "Personal + Geräte"),
             Choice::new(3, "Zur Lobby"),
+            Choice::new(
+                4,
+                if c.complaints > 0 {
+                    "Kasse  !"
+                } else {
+                    "Kasse + Bau"
+                },
+            ),
         ],
         Lobby => vec![Choice::new(1, "Zum OP"), Choice::new(2, "Ins Büro")],
         Office => vec![
@@ -100,17 +111,17 @@ fn actions(g: &Game) -> Vec<Choice> {
                 if c.deal {
                     "Schon verkauft".into()
                 } else {
-                    format!("Marken verkaufen  +{}", c.deal_value())
+                    format!("Marken verkaufen  +{} $", c.deal_value())
                 },
             )
             .risk()
-            .available(!c.deal),
+            .available(!c.deal && !c.embargo),
             Choice::new(
                 2,
                 if c.calibrated {
                     "Werkbank kalibriert"
                 } else {
-                    "Kalibrieren  -145"
+                    "Kalibrieren  -145 $"
                 },
             )
             .available(!c.calibrated),
@@ -119,7 +130,7 @@ fn actions(g: &Game) -> Vec<Choice> {
                 if c.assistant {
                     "Mia entlassen"
                 } else if c.can_hire() {
-                    "Mia einstellen  -42/Nacht"
+                    "Mia einstellen  -42 $/Nacht"
                 } else {
                     "Mia  /  ab 2 Punkten"
                 },
@@ -135,9 +146,9 @@ fn actions(g: &Game) -> Vec<Choice> {
             Choice::new(4, "Zum Büro"),
         ],
         Admission => vec![
-            Choice::new(1, format!("Sonde   -{} M", g.scan_cost())),
+            Choice::new(1, format!("Sonde   -{} $", g.scan_cost())),
             Choice::new(2, "Ohne Befund"),
-            Choice::new(3, format!("Röntgen  -{} M", g.scan_cost() + 6)),
+            Choice::new(3, format!("Röntgen  -{} $", g.scan_cost() + 6)),
             Choice::new(4, "Zum Büro"),
         ],
         Diagnosis => vec![Choice::new(1, "Fremdkörper"), Choice::new(2, "Fraktur")],
@@ -145,17 +156,63 @@ fn actions(g: &Game) -> Vec<Choice> {
             7,
             if g.overview { "Zum Tisch" } else { "OP-Raum" },
         )],
+        Ledger => {
+            let built = g.training() && (c.lounge || c.depot);
+            vec![
+                Choice::new(
+                    1,
+                    if c.lounge {
+                        "Ruheraum gebaut".into()
+                    } else {
+                        format!("Ruheraum   -{} $", Game::LOUNGE)
+                    },
+                )
+                .available(!built && !c.lounge && c.cash >= Game::LOUNGE),
+                Choice::new(
+                    2,
+                    if c.depot {
+                        "Depot gebaut".into()
+                    } else {
+                        format!("Depot   -{} $", Game::DEPOT)
+                    },
+                )
+                .available(!built && !c.depot && c.cash >= Game::DEPOT),
+                Choice::new(3, format!("Klären   -{} $", crate::career::Career::REFUND))
+                    .available(c.complaints > 0 && c.cash >= crate::career::Career::REFUND),
+                Choice::new(
+                    4,
+                    if g.training() {
+                        "Zur Nachtbilanz"
+                    } else {
+                        "Zurück ins Büro"
+                    },
+                )
+                .available(!g.training() || built),
+            ]
+        }
+        Station => {
+            let mut a = vec![
+                Choice::new(1, "Zur Rechnung")
+                    .available(g.counter.as_ref().is_some_and(|s| s.ready())),
+            ];
+            if !g.training() {
+                a.push(Choice::new(2, "Ohne Bonus weiter"));
+            }
+            a
+        }
+        Bill if g.training() => vec![Choice::new(1, "Regulär abrechnen")],
         Bill => {
             if g.failed {
                 vec![Choice::new(1, "Fall abschließen")]
             } else {
                 vec![
                     Choice::new(1, "Regulär abrechnen"),
-                    Choice::new(2, "Reha-Provision  +60 M").risk(),
-                    Choice::new(3, "Schein-Scan  +95 M").risk(),
+                    Choice::new(2, "Reha-Provision  +60 $").risk(),
+                    Choice::new(3, "Schein-Scan  +95 $").risk(),
                 ]
             }
         }
+        Report if g.training() => vec![Choice::new(1, "Übung beenden")],
         Report => vec![Choice::new(
             1,
             if c.lost() {
@@ -195,7 +252,7 @@ fn layout(g: &Game, i: usize, total: usize, n: usize) -> Button {
         Graduated => Button(231, 280 - 26 * (total - 1 - i) as i32, 178, 22),
         Duty => Button(115 + 221 * j, 232, 189, 33),
         Desk if g.training() => Button(232, 268, 176, 29),
-        Desk => Button(54 + j * 179, 268, 173, 29),
+        Desk => Button(52 + j * 135, 268, 131, 29),
         Lobby => Button(409 + 107 * j, 295, 101, 26),
         Office => Button(205, 266 - 29 * (total - 1 - i) as i32, 230, 24),
         Admission if n == 3 => Button(24, 292, 154, 22),
@@ -210,7 +267,9 @@ fn layout(g: &Game, i: usize, total: usize, n: usize) -> Button {
         Work => Button(538, 260, 94, 26),
         Diagnosis => Button(161 + j * 164, 232, 154, 29),
         Bill => Button(359, 194 + 33 * j, 198, 28),
-        Report => Button(205, 269, 230, 28),
+        Station => Button(if total == 1 { 235 } else { 142 + 183 * j }, 297, 174, 24),
+        Ledger => Button(339, [101, 145, 211, 260][i], 237, 23),
+        Report => Button(339, 254, 237, 28),
     }
 }
 pub fn hit(g: &Game, p: Vec2) -> Option<usize> {
@@ -229,6 +288,14 @@ pub fn hit(g: &Game, p: Vec2) -> Option<usize> {
         }
         if Button(201, 325, 169, 25).contains(p) {
             return Some(5);
+        }
+    }
+    if g.page == Station && !g.paused {
+        if Button(18, 297, 100, 24).contains(p) {
+            return Some(10);
+        }
+        if Button(521, 297, 100, 24).contains(p) {
+            return Some(8);
         }
     }
     if g.page == Work && !g.overview && !g.paused && Button(538, 232, 94, 22).contains(p) {
@@ -370,6 +437,7 @@ fn caption(c: &mut Canvas, y: i32, label: &str, ink: Ink) {
 
 pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
     match g.location() {
+        _ if g.page == Station => crate::station::draw(c, g, p, t),
         Some(Room::Study) => rooms::study(c, g, t),
         Some(Room::Op) if g.page == Work && !g.overview => work(c, g, p, t),
         Some(Room::Op) => rooms::operating(c, g, t),
@@ -441,7 +509,11 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
             Work => {}
             Diagnosis => diagnosis(c, g),
             Bill => bill(c, g, p),
-            Report => report(c, g),
+            Station => {
+                plate(c, p, 18, 297, 100, 24, "H   Greifer");
+                plate(c, p, 521, 297, 100, 24, "R   Neustart");
+            }
+            Report | Ledger => ledger(c, g, p),
         }
     }
     controls(c, g, p);
@@ -490,11 +562,27 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
                 "Gelbe Akte anklicken. Zum Ausprobieren Dinge ziehen und loslassen.",
                 GOLD,
             )
-        } else if g.page == Desk && s.is_some_and(|s| s.hint_time > 0.) {
+        } else if g.page == Desk {
             caption(
                 c,
                 caption_y,
-                "Klick zum Benutzen    Ziehen und werfen    R aufräumen    F1 üben    Esc Pause",
+                match hit(g, p) {
+                    Some(1) => {
+                        "Zum OP. Befund vorbereiten, behandeln, Station versorgen und abrechnen."
+                    }
+                    Some(2) => {
+                        "Mia einstellen, Werkbank kalibrieren oder das Angebot am Telefon prüfen."
+                    }
+                    Some(3) => "In der Lobby siehst du die wartenden Patienten.",
+                    Some(4) => "Einnahmen prüfen, Beschwerden klären oder dauerhaft ausbauen.",
+                    _ if g.c.complaints > 0 => {
+                        "Offene Beschwerde in der Kasse. Bei 2 offenen Fällen droht eine Strafe."
+                    }
+                    _ if g.c.care => {
+                        "Pflege    /    Fall aufnehmen, behandeln und Wünsche am Bett erfüllen."
+                    }
+                    _ => "Verwaltung    /    Fall aufnehmen, behandeln und die Lieferung wiegen.",
+                },
                 PAPER,
             )
         } else if g.page == Admission {
@@ -505,12 +593,12 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
                     Some(Task::Inject) => {
                         "Spritze im rechten Regal anklicken. Dann das markierte Serum holen."
                     }
-                    Some(Task::Cool) => "Blaues Kühlpack rechts anklicken oder auf den Arm ziehen.",
+                    Some(Task::Cool) => "Blaues Kühlpack rechts anklicken oder zum Kreuz ziehen.",
                     _ => {
                         if g.training() {
-                            "Sonde anklicken oder zum Kreuz auf dem Arm ziehen."
+                            "Sonde anklicken oder zum goldenen Kreuz ziehen."
                         } else {
-                            "Sonde oder Röntgen für den Befund. Gerät anklicken oder auf den Arm ziehen."
+                            "Sonde oder Röntgen für den Befund. Gerät anklicken oder zum Kreuz ziehen."
                         }
                     }
                 },
@@ -619,17 +707,17 @@ fn menu(c: &mut Canvas, g: &Game) {
                     c,
                     134,
                     "Übungshonorar",
-                    &format!("{} M", g.c.receipts),
+                    &format!("{} $", g.c.receipts),
                     TEAL,
                 );
                 lines(
                     c,
                     156,
                     &[
-                        "In der Klinik gehen davon noch",
-                        "Material, Lohn und Miete ab.",
-                        "Zu viel Verdacht führt zur",
-                        "Prüfung am Schichtende.",
+                        "Im Spiel dauert eine Nacht",
+                        "drei Fälle im selben Dienst.",
+                        "Mit 4 im Büro öffnest du",
+                        "Kasse und Klinikausbau.",
                     ],
                 );
             } else {
@@ -672,15 +760,15 @@ fn duty(c: &mut Canvas, g: &Game, p: Vec2) {
             "Pflege",
             s.medical,
             TEAL,
-            "Weniger Schaden im OP.",
-            "Punkte für gute Versorgung.",
+            "Wünsche erfüllen. Ruf stärken.",
+            "Weniger Schaden bei Stößen.",
         ),
         (
             "Verwaltung",
             s.admin,
             RUST,
-            "Du erregst weniger Verdacht.",
-            "Punkte für korrekte Rechnungen.",
+            "Pakete wiegen. Geld verdienen.",
+            "Weniger Verdacht bei Prüfung.",
         ),
     ]
     .into_iter()
@@ -698,12 +786,42 @@ fn duty(c: &mut Canvas, g: &Game, p: Vec2) {
         c.frame(x + 89, 82, 29, 17, NIGHT, STEEL);
         c.r(x + 94, 86, 19, 3, SILVER);
         c.center(x + 103, 104, name, WHITE, 2);
-        c.cross(x + 28, 153, 4, col);
+        if j == 0 {
+            c.cross(x + 28, 153, 4, col);
+        } else {
+            c.frame(x + 16, 141, 25, 24, INK, TEAL);
+            c.center(x + 28, 146, "$", WHITE, 2);
+        }
         c.text(x + 54, 139, &format!("{points} Punkte"), INK);
         c.text(x + 54, 155, "Aufstieg bei 2 und 6", WOOD);
         c.dash(x + 12, 177, 183, STEEL);
-        c.text(x + 12, 190, a, INK);
-        c.text(x + 12, 205, b, SLATE);
+        c.text(x + 12, 185, a, INK);
+        c.text(x + 12, 199, b, SLATE);
+        c.text(
+            x + 12,
+            213,
+            if j == 0 {
+                "+1 Punkt für gute Versorgung."
+            } else {
+                "+1 für reguläre Rechnungen."
+            },
+            TEAL,
+        );
+    }
+    if g.training() {
+        caption(
+            c,
+            308,
+            "Übung mit 300 $ Startgeld   /   F1 beendet das Tutorial.",
+            MINT,
+        );
+        caption(
+            c,
+            39,
+            "Erst Pflege wählen. Im zweiten Fall übernimmst du die Verwaltung.",
+            GOLD,
+        );
+        return;
     }
     caption(
         c,
@@ -720,14 +838,18 @@ fn duty(c: &mut Canvas, g: &Game, p: Vec2) {
 fn office(c: &mut Canvas, g: &Game, t: f32) {
     let s = &g.c;
     let n = g.office_choice;
-    let trade = format!(
-        "Falsche Wartemarken   +{} Verdacht",
-        s.risk(38 + s.contacts.min(3) * 5)
-    );
+    let trade = if s.embargo {
+        "Polizei sperrt den Handel bis morgen.".into()
+    } else {
+        format!(
+            "Falsche Wartemarken   +{} Verdacht",
+            s.risk(38 + s.contacts.min(3) * 5)
+        )
+    };
     let wage = if s.mia_worked {
         "Lohn für heute schon fällig."
     } else {
-        "42 M je Nacht."
+        "42 $ je Nacht."
     };
     let kit = "Kalibrierung macht das Zielen leichter.";
     if n == 1 {
@@ -768,7 +890,9 @@ fn office(c: &mut Canvas, g: &Game, t: f32) {
         c.center(
             320,
             172,
-            if s.deal {
+            if s.embargo {
+                "Kein Anschluss."
+            } else if s.deal {
                 "Danke. Bis morgen!"
             } else {
                 "Interesse an einem kleinen Geschäft?"
@@ -791,7 +915,7 @@ fn office(c: &mut Canvas, g: &Game, t: f32) {
         c.frame(161, 53, 318, 250, BROWN, STEEL);
         c.frame(166, 58, 308, 151, NIGHT, SLATE);
         c.print(182, 71, "Werkstatt", PAPER, 2);
-        c.right(457, 76, &format!("Kasse {} M", s.cash), GOLD);
+        c.right(457, 76, &format!("Kasse {} $", s.cash), GOLD);
         c.dash(182, 98, 275, SILVER);
         for i in 0..23 {
             let col = if s.calibrated || i == 11 {
@@ -857,7 +981,7 @@ fn office(c: &mut Canvas, g: &Game, t: f32) {
         c.dash(271, 154, 182, STEEL);
         c.text(271, 166, "5 weniger Schaden je Stoß.", SLATE);
         c.text(271, 182, wage, WOOD);
-        c.text(271, 198, &format!("Kasse {} M", s.cash), TEAL);
+        c.text(271, 198, &format!("Kasse {} $", s.cash), TEAL);
         return;
     }
     c.r(162, 49, 326, 268, NIGHT);
@@ -871,7 +995,7 @@ fn office(c: &mut Canvas, g: &Game, t: f32) {
     c.print(185, 65, "Verwaltung", MINT, 2);
     c.dash(184, 88, 270, SEA);
     let status = format!(
-        "Kasse {} M    Verdacht {} / {}",
+        "Kasse {} $    Verdacht {} / {}",
         s.cash,
         s.heat,
         s.risk_limit()
@@ -897,7 +1021,9 @@ fn diagnosis(c: &mut Canvas, g: &Game) {
         475,
         84,
         if g.scanned {
-            if g.xray {
+            if g.training() && g.c.cases == 1 {
+                "Befund liegt vor"
+            } else if g.xray {
                 "Röntgenbild"
             } else {
                 "Sondenbefund"
@@ -952,7 +1078,7 @@ fn diagnosis(c: &mut Canvas, g: &Game) {
         320,
         207,
         if !g.training() {
-            "Fehldiagnose kostet Ruf und 32 M"
+            "Fehldiagnose kostet Ruf und 32 $"
         } else if h.shard {
             "Glas ist ein Fremdkörper."
         } else {
@@ -964,121 +1090,368 @@ fn diagnosis(c: &mut Canvas, g: &Game) {
 }
 
 fn bill(c: &mut Canvas, g: &Game, p: Vec2) {
-    c.r(77, 99, 501, 212, NIGHT);
-    c.frame(72, 94, 501, 212, INK, SLATE);
-    c.frame(78, 100, 489, 200, STEEL, INK);
-    c.text(94, 117, g.patient().name, MINT);
-    c.text(
-        94,
-        132,
-        &format!(
-            "{}% stabil   /   {} S   /   {} M",
-            g.hp,
-            g.seconds as i32,
-            g.fee()
-        ),
-        PAPER,
-    );
-    c.text(
-        359,
-        117,
-        if g.failed {
-            "Der Oberarzt übernimmt."
-        } else if g.wrong {
-            "Diagnose korrigiert   -32 M"
-        } else {
-            if g.order().is_some() {
-                "Auftrag erfüllt"
-            } else {
-                "Diagnose richtig"
+    let n = hit(g, p).filter(|n| (1..=3).contains(n)).unwrap_or(1);
+    let next = g.invoice(n);
+    let mut forecast = next.clone();
+    forecast.finish_day();
+    let audit = forecast.fines > 0;
+    let complaint = next.complaints > g.c.complaints;
+    c.r(57, 42, 536, 272, NIGHT);
+    c.frame(52, 37, 536, 272, STEEL, INK);
+    c.frame(66, 48, 249, 250, WOOD, PAPER);
+    for j in 0..34 {
+        c.r(68 + j * 7, 296, 4, 2, WOOD);
+    }
+    c.print(80, 60, "Rechnung", INK, 2);
+    c.right(300, 65, g.patient().name, WOOD);
+    c.dash(80, 84, 219, RULE);
+    let entries = g
+        .charges()
+        .into_iter()
+        .chain([("Zusatzhonorar", next.cash - g.c.cash - g.fee())]);
+    let mut y = 94;
+    if g.failed {
+        c.text(80, y, "Übergabe ohne Honorar", RUST);
+    } else {
+        for (label, v) in entries {
+            if v == 0 {
+                continue;
             }
-        },
-        GOLD,
+            c.text(80, y, label, INK);
+            c.right(299, y, &format!("{v:+} $"), if v < 0 { RUST } else { TEAL });
+            y += 13;
+        }
+    }
+    c.dash(80, 202, 219, RULE);
+    c.text(80, 211, "Zahlung", INK);
+    c.right(299, 211, &format!("+{} $", next.cash - g.c.cash), TEAL);
+    let paid = if g.xray {
+        g.scan_cost() + 6
+    } else if g.scanned && !(g.training() && g.c.cases == 1) {
+        g.scan_cost()
+    } else {
+        0
+    };
+    c.text(80, 226, "Untersuchung schon bezahlt", SLATE);
+    c.right(299, 226, &format!("{} $", -paid), SLATE);
+    c.text(
+        80,
+        247,
+        &format!("Zufriedenheit  {} / 100", g.satisfaction()),
+        INK,
+    );
+    c.bar(
+        80,
+        261,
+        218,
+        g.satisfaction() as f32 / 100.,
+        if g.satisfaction() < 70 { RUST } else { TEAL },
+        RULE,
     );
     c.text(
-        359,
-        135,
-        if g.overtime() {
-            "Zeit überschritten   -25 M"
-        } else if g.failed {
-            "Kein Honorar"
+        80,
+        276,
+        if complaint {
+            if n == 3 {
+                "Beschwerde wegen Schein-Scan"
+            } else {
+                "Unter 70   /   Beschwerde"
+            }
+        } else if g.served {
+            "Stationsbonus verbucht"
         } else {
-            "Maus über Option für Vorschau"
+            "Keine neue Beschwerde"
         },
-        LIGHT,
+        if complaint { RUST } else { TEAL },
     );
-    if !g.failed {
+    c.print(
+        335,
+        56,
+        if g.training() {
+            "Übungsbeleg"
+        } else {
+            "Vorschau"
+        },
+        WHITE,
+        2,
+    );
+    c.text(
+        335,
+        82,
+        if g.training() {
+            "Rechne mit 1 regulär ab."
+        } else {
+            "Maus über eine Option bewegen."
+        },
+        SILVER,
+    );
+    c.text(
+        335,
+        100,
+        &format!("Kasse {} $    Ruf {:+}", next.cash, next.rep - g.c.rep),
+        MINT,
+    );
+    c.text(
+        335,
+        116,
+        &format!(
+            "Verdacht {} > {} / {}",
+            g.c.heat,
+            next.heat,
+            next.risk_limit()
+        ),
+        if audit { CORAL } else { PAPER },
+    );
+    let last = next.cases == 3 || next.rep == 0;
+    let line = if audit {
+        format!(
+            "{}  -{} $",
+            if last { "Strafe" } else { "Strafe droht" },
+            forecast.fines
+        )
+    } else if g.training() {
+        (if next.cases == 1 {
+            "Danach wechselst du ins Lager."
+        } else {
+            "Danach öffnest du die Kasse."
+        })
+        .into()
+    } else if next.rank() != g.c.rank() {
+        format!("Aufstieg   /   {}", next.rank())
+    } else if last {
+        format!("Nach Abzügen   {} $", forecast.cash)
+    } else {
+        format!("Offene Beschwerden   {}", next.complaints)
+    };
+    c.text(335, 133, &line, if audit { CORAL } else { GOLD });
+    if next.deal && next.heat >= next.risk_limit() {
+        c.text(335, 149, "Polizei sperrt morgen den Handel.", CORAL);
+    }
+    if !g.training() && !g.failed {
         c.text(
-            359,
-            153,
-            &format!("Verdacht   -5  /  +{}  /  +{}", g.c.risk(32), g.c.risk(51)),
+            335,
+            162,
+            &format!("Provision  +{} Verdacht", g.c.risk(32)),
+            PAPER,
+        );
+        c.text(
+            335,
+            176,
+            &format!("Schein-Scan  +{}   -4 Ruf   Beschwerde", g.c.risk(51)),
             CORAL,
         );
-        c.text(359, 170, "Schein-Scan kostet 4 Ruf.", SILVER);
     }
-    receipt(c, g, p);
+    if g.failed {
+        c.text(335, 168, "Der Oberarzt übernimmt.", CORAL);
+    }
 }
-fn report(c: &mut Canvas, g: &Game) {
+
+fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
     let s = &g.c;
-    c.r(184, 34, 281, 283, NIGHT);
-    c.frame(179, 29, 281, 283, BROWN, PAPER);
-    for x in (181..459).step_by(7) {
-        c.r(x, 309, 4, 3, BROWN);
+    let done = g.page == Report;
+    let mut final_day = s.clone();
+    if !done {
+        final_day.finish_day();
     }
-    c.center(
-        320,
-        49,
-        if s.lost() {
-            "Geschlossen"
-        } else {
-            "Kassensturz"
-        },
+    let heat = final_day.audit_heat;
+    let fine = final_day.fines;
+    let net = s.receipts - s.expenses - s.bills() - fine;
+    // Open cash book with the left page reserved for reconciled entries.
+    c.r(47, 32, 556, 282, NIGHT);
+    c.frame(40, 25, 560, 282, BROWN, WOOD);
+    c.frame(47, 31, 270, 269, BROWN, PAPER);
+    c.frame(323, 31, 270, 269, BROWN, LIGHT);
+    for y in (46..290).step_by(30) {
+        c.frame(311, y, 18, 6, NIGHT, STEEL);
+        c.r(313, y + 1, 13, 1, WHITE);
+    }
+    c.print(
+        62,
+        43,
+        if done { "Nachtbilanz" } else { "Schichtkasse" },
         INK,
         2,
     );
-    c.center(
-        320,
-        74,
-        &format!("Nacht {:02}   /   {} von 3 versorgt", s.day, s.successes),
-        TEAL,
-        1,
-    );
-    c.dash(199, 91, 242, RULE);
-    for (i, (label, n)) in [
-        ("Einnahmen", s.receipts),
-        ("Material / Technik", -s.expenses),
-        ("Fixkosten", -s.rent()),
+    c.right(303, 47, &format!("Nacht {}", s.day), WOOD);
+    c.dash(61, 66, 241, RULE);
+    let start = final_day.cash - net;
+    for (i, (label, v)) in [
+        ("Zu Schichtbeginn", start),
+        ("Abrechnungen", s.receipts - s.market),
+        ("Markenverkauf", s.market),
+        ("Untersuchungen / Altposten", -s.supplies()),
+        ("Reparaturen", -s.repairs),
+        ("Investitionen", -s.investment),
+        ("Erstattungen", -s.resolved * crate::career::Career::REFUND),
+        ("Miete", -s.rent()),
         ("Gehälter", -s.wages()),
-        ("Prüfung / Strafe", -s.fines),
-        (
-            "Schichtsaldo",
-            s.receipts - s.expenses - s.bills() - s.fines,
-        ),
-        ("Kontostand", s.cash),
+        ("Strafe", -fine),
+        ("Schichtsaldo", net),
+        ("Kasse bei Schluss", final_day.cash),
     ]
     .into_iter()
     .enumerate()
     {
-        let y = 104 + i as i32 * 17 + if i >= 5 { 10 } else { 0 };
-        c.text(199, y, label, INK);
-        c.right(441, y, &format!("{n:+} M"), if n < 0 { RUST } else { TEAL });
+        let y = 76 + i as i32 * 15 + if i >= 7 { 19 } else { 0 } + if i >= 10 { 7 } else { 0 };
+        c.text(62, y, label, if i == 0 || i >= 10 { INK } else { SLATE });
+        c.right(
+            302,
+            y,
+            &format!("{v:+} $"),
+            if v < 0 {
+                RUST
+            } else if v == 0 {
+                STEEL
+            } else {
+                TEAL
+            },
+        );
     }
-    c.dash(199, 187, 242, STEEL);
-    c.center(
-        320,
-        243,
-        if s.rep == 0 {
-            "Ruf ruiniert"
-        } else if s.cash < 0 {
-            "Kasse leer"
-        } else if s.fines > 0 {
-            "Prüfung! Ruf -17"
+    c.r(61, 177, 242, 16, RULE);
+    c.text(
+        67,
+        182,
+        if done {
+            "Bei Schichtende abgezogen"
         } else {
-            "Bücher geschlossen"
+            "Prognose ohne weitere Einnahmen"
         },
-        if s.lost() || s.fines > 0 { RUST } else { TEAL },
-        1,
+        WOOD,
     );
+    c.dash(61, 240, 240, WOOD);
+    c.text(
+        62,
+        282,
+        &format!("Mia   /   {} $ im Lohn enthalten", s.wages() - 125),
+        WOOD,
+    );
+    c.print(
+        341,
+        44,
+        if done {
+            if s.lost() {
+                "Geschlossen"
+            } else {
+                "Feierabend"
+            }
+        } else {
+            "Klinikausbau"
+        },
+        INK,
+        2,
+    );
+    c.text(
+        341,
+        70,
+        &format!(
+            "Kasse {} $    Ruf {}    Verdacht {}/{}",
+            s.cash,
+            s.rep,
+            heat,
+            s.risk_limit()
+        ),
+        INK,
+    );
+    if done {
+        c.dash(340, 92, 233, STEEL);
+        c.text(
+            341,
+            107,
+            &format!(
+                "{} von {} versorgt    /    {}",
+                s.successes,
+                s.cases,
+                s.rank()
+            ),
+            TEAL,
+        );
+        c.text(
+            341,
+            126,
+            &format!(
+                "Beschwerden   {} offen    {} geklärt",
+                s.complaints, s.resolved
+            ),
+            SLATE,
+        );
+        let col = if fine > 0 { RUST } else { TEAL };
+        c.frame(339, 148, 237, 62, col, PAPER);
+        c.center(457, 160, s.inspection(heat), col, 1);
+        let consequence = if heat >= s.risk_limit() {
+            format!("-{fine} $   /   Ruf -17   /   Verdacht 22")
+        } else if fine > 0 {
+            format!("{} mal 25 $ Strafe", s.complaints)
+        } else {
+            format!("Keine Strafe    /    Verdacht jetzt {}", s.heat)
+        };
+        c.center(457, 183, &consequence, col, 1);
+        c.center(
+            457,
+            228,
+            if s.rep == 0 {
+                "Ruf ruiniert"
+            } else if s.cash < 0 {
+                "Kasse leer"
+            } else if g.training() {
+                "Beide Dienste abgeschlossen."
+            } else if s.deal && heat >= s.risk_limit() {
+                "Nächste Nacht kein Markenverkauf."
+            } else {
+                "Nächster Dienst frei wählbar."
+            },
+            if s.lost() { RUST } else { TEAL },
+            1,
+        );
+    } else {
+        c.text(341, 88, "Dauerhaft   /   Beide Dienste", TEAL);
+        c.text(342, 129, "Alle Patienten   +8 Zufriedenheit", INK);
+        c.text(342, 173, "Jede Sonde und jedes Röntgen   -6 $", INK);
+        c.dash(340, 188, 234, STEEL);
+        c.text(
+            342,
+            197,
+            &format!("Beschwerden   {} offen", s.complaints),
+            if s.complaints > 0 { RUST } else { SLATE },
+        );
+        c.text(342, 238, "Je Klärung   +3 Ruf   -12 Verdacht", INK);
+        let tip = match hit(g, p) {
+            Some(1 | 2) if g.training() && (s.lounge || s.depot) => {
+                "Ausbau erledigt. Mit 4 die Nacht abschließen.".into()
+            }
+            Some(1 | 2) => {
+                let lounge = hit(g, p) == Some(1);
+                let (owned, cost) = if lounge {
+                    (s.lounge, Game::LOUNGE)
+                } else {
+                    (s.depot, Game::DEPOT)
+                };
+                if owned {
+                    "Schon gebaut. Der Vorteil bleibt für alle Nächte.".into()
+                } else if s.cash < cost {
+                    "Dafür reicht die Kasse noch nicht.".into()
+                } else {
+                    format!(
+                        "Nach dem Kauf bleiben {} $. Lohn und Miete sind noch fällig.",
+                        s.cash - cost
+                    )
+                }
+            }
+            Some(3) => "Unter 70 Zufriedenheit oder bei Schein-Scan kommt eine Beschwerde.".into(),
+            _ if g.training() => {
+                "Kaufe einen Ausbau. Links siehst du die Kosten und das Geld nach Schichtende."
+                    .into()
+            }
+            _ if heat >= s.risk_limit() => format!(
+                "{}   /   Bis Feierabend Verdacht unter {} senken!",
+                s.inspection(heat),
+                s.risk_limit()
+            ),
+            _ => "Ab 2 offenen Beschwerden je 25 $ Strafe. Zu hoher Verdacht kostet mehr.".into(),
+        };
+        if g.notice_secs <= 0. && !g.save_error {
+            caption(c, 324, &tip, GOLD);
+        }
+    }
 }
 
 fn work(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
@@ -1098,6 +1471,7 @@ fn work(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
         b,
         world_cursor(g, p),
         t,
+        g,
     );
     c.frame(119, 4, 400, 46, NIGHT, STEEL);
     c.frame(122, 7, 394, 40, SLATE, PAPER);
@@ -1151,7 +1525,7 @@ fn work(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
         } else if g.patient().sensitive {
             "Sensibel"
         } else {
-            "Station 03"
+            if g.leg() { "Bein" } else { "Arm" }
         },
         GOLD,
         1,
@@ -1193,6 +1567,14 @@ fn work(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
             1,
         );
     }
+    if !g.training() {
+        let lines = rooms::wrap(g.goal_text(), 14);
+        c.frame(5, 242, 101, 32 + lines.len() as i32 * 12, STEEL, INK);
+        c.center(55, 250, "Bonus +12 $", GOLD, 1);
+        for (i, line) in lines.iter().enumerate() {
+            c.center(55, 268 + i as i32 * 12, line, LIGHT, 1);
+        }
+    }
     c.frame(583, 0, 9, 126, NIGHT, STEEL);
     c.frame(540, 54, 90, 54, NIGHT, SLATE);
     c.center(
@@ -1217,7 +1599,11 @@ fn work(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
         c.center(
             585,
             80,
-            if b.completed[0] { "2  Arm" } else { "1  Serum" },
+            if b.completed[0] {
+                "2  Ziel"
+            } else {
+                "1  Serum"
+            },
             MINT,
             1,
         );
@@ -1288,106 +1674,4 @@ fn work(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
         c.center(320, 170, "Werkzeug zerbrochen", WHITE, 1);
         c.center(320, 184, "R   Ersatz ohne Fortschrittsverlust", PAPER, 1);
     }
-}
-fn receipt(c: &mut Canvas, g: &Game, p: Vec2) {
-    let n = hit(g, p).filter(|n| (1..=3).contains(n)).unwrap_or(1);
-    let next = g.invoice(n);
-    let col = if next.heat >= next.risk_limit() {
-        RUST
-    } else {
-        TEAL
-    };
-    // A tear-off printer slip above the reception counter.
-    let x = 101;
-    c.frame(x - 7, 146, 224, 14, NIGHT, SLATE);
-    c.r(x - 3, 149, 215, 5, NIGHT);
-    c.r(x + 4, 155, 210, 161, INK);
-    c.r(x, 152, 210, 158, WHITE);
-    c.r(x, 152, 210, 4, RULE);
-    for j in 0..35 {
-        c.r(x + 6 * j, 310, 5, 2, WHITE);
-        c.r(x + 6 * j + 1, 312, 3, 1, WHITE);
-    }
-    for i in 0..10 {
-        for u in [x + 4, x + 205] {
-            c.dot(u, 164 + i * 15, 1, RULE);
-        }
-    }
-    c.center(
-        x + 105,
-        163,
-        if g.failed {
-            "Übergabe"
-        } else {
-            [
-                "",
-                "Reguläre Rechnung",
-                "Mit Reha-Provision",
-                "Mit Schein-Scan",
-            ][n]
-        },
-        INK,
-        1,
-    );
-    c.dash(x + 12, 177, 185, RULE);
-    let mut row = |y: i32, label: &str, val: String, col: Ink| {
-        c.text(x + 13, y, label, SLATE);
-        c.right(x + 196, y, &val, col);
-    };
-    if !g.training() {
-        row(
-            185,
-            "Zielprämie",
-            format!("+{} M", g.bonus()),
-            if g.bonus() > 0 { TEAL } else { SLATE },
-        );
-    } else {
-        row(185, "Übung", "Keine Kosten".into(), TEAL);
-    }
-    row(199, "Zahlung", format!("+{} M", next.cash - g.c.cash), INK);
-    row(
-        213,
-        "Ruf",
-        format!("{:+}", next.rep - g.c.rep),
-        if next.rep < g.c.rep { RUST } else { TEAL },
-    );
-    row(
-        227,
-        "Verdacht",
-        format!("{} > {} / {}", g.c.heat, next.heat, next.risk_limit()),
-        col,
-    );
-    c.dash(x + 12, 241, 185, RULE);
-    c.center(
-        x + 105,
-        251,
-        if g.failed {
-            "Fall abgegeben"
-        } else if g.training() {
-            "Nur zur Übung"
-        } else {
-            g.goal_text()
-        },
-        INK,
-        1,
-    );
-    let risk = next.heat >= next.risk_limit();
-    let msg = if risk && next.cases == 3 {
-        format!("Prüfung! Strafe {} M", 155 + next.heat)
-    } else if risk {
-        "Prüfung droht!".into()
-    } else if next.rank() != g.c.rank() {
-        format!("Aufstieg  /  {}", next.rank())
-    } else if !g.clean() {
-        "Beschwerde eingegangen".into()
-    } else if g.training() {
-        "Kein echtes Geld".into()
-    } else if g.bonus() > 0 {
-        "Ziel erreicht".into()
-    } else {
-        "Ziel verpasst".into()
-    };
-    let ink = if risk || !g.clean() { RUST } else { TEAL };
-    c.frame(x + 14, 270, 182, 23, ink, WHITE);
-    c.center(x + 105, 278, &msg, ink, 1);
 }

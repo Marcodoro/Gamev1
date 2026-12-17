@@ -127,16 +127,17 @@ pub fn study(c: &mut Canvas, g: &Game, t: f32) {
         471,
         28,
         &format!(
-            "Nacht {:02}   /   Fall {} von 3",
+            "Nacht {:02}   /   Fall {} von {}",
             g.c.day,
-            (g.c.cases + 1).min(3)
+            (g.c.cases + 1).min(3),
+            if g.training() { 2 } else { 3 }
         ),
         LIGHT,
     );
     c.text(
         471,
         43,
-        &format!("Kasse {} M", g.c.cash),
+        &format!("Kasse {} $", g.c.cash),
         if g.c.cash < 0 { CORAL } else { GOLD },
     );
     c.right(612, 43, &format!("Ruf {}", g.c.rep), MINT);
@@ -242,7 +243,7 @@ pub fn study(c: &mut Canvas, g: &Game, t: f32) {
         211,
         65,
         if g.vip() {
-            "VIP   +52 M"
+            "VIP   +52 $"
         } else if let Some(task) = g.order() {
             task.kind().label()
         } else {
@@ -252,7 +253,7 @@ pub fn study(c: &mut Canvas, g: &Game, t: f32) {
     );
     c.text(211, 81, g.patient().name, INK);
     c.dash(211, 95, 109, RULE);
-    c.text(211, 104, &format!("Kosten {} M", g.c.bills()), WOOD);
+    c.text(211, 104, &format!("Fixkosten {} $", g.c.bills()), WOOD);
     c.text(
         211,
         114,
@@ -389,12 +390,20 @@ pub fn operating(c: &mut Canvas, g: &Game, t: f32) {
     c.oval(228, 196, 31, 16, INK);
     c.oval(228, 194, 30, 15, LIGHT);
     let breath = (t * 2.).sin().round() as i32;
+    let id = g.identity(g.c.cases);
+    let [_, shade, skin] = ward::skin(id);
+    let cap = [MINT, GOLD, 0x9acaec, 0xf29a7a][id % 4];
     c.dot(240, 178 + breath, 24, NIGHT);
-    c.dot(240, 178 + breath, 22, 0xffb77d);
+    c.dot(240, 178 + breath, 22, skin);
     c.oval(235, 163 + breath, 21, 10, INK);
-    c.oval(235, 162 + breath, 19, 9, MINT);
+    c.oval(235, 162 + breath, 19, 9, cap);
     c.r(229, 178 + breath, 6, 2, WOOD);
     c.r(244, 178 + breath, 6, 2, WOOD);
+    if id % 2 == 0 {
+        c.ring(232, 179 + breath, 6, INK);
+        c.ring(247, 179 + breath, 6, INK);
+        c.r(238, 178 + breath, 4, 1, INK);
+    }
     c.frame(235, 183 + breath, 22, 12, INK, SEA);
     c.line(237, 185 + breath, 217, 178 + breath, WHITE);
     c.oval(339, 193 + breath, 87, 25, INK);
@@ -404,11 +413,22 @@ pub fn operating(c: &mut Canvas, g: &Game, t: f32) {
     for x in [269, 276, 361, 371, 399] {
         c.line(x, 188, x + 6, 209, TEAL);
     }
-    c.frame(279, 183, 73, 24, INK, 0xf2a36f);
-    c.r(281, 185, 69, 11, 0xffc48d);
+    c.frame(279, 183, 73, 24, INK, shade);
+    c.r(281, 185, 69, 11, skin);
     c.frame(287, 182, 10, 25, SLATE, LIGHT);
     c.cross(292, 193, 1, RUST);
-    c.oval(350, 194, 12, 11, 0xffbd80);
+    if g.leg() {
+        c.frame(344, 182, 14, 25, INK, PAPER);
+        c.r(347, 183, 3, 23, RUST);
+        c.oval(367, 187, 14, 20, INK);
+        c.oval(367, 187, 12, 18, cap);
+        c.r(376, 175, 3, 26, WHITE);
+        for y in [183, 188, 193] {
+            c.r(356, y, 9, 2, WHITE);
+        }
+    } else {
+        c.oval(350, 194, 12, 11, skin);
+    }
     if g.page == Page::Admission
         && let Some(s) = g.scene()
     {
@@ -433,11 +453,11 @@ pub fn operating(c: &mut Canvas, g: &Game, t: f32) {
         if g.training() {
             "Übungsfall"
         } else if g.vip() {
-            "VIP  +52 M"
+            "VIP  +52 $"
         } else if g.patient().sensitive {
             "Empfindlich"
         } else {
-            "Zusatz  +12 M"
+            "Zusatz  +12 $"
         },
         GOLD,
     );

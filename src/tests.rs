@@ -128,6 +128,7 @@ fn rail_stops_drag_and_fast_hits_cost_health() {
     s.drag(vec2(140., 218.), 180., 60);
     s.drag(vec2(140., 80.), 950., 24);
     assert!(s.hits > 0);
+    assert!(s.table.impact.is_some());
     assert!(s.table.pos().y > 135.);
     s.hand.down = false;
     s.tick();
@@ -177,6 +178,11 @@ fn office_and_audit_persist_without_double_settlement() {
     assert_eq!(restored.c, g.c);
     restored.choose(1);
     assert!(!restored.c.deal);
+    assert!(restored.c.embargo);
+    assert_eq!(Career::load(&path), Some(restored.c.clone()));
+    let locked = restored.c.clone();
+    restored.c.trade();
+    assert_eq!(restored.c, locked);
     assert_eq!(restored.c.day, 2);
     assert_eq!(restored.c.cash, g.c.cash);
     std::fs::write(&path, "KLEMM-1 0 1 bad data").unwrap();
@@ -221,6 +227,7 @@ fn treat(g: &mut Game) {
         ..Default::default()
     };
     let (targets, task, angle) = (b.targets, b.task, b.angle);
+    let center = b.center;
     g.tick(DT, h);
     h.clicked = false;
     match task {
@@ -275,13 +282,13 @@ fn treat(g: &mut Game) {
             }
         }
         Task::Align => {
-            move_hand(g, &mut h, CENTER, 60);
+            move_hand(g, &mut h, center, 60);
             h.turn = angle.signum();
             for _ in 0..(angle.abs() / 1.65 / DT).round() as usize {
                 g.tick(DT, h);
             }
             h.turn = 0.;
-            move_hand(g, &mut h, CENTER, 130);
+            move_hand(g, &mut h, center, 130);
             assert_eq!(g.table.as_ref().unwrap().task, Task::Press);
             treat(g);
         }
@@ -312,7 +319,7 @@ fn play_shift_with_real_mouse_trajectories() {
             if g.patient().shard {
                 treat(&mut g);
             }
-            assert_eq!(g.page, Page::Bill);
+            serve(&mut g);
             assert!(g.hp >= 70 && g.seconds < 55.);
             g.choose(1);
             if i == 1 {
@@ -414,6 +421,31 @@ fn render_and_check_click_targets() {
     render("duty", &g);
     g.choose(1);
     render("desk", &g);
+    g.choose(4);
+    render("ledger", &g);
+    g.choose(4);
+    let mut stock = Game::new(None);
+    choices(&mut stock, &[1, 2]);
+    stock.page = Page::Station;
+    stock.choose(8);
+    render("stock", &stock);
+    serve(&mut stock);
+    stock.c.heat = 100;
+    stock.c.deal = true;
+    stock.c.cases = 2;
+    stock.choose(1);
+    render("inspection", &stock);
+    let mut tour = Game::new(None);
+    tour.tutorial();
+    tour.choose(1);
+    render("training-duty", &tour);
+    let mut second = Game::new(None);
+    choices(&mut second, &[2, 2]);
+    second.c.cases = 1;
+    second.choose(1);
+    render("leg-intake", &second);
+    second.choose(1);
+    render("leg-probe", &second);
     g.choose(3);
     render("lobby", &g);
     g.choose(2);
@@ -487,6 +519,15 @@ fn render_and_check_click_targets() {
     move_hand(&mut g, &mut h, goal, 60);
     h.down = false;
     g.tick(DT, h);
+    render("care", &g);
+    let time = g.counter.as_ref().unwrap().scene.time;
+    g.choose(view::hit(&g, vec2(34., 306.)).unwrap());
+    assert!(g.help);
+    g.tick(4.9, Hand::default());
+    render("care-help", &g);
+    assert_eq!(g.counter.as_ref().unwrap().scene.time, time);
+    g.choose(10);
+    serve(&mut g);
     render("bill", &g);
     choices(&mut g, &[1, 1, 2, 2]);
     render("align", &g);
@@ -527,10 +568,18 @@ fn guided_shift_corrects_diagnoses_and_returns_to_live_case() {
     g.choose(1);
     treat(&mut g);
     treat(&mut g);
-    assert_eq!(g.page, Page::Bill);
+    serve(&mut g);
     choices(&mut g, &[1, 1, 2]);
+    assert!(!g.c.care);
     treat(&mut g);
     assert_eq!(g.seconds, 0.);
+    serve(&mut g);
+    g.choose(1);
+    assert_eq!(g.page, Page::Ledger);
+    g.choose(4);
+    assert_eq!(g.page, Page::Ledger);
+    choices(&mut g, &[2, 4]);
+    assert!(g.c.depot && g.page == Page::Report && !g.c.lost());
     g.choose(1);
     assert_eq!(g.page, Page::Graduated);
     g.choose(1);
@@ -802,7 +851,7 @@ fn seeded_case_variation_stays_inside_safe_bounds() {
         );
         for p in b.targets {
             assert!(p.x > 138. && p.x < 290. && p.y > 140. && p.y < 200.);
-            assert!(STOPS.iter().all(|q| q.distance(p) > 35.));
+            assert!(b.stop_sites.iter().all(|q| q.distance(p) > 35.));
         }
         assert!(b.targets[0].distance(b.targets[1]) > 54.);
     }
@@ -829,7 +878,7 @@ fn randomized_full_shift_with_xray() {
                 treat(&mut g);
             }
         }
-        assert_eq!(g.page, Page::Bill);
+        serve(&mut g);
         g.choose(1);
     }
     assert_eq!(g.page, Page::Report);
@@ -855,6 +904,20 @@ fn old_save_migrates_and_settings_do_not_touch_career() {
     assert_eq!(g.c, reload.c);
     assert_eq!(g.variant(), reload.variant());
     assert_eq!(g.queue_id(0), reload.queue_id(0));
+    std::fs::write(
+        &path,
+        "KLEMM-2 555 1 4 2 216 55 31 1 3 2 2 1 0 0 170 0 0 2 1\n",
+    )
+    .unwrap();
+    let mut migrated = Career::load(&path).unwrap();
+    assert_eq!(
+        (migrated.seed, migrated.cash, migrated.cases),
+        (555, 216, 2)
+    );
+    assert!(migrated.mia_worked && migrated.calibrated && !migrated.lounge);
+    migrated.repair(3);
+    migrated.save(&path).unwrap();
+    assert_eq!(Career::load(&path), Some(migrated));
     std::fs::remove_file(path.with_extension("cfg")).unwrap();
     std::fs::remove_file(path).unwrap();
 }
@@ -886,5 +949,255 @@ fn shelf_tools_reach_patient_on_direct_drag() {
             g.notice
         );
         assert!(!g.scene().unwrap().damaged(), "{kind:?} broke a neighbour");
+    }
+}
+#[test]
+fn deliberate_release_does_not_regrab_and_rest_recovers_loose_glass() {
+    let mut op = Operator::new(Task::Extract, 2, false);
+    let at = op.table.targets[0] - Vec2::from_angle(-0.5) * 35.;
+    op.hand.pinch = true;
+    op.drag(at, 115., 48);
+    assert_eq!(op.table.attached, Some(0));
+    let drop = at + vec2(29., -8.);
+    op.drag(drop, 90., 55);
+    assert!(op.table.loose[0]);
+    op.hand.pinch = false;
+    op.drag(drop, 90., 52);
+    assert!(op.table.attached.is_none());
+    assert!(op.table.held());
+    op.hand.pinch = true;
+    op.tick();
+    assert_eq!(op.table.attached, Some(0));
+    op.table.rest();
+    assert!(op.table.piece(0).distance(op.table.targets[0]) < 0.01);
+}
+
+#[test]
+fn first_piece_bonus_is_optional_and_layout_persists() {
+    for want_right in [false, true] {
+        let mut g = Game::new(None);
+        choices(&mut g, &[2, 1]);
+        g.c.seed = (1..1000)
+            .find(|seed| {
+                g.c.seed = *seed;
+                g.order().is_none()
+                    && g.patient().shard
+                    && g.priority(Task::Extract) == Some(want_right)
+            })
+            .unwrap();
+        choices(&mut g, &[1, 2, 1]);
+        let b = g.table.as_ref().unwrap();
+        let initial = b.targets;
+        let i = b.priority.unwrap();
+        assert_eq!(initial[i].x > initial[1 - i].x, want_right);
+        let starts_right = initial[0].x > initial[1].x;
+        treat(&mut g);
+        assert_eq!(g.table.as_ref().unwrap().targets, initial);
+        treat(&mut g);
+        assert_eq!(g.page, Page::Station);
+        g.choose(2);
+        assert!(g.page == Page::Bill && !g.served);
+        assert_eq!(g.bonus(), if starts_right == want_right { 12 } else { 0 });
+    }
+}
+#[test]
+fn all_swapped_shelves_hold_at_rest() {
+    use crate::room::{Room, Scene};
+    for r in [Room::Lobby, Room::Study, Room::Op] {
+        let mut s = Scene::decorated(r, u32::MAX);
+        let before: Vec<_> = s.objects().collect();
+        for _ in 0..90 {
+            s.update(DT, Hand::default());
+        }
+        assert!(!s.damaged());
+        for (i, k, p, _) in s.objects() {
+            assert!(before[i].2.distance(p) < 3., "{k:?}");
+        }
+    }
+}
+
+fn carry(g: &mut Game, k: crate::room::Kind, x: f32) {
+    let cursor = g.counter.as_ref().unwrap().scene.pos(k).unwrap();
+    let mut h = Hand {
+        cursor,
+        clicked: true,
+        down: true,
+        ..Default::default()
+    };
+    g.tick(DT, h);
+    assert!(g.counter.as_ref().unwrap().scene.held().is_none());
+    h.clicked = false;
+    h.pinch = true;
+    g.tick(DT, h);
+    assert!(g.counter.as_ref().unwrap().scene.held().is_some());
+    move_hand(g, &mut h, vec2(cursor.x, 132.), 20);
+    move_hand(g, &mut h, vec2(x, 132.), 20);
+    move_hand(g, &mut h, vec2(x, 202.), 35);
+    assert!(!g.counter.as_ref().unwrap().ready());
+    h.pinch = false;
+    for _ in 0..130 {
+        g.tick(DT, h);
+    }
+    assert!(g.counter.as_ref().unwrap().scene.held().is_none());
+}
+
+fn serve(g: &mut Game) {
+    assert_eq!(g.page, Page::Station);
+    let s = g.counter.as_ref().unwrap();
+    let mut items = s.wishes.clone();
+    if items.is_empty() {
+        let mut left = s.target;
+        let mut stock: Vec<_> = s.scene.objects().map(|(_, k, _, _)| k).collect();
+        stock.sort_by_key(|k| -k.units());
+        for k in stock {
+            if left >= k.units() {
+                left -= k.units();
+                items.push(k);
+            }
+        }
+        assert_eq!(left, 0);
+    }
+    for (i, k) in items.into_iter().enumerate() {
+        carry(g, k, 410. + 80. * i as f32);
+    }
+    assert!(g.counter.as_ref().unwrap().ready());
+    let pos = if g.training() {
+        vec2(260., 306.)
+    } else {
+        vec2(174., 308.)
+    };
+    g.choose(view::hit(g, pos).unwrap());
+    assert!(g.served && g.counter.is_none());
+    assert_eq!(g.page, Page::Bill);
+}
+
+#[test]
+fn station_retry_and_alternative_orders() {
+    use crate::room::Kind::*;
+    let mut g = Game::new(None);
+    choices(&mut g, &[1, 2]);
+    g.page = Page::Station;
+    g.counter = Some(Box::new(crate::station::Counter::new(
+        false, 1, false, true,
+    )));
+    carry(&mut g, Case, 415.);
+    carry(&mut g, Ice, 505.);
+    assert_eq!(g.counter.as_ref().unwrap().value, 6);
+    g.choose(1);
+    assert_eq!(g.page, Page::Station);
+    carry(&mut g, Ice, 208.);
+    carry(&mut g, Dressing, 505.);
+    assert!(g.counter.as_ref().unwrap().ready());
+    g.choose(1);
+    assert_eq!(g.service_pay(), 16);
+    g.choose(1);
+    for seed in 0..128 {
+        let mut totals = [0; 16];
+        totals[0] = 1;
+        let station = crate::station::Counter::new(false, seed, true, false);
+        for (_, k, _, _) in station.scene.objects() {
+            let w = k.units() as usize;
+            for i in (w..=15).rev() {
+                totals[i] += totals[i - w];
+            }
+        }
+        assert!(totals[station.target as usize] >= 2);
+    }
+}
+
+#[test]
+fn complaints_buildings_and_costs_survive_reload() {
+    let path = std::env::temp_dir().join(format!("station-{}.sav", std::process::id()));
+    let mut g = Game::new(Some(path.clone()));
+    g.checkpoint = None;
+    choices(&mut g, &[1, 1]);
+    g.c.repair(6);
+    g.page = Page::Bill;
+    g.hp = 62;
+    g.choose(1);
+    assert_eq!(g.c.complaints, 1);
+    let scan = g.scan_cost();
+    choices(&mut g, &[4, 3, 2, 2, 1]);
+    assert!(g.c.depot && g.c.lounge);
+    assert_eq!(g.scan_cost(), scan - 6);
+    assert_eq!(g.c.investment, Game::DEPOT + Game::LOUNGE);
+    assert_eq!(g.c.complaints, 0);
+    assert_eq!(g.c.repairs, 6);
+    assert_eq!(g.c.supplies(), 0);
+    assert_eq!(
+        g.c.cash,
+        165 + g.c.receipts - 6 - Game::DEPOT - Game::LOUNGE - Career::REFUND
+    );
+    assert_eq!(Career::load(&path).unwrap(), g.c);
+    let mut c = g.c.clone();
+    c.complaints = 2;
+    let cash = c.cash;
+    c.finish_day();
+    assert_eq!(c.fines, 50);
+    assert_eq!(c.cash, cash - 50 - c.bills());
+    c.next_day();
+    assert!(c.depot && c.lounge && c.expenses == 0 && c.complaints == 0 && c.repairs == 0);
+    std::fs::remove_file(path).unwrap();
+}
+#[test]
+fn station_wrong_item_reset_and_pause() {
+    let mut g = Game::new(None);
+    choices(&mut g, &[1, 1]);
+    g.page = Page::Station;
+    g.choose(8);
+    let s = g.counter.as_ref().unwrap();
+    let wishes = s.wishes.clone();
+    let wrong = s
+        .scene
+        .objects()
+        .map(|(_, k, _, _)| k)
+        .find(|k| !wishes.contains(k))
+        .unwrap();
+    carry(&mut g, wrong, 450.);
+    assert!(g.counter.as_ref().unwrap().extra);
+    g.choose(8);
+    let s = g.counter.as_ref().unwrap();
+    assert_eq!(s.wishes, wishes);
+    let cursor = s.scene.pos(wishes[0]).unwrap();
+    let h = Hand {
+        cursor,
+        down: true,
+        pinch: true,
+        ..Default::default()
+    };
+    g.tick(1. / 30., h);
+    assert!(g.counter.as_ref().unwrap().scene.held().is_some());
+    g.pause();
+    g.tick(0.1, h);
+    assert!(g.counter.as_ref().unwrap().scene.held().is_none());
+    g.pause();
+    serve(&mut g);
+}
+
+#[test]
+fn seeded_heavy_glass_can_be_delivered() {
+    for mode in [1, 2] {
+        let mut g = Game::new(None);
+        choices(&mut g, &[mode, 2]);
+        g.c.seed = (1..128)
+            .find(|seed| {
+                g.c.seed = *seed;
+                g.order().is_none()
+                    && g.patient().shard
+                    && Table::new(Task::Extract, g.variant(), true, false)
+                        .heavy
+                        .is_some()
+            })
+            .unwrap();
+        choices(&mut g, &[1, 2, 1]);
+        assert!(g.table.as_ref().unwrap().heavy.is_some());
+        treat(&mut g);
+        assert_eq!(g.table.as_ref().unwrap().task, Task::Patch);
+        treat(&mut g);
+        serve(&mut g);
+        let before = g.c.cash;
+        g.choose(1);
+        assert_eq!(g.c.admin, 1);
+        assert!(g.c.cash > before + 16);
     }
 }
