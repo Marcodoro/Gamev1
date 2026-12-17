@@ -184,8 +184,13 @@ pub fn xray(c: &mut Canvas, b: &Table, t: f32) {
             c.r(x, y + 5, 1, 3, SLATE);
         }
     }
-    let right = b.scan_edge() as i32;
-    for x in 95..right {
+    let edge = b.scan_edge() as i32;
+    let (left, right) = if b.reverse_scan() {
+        (edge, 330)
+    } else {
+        (95, edge)
+    };
+    for x in left..right {
         c.r(
             x,
             115,
@@ -194,7 +199,7 @@ pub fn xray(c: &mut Canvas, b: &Table, t: f32) {
             if x % 12 == 0 { 0x1e4355 } else { 0x173447 },
         );
         let y = 173 - (x - 210) / 15;
-        let split = !b.glass && (x - 218).abs() < 4;
+        let split = !b.glass && (x - 218 - 2*b.scan_offset).abs() < 4;
         for dy in [-14, 14] {
             let h = if (x - 205).abs() > 94 { 10 } else { 6 };
             if !split {
@@ -210,7 +215,7 @@ pub fn xray(c: &mut Canvas, b: &Table, t: f32) {
     if b.glass {
         for p in b.targets {
             let (x, y) = (p.x as i32, p.y as i32);
-            if x + 9 < right {
+            if x - 9 > left && x + 9 < right {
                 c.ring(x, y, 9, GOLD);
                 c.line(x - 4, y + 6, x + 2, y - 6, WHITE);
                 c.line(x, y + 6, x + 2, y - 6, WHITE);
@@ -236,8 +241,14 @@ pub fn xray(c: &mut Canvas, b: &Table, t: f32) {
     for i in 0..6 {
         c.r(x - 10, 161 + i * 5, 21, 2, WOOD);
     }
-    let u = 332 + (t * 3.).sin() as i32;
+    let u = (if b.reverse_scan() { 93 } else { 332 }) + (t * 3.).sin() as i32;
     for i in 0..8 {
-        c.r(u + i, 167 + i, 2, 17 - i * 2, GOLD);
+        c.r(
+            u + if b.reverse_scan() { -i } else { i },
+            167 + i,
+            2,
+            17 - i * 2,
+            GOLD,
+        );
     }
 }

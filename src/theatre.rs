@@ -561,38 +561,42 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32, game: &crate::gam
         }
     }
     // A real-time force gauge is built into the lower edge of the table.
-    c.text(
-        21,
-        312,
-        match b.task {
-            Task::Press => "Druck",
-            Task::Inject => "Serum",
-            Task::Xray => "Bild",
-            Task::Cool => "Kälte",
-            _ => "Last",
-        },
-        SILVER,
-    );
-    c.bar(
-        61,
-        313,
-        107,
-        match b.task {
-            Task::Inject if b.completed[0] => 1. - b.progress,
-            Task::Inject | Task::Xray => b.progress,
-            Task::Cool if b.needs_ice => b.progress,
-            Task::Cool => 1. - b.progress,
-            _ => b.load,
-        },
-        if matches!(b.task, Task::Press | Task::Inject | Task::Xray | Task::Cool) {
-            MINT
-        } else if b.load > 0.76 {
-            CORAL
-        } else {
-            GOLD
-        },
-        NIGHT,
-    );
+    if b.task == Task::Xray {
+        c.text(21, 312, "Links halten", SILVER);
+    } else {
+        c.text(
+            21,
+            312,
+            match b.task {
+                Task::Press => "Druck",
+                Task::Inject => "Serum",
+                Task::Xray => "Bild",
+                Task::Cool => "Kälte",
+                _ => "Last",
+            },
+            SILVER,
+        );
+        c.bar(
+            61,
+            313,
+            107,
+            match b.task {
+                Task::Inject if b.completed[0] => 1. - b.progress,
+                Task::Inject | Task::Xray => b.progress,
+                Task::Cool if b.needs_ice => b.progress,
+                Task::Cool => 1. - b.progress,
+                _ => b.load,
+            },
+            if matches!(b.task, Task::Press | Task::Inject | Task::Xray | Task::Cool) {
+                MINT
+            } else if b.load > 0.76 {
+                CORAL
+            } else {
+                GOLD
+            },
+            NIGHT,
+        );
+    }
     let success = b.flash.is_some_and(|(_, time)| b.elapsed - time < 1.4);
     let message = if b.cooldown > 0. {
         "Zu viel Kraft!"

@@ -84,7 +84,7 @@ pub fn settings(c: &mut Canvas, g: &Game, p: Vec2, muted: bool) {
     c.frame(160, 46, 320, 257, STEEL, INK);
     c.cross(185, 65, 3, CORAL);
     c.print(206, 58, "Einstellungen", PAPER, 2);
-    c.text(417, 63, "V 0.5", SILVER);
+    c.text(417, 63, "V 0.6", SILVER);
     c.dash(175, 80, 290, STEEL);
     for (i, (name, val)) in [
         (
@@ -232,10 +232,14 @@ pub fn help(c: &mut Canvas, g: &Game) {
         ],
         Task::Xray => [
             "Den gelben Griff am Schlitten greifen.",
-            "Links halten und nach rechts ziehen.",
+            "Links halten und dem Pfeil folgen.",
             "Der Schlitten läuft auf einer Schiene.",
             "Die Platte füllt sich hinter dem Licht.",
-            "Bis zum rechten Anschlag ziehen.",
+            if b.reverse_scan() {
+                "Bis zum linken Anschlag ziehen."
+            } else {
+                "Bis zum rechten Anschlag ziehen."
+            },
         ],
         Task::Probe => [
             "Den runden Kopf links greifen.",
@@ -369,17 +373,27 @@ fn demo(c: &mut Canvas, b: &crate::table::Table, t: f32) {
             }
         }
         Task::Xray => {
-            let x = (404. + 157. * ease(0.75, 4.62)) as i32;
-            c.r(403, 150, x - 403, 65, INK);
+            let u = ease(0.75, 4.62);
+            let x = (404. + 157. * if b.reverse_scan() { 1. - u } else { u }) as i32;
+            let (left, w) = if b.reverse_scan() {
+                (x, 562 - x)
+            } else {
+                (403, x - 403)
+            };
+            c.r(left, 150, w, 65, INK);
             for y in [174, 190] {
-                c.r(403, y, x - 403, 6, SILVER);
+                c.r(left, y, w, 6, SILVER);
             }
             c.frame(x - 7, 146, 15, 74, INK, STEEL);
             c.frame(x - 10, 171, 21, 24, NIGHT, GOLD);
             for j in 0..4 {
                 c.r(x - 6, 176 + 4 * j, 13, 2, WOOD);
             }
-            label = "Links nach rechts ziehen";
+            label = if b.reverse_scan() {
+                "Nach links ziehen"
+            } else {
+                "Nach rechts ziehen"
+            };
         }
         Task::Probe => {
             dot(c, first, t > 2.5);

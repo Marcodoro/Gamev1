@@ -14,7 +14,8 @@ pub struct Counter {
     pub target: i32,
     pub value: i32,
     pub extra: bool,
-    pub stable: f32,
+    pub level: u8,
+    complete: bool,
     pub closed: bool,
 }
 impl Counter {
@@ -68,15 +69,19 @@ impl Counter {
             target,
             value: 0,
             extra: false,
-            stable: 0.,
+            level: 0,
+            complete: false,
             closed: false,
         }
     }
     pub fn ready(&self) -> bool {
-        self.stable >= 0.35
+        self.complete
     }
     pub fn update(&mut self, dt: f32, hand: Hand) -> Option<(u16, f32)> {
-        let before = self.ready();
+        if self.complete {
+            self.scene.update(dt, Hand::default());
+            return None;
+        }
         let held = self.scene.held();
         if hand.down {
             self.hook = hand.cursor.clamp(vec2(4., 88.), vec2(636., 236.));
@@ -95,29 +100,31 @@ impl Counter {
             response.sound = 1220;
         }
         self.closed = grip;
-        let mut resting = self.scene.held().is_none();
+        let mut extras = 0;
         self.value = 0;
         self.extra = false;
         for (i, k, at, _) in self.scene.objects() {
-            if at.x < EDGE as f32 {
+            if at.x < EDGE as f32 || self.scene.held() == Some(i) {
                 continue;
             }
-            resting &= self.scene.velocity(i).length() < 9.;
+
             if self.wishes.is_empty() {
                 self.value += k.units();
             } else if self.wishes.contains(&k) {
                 self.value += 1;
             } else {
-                self.extra = true;
+                extras += 1;
             }
         }
-        if resting && !self.extra && self.value == self.target {
-            self.stable += dt.min(0.1);
-        } else {
-            self.stable = 0.;
-        }
-        if !before && self.ready() {
-            Some((1221, 1.))
+        self.extra = extras > if self.level >= 2 { 1 } else { 0 };
+        let tolerance = i32::from(self.wishes.is_empty() && self.level >= 3);
+        // Score the drop, not the velocities of unrelated props. Once credited,
+        // lock the order but let the counter settle visually.
+        self.complete = self.scene.held().is_none()
+            && !self.extra
+            && (self.target..=self.target + tolerance).contains(&self.value);
+        if self.complete {
+            None
         } else if response.sound != 0 {
             Some((response.sound, response.volume.unwrap_or(0.8)))
         } else {
@@ -180,16 +187,16 @@ pub fn draw(c: &mut crate::pixel::Canvas, g: &crate::game::Game, p: Vec2, time: 
                 .join(" + ")
         )
     } else {
-        format!("Packe genau {} kg. Kombiniere die Pakete frei.", s.target)
+        if s.level>=3 {format!("Packe {} oder {} kg. Kombiniere frei.",s.target,s.target+1)}else{format!("Packe genau {} kg. Kombiniere die Pakete frei.", s.target)}
     };
     c.text(69, 40, &goal, INK);
     c.text(
         69,
         55,
-        if care {
-            "+15 Zufriedenheit   +2 Ruf   +6 $"
+        &if care {
+            format!("+12 Zufriedenheit   +2 Ruf   +{} $", g.service_pay())
         } else {
-            "Lieferung   +16 $    Verdacht -9"
+            format!("+9 Zufriedenheit   -9 Verdacht   +{} $", g.service_pay())
         },
         TEAL,
     );
@@ -197,7 +204,7 @@ pub fn draw(c: &mut crate::pixel::Canvas, g: &crate::game::Game, p: Vec2, time: 
     c.center(
         503,
         18,
-        if care { "Nachttisch" } else { "Paketwaage" },
+        &format!("{}   /   Reha {}",if care { "Nachttisch" } else { "Paketwaage" },g.rehab().0),
         WHITE,
         1,
     );
@@ -214,7 +221,7 @@ pub fn draw(c: &mut crate::pixel::Canvas, g: &crate::game::Game, p: Vec2, time: 
         57,
         207,
         s.value as f32 / s.target as f32,
-        if s.value > s.target || s.extra {
+        if !s.ready() && (s.value > s.target || s.extra) {
             CORAL
         } else {
             MINT
@@ -260,9 +267,17 @@ pub fn draw(c: &mut crate::pixel::Canvas, g: &crate::game::Game, p: Vec2, time: 
         626,
         246,
         if care {
-            "Nur Wünsche"
+            if s.level >= 2 {
+                "1 Extra erlaubt"
+            } else {
+                "Nur Wünsche"
+            }
         } else {
-            "Gewichte addieren"
+            if s.level >= 3 {
+                "1 kg mehr erlaubt"
+            } else {
+                "Gewichte addieren"
+            }
         },
         PAPER,
     );
@@ -325,7 +340,7 @@ pub fn draw(c: &mut crate::pixel::Canvas, g: &crate::game::Game, p: Vec2, time: 
         c.center(190, 246, &label, PAPER, 1);
     }
     let hint = if s.ready() {
-        "Auftrag erfüllt. Mit 1 zur Rechnung."
+        "Prämie bezahlt. Mit 1 zur Rechnung."
     } else if active.is_some() {
         "Erst anheben, dann nach rechts ziehen. Zum Ablegen rechts lösen."
     } else if s.extra {
@@ -333,7 +348,7 @@ pub fn draw(c: &mut crate::pixel::Canvas, g: &crate::game::Game, p: Vec2, time: 
     } else if s.value > s.target {
         "Zu schwer. Nimm ein Paket zurück und tausche es aus."
     } else if s.value == s.target {
-        "Kurz warten, bis alles ruhig liegt."
+        "Zum Ablegen rechts lösen."
     } else if s.closed {
         "Greifer leer. Über einem Gegenstand mit rechts zupacken."
     } else if near {

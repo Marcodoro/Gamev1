@@ -40,6 +40,10 @@ struct Clinic {
     image: Handle<Image>,
     muted: bool,
     frames: u32,
+    loading: Option<std::thread::JoinHandle<Game>>,
+    reveal: f32,
+    previous: game::Page,
+    sweep: f32,
     smoke: bool,
 }
 
@@ -95,7 +99,13 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         .map(|p| p.with_file_name("st-klemm.sav"))
         .unwrap_or_else(|_| "st-klemm.sav".into());
     commands.insert_resource(Clinic {
-        game: Game::new((!smoke).then_some(path)),
+        game: Game::new(None),
+        loading: Some(std::thread::spawn(move || {
+            Game::new((!smoke).then_some(path))
+        })),
+        reveal: 1.,
+        previous: game::Page::Start,
+        sweep: 0.,
         image,
         muted: false,
         frames: 0,
@@ -117,6 +127,20 @@ fn play(
     let size = Vec2::new(W as f32, H as f32);
     let viewport = Vec2::new(window.width(), window.height());
     sprite.custom_size = Some(viewport.max(Vec2::ONE));
+    if let Some(loader) = &state.loading {
+        let ready = loader.is_finished();
+        if ready {
+            state.game = state.loading.take().unwrap().join().expect("load clinic");
+        }
+        let mut image = images.get_mut(&state.image).unwrap();
+        view::loading(
+            &mut Canvas::new(image.data.as_mut().unwrap()),
+            time.elapsed_secs(),
+            if ready { 2 } else { 1 },
+            0,
+        );
+        return;
+    }
     let pointer = window
         .cursor_position()
         .map(|p| p * size / viewport.max(Vec2::ONE));
@@ -126,15 +150,9 @@ fn play(
     if key(KeyCode::KeyM) {
         state.muted = !state.muted;
     }
-    if !state.smoke
-        && !window.focused
-        && (matches!(state.game.page, game::Page::Work | game::Page::Station)
-            || state.game.free_room())
-        && !state.game.paused
-        && !state.game.settings
-        && !state.game.help
-    {
-        state.game.pause();
+    if !state.smoke && !window.focused {
+        state.game.release_input();
+        return;
     }
     let digit = [
         KeyCode::Digit1,
@@ -149,8 +167,11 @@ fn play(
     .position(key)
     .map(|i| i + 1);
     let select = digit.or_else(|| clicked.then(|| view::hit(&state.game, p)).flatten());
-    if state.game.settings {
-        if key(KeyCode::Escape) || key(KeyCode::F2) {
+    if key(KeyCode::Escape) {
+        state.game.escape();
+        clicked = false;
+    } else if state.game.settings {
+        if key(KeyCode::F2) {
             state.game.choose(9);
         } else if let Some(n) = select {
             if n == 1 || n == 5 {
@@ -160,7 +181,7 @@ fn play(
         }
         clicked = false;
     } else if state.game.help {
-        if key(KeyCode::Escape) || key(KeyCode::KeyH) || clicked {
+        if key(KeyCode::KeyH) || clicked {
             state.game.choose(10);
         }
         clicked = false;
@@ -174,8 +195,6 @@ fn play(
         state.game.choose(7);
     } else if key(KeyCode::KeyR) {
         state.game.recover_tool();
-    } else if key(KeyCode::Escape) {
-        state.game.pause();
     } else if let Some(n) = select {
         state.game.choose(n);
         clicked = false;
@@ -209,6 +228,20 @@ fn play(
             turn: turn as f32,
         },
     );
+    // The title is interactive immediately. Only the reveal uses the loading art.
+    if mouse.just_pressed(MouseButton::Left)
+        || keys.get_just_pressed().next().is_some()
+        || state.game.page != game::Page::Start
+    {
+        state.reveal = 0.;
+    }
+    let dt = time.delta_secs().min(0.06);
+    state.reveal = (state.reveal - dt * 2.7).max(0.);
+    if state.game.page != state.previous {
+        state.previous = state.game.page;
+        state.sweep = 1.;
+    }
+    state.sweep = (state.sweep - dt * 4.).max(0.);
     let mut image = images.get_mut(&state.image).unwrap();
     let mut surface = Canvas::new(image.data.as_mut().unwrap());
     view::draw(
@@ -218,6 +251,18 @@ fn play(
         time.elapsed_secs(),
         state.muted,
     );
+    if state.reveal > 0. {
+        view::loading(
+            &mut surface,
+            time.elapsed_secs(),
+            3,
+            ((1. - state.reveal).powi(2) * 646.) as i32,
+        );
+    }
+    if state.sweep > 0. {
+        let x = ((1. - state.sweep) * 680.) as i32;
+        surface.r(x - 40, 0, 40, 2, pixel::MINT);
+    }
 }
 
 fn smoke_test(
@@ -225,7 +270,7 @@ fn smoke_test(
     mut exit: MessageWriter<AppExit>,
     images: Res<Assets<Image>>,
 ) {
-    if state.smoke {
+    if state.smoke && state.loading.is_none() {
         state.frames += 1;
         match state.frames {
             2 | 4 => state.game.choose(9),

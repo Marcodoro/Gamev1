@@ -57,7 +57,14 @@ pub fn current(b: &Table) -> Hint {
             Task::Cool if b.needs_ice => ("Kühlpack greifen", "Erst im Eisfach aufladen."),
             Task::Cool if i == 1 => ("Kühlpack greifen", "Blaue Flocke zur 2 ziehen."),
             Task::Cool => ("Kühlpack greifen", "Blaue Flocke zur 1 ziehen."),
-            Task::Xray => ("Griff nehmen", "Schlitten nach rechts ziehen."),
+            Task::Xray => (
+                "Griff nehmen",
+                if b.reverse_scan() {
+                    "Schlitten nach links ziehen."
+                } else {
+                    "Schlitten nach rechts ziehen."
+                },
+            ),
             Task::Probe if i == 1 => ("Sonde greifen", "Zur 2 ziehen und halten."),
             Task::Probe => ("Sonde greifen", "Der runde Kopf misst an 1 und 2."),
             Task::Extract if b.heavy.is_some() => {
@@ -127,10 +134,18 @@ pub fn current(b: &Table) -> Hint {
         ),
         Task::Xray => hint(
             Drag,
-            "Nach rechts",
-            "Den Griff bis ganz nach rechts",
+            if b.reverse_scan() {
+                "Nach links"
+            } else {
+                "Nach rechts"
+            },
+            if b.reverse_scan() {
+                "Den Griff bis ganz nach links"
+            } else {
+                "Den Griff bis ganz nach rechts"
+            },
             "ziehen. Links weiter halten.",
-            vec2(342., 175.),
+            b.scan_end(),
         ),
         Task::Probe if b.probe_in_range() => hint(
             Wait,

@@ -196,7 +196,9 @@ fn diagnosis_pause_and_referral() {
     choices(&mut g, &[2, 1, 1, 2, 2]);
     assert!(g.wrong && g.hp == 62);
     assert_eq!(g.table.as_ref().unwrap().task, Task::Extract);
-    g.pause();
+    g.escape();
+    assert!(g.parked == Some(Page::Work) && !g.paused);
+    g.escape();
     g.tick(0.1, Hand::default());
     assert_eq!(g.seconds, 0.);
     g.choose(2);
@@ -247,7 +249,7 @@ fn treat(g: &mut Game) {
                 move_hand(g, &mut h, p, 167);
             }
         }
-        Task::Xray => move_hand(g, &mut h, vec2(344., 175.), 150),
+        Task::Xray => move_hand(g, &mut h, g.table.as_ref().unwrap().scan_end(), 150),
         Task::Probe => {
             for p in targets {
                 move_hand(g, &mut h, p, 140);
@@ -368,6 +370,25 @@ fn render_and_check_click_targets() {
             .unwrap();
     };
     render("start", &g);
+    {
+        let mut data = vec![0; W * H * 4];
+        view::loading(&mut Canvas::new(&mut data), 0.4, 2, 0);
+        Image::new(
+            Extent3d {
+                width: W as u32,
+                height: H as u32,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            data,
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::MAIN_WORLD,
+        )
+        .try_into_dynamic()
+        .unwrap()
+        .save("target/screens/loading.png")
+        .unwrap();
+    }
     g.choose(9);
     render("settings", &g);
     g.choose(9);
@@ -423,6 +444,9 @@ fn render_and_check_click_targets() {
     render("desk", &g);
     g.choose(4);
     render("ledger", &g);
+    g.choose(5);
+    render("build", &g);
+    g.escape();
     g.choose(4);
     let mut stock = Game::new(None);
     choices(&mut stock, &[1, 2]);
@@ -489,9 +513,11 @@ fn render_and_check_click_targets() {
     render("diagnosis", &g);
     g.choose(1);
     render("extract", &g);
-    g.pause();
+    g.escape();
+    g.escape();
     render("pause", &g);
-    g.pause();
+    g.escape();
+    g.choose(1);
     treat(&mut g);
     render("patch", &g);
     let b = g.table.as_ref().unwrap();
@@ -579,11 +605,11 @@ fn guided_shift_corrects_diagnoses_and_returns_to_live_case() {
     g.choose(4);
     assert_eq!(g.page, Page::Ledger);
     choices(&mut g, &[2, 4]);
-    assert!(g.c.depot && g.page == Page::Report && !g.c.lost());
+    assert!(g.c.levels[1] > 0 && g.page == Page::Report && !g.c.lost());
     g.choose(1);
     assert_eq!(g.page, Page::Graduated);
     g.choose(1);
-    assert!(g.paused && !g.training());
+    assert!(!g.paused && !g.training() && g.page == Page::Work);
     assert_eq!(g.seconds, elapsed);
     assert_eq!(g.c, cash);
     assert_eq!(g.checkpoint, checkpoint);
@@ -914,7 +940,7 @@ fn old_save_migrates_and_settings_do_not_touch_career() {
         (migrated.seed, migrated.cash, migrated.cases),
         (555, 216, 2)
     );
-    assert!(migrated.mia_worked && migrated.calibrated && !migrated.lounge);
+    assert!(migrated.mia_worked && migrated.calibrated && !migrated.built());
     migrated.repair(3);
     migrated.save(&path).unwrap();
     assert_eq!(Career::load(&path), Some(migrated));
@@ -1117,17 +1143,14 @@ fn complaints_buildings_and_costs_survive_reload() {
     g.choose(1);
     assert_eq!(g.c.complaints, 1);
     let scan = g.scan_cost();
-    choices(&mut g, &[4, 3, 2, 2, 1]);
-    assert!(g.c.depot && g.c.lounge);
+    choices(&mut g, &[4, 3, 2, 1]);
+    assert!(g.c.levels[1] > 0 && g.c.levels[0] > 0);
     assert_eq!(g.scan_cost(), scan - 6);
-    assert_eq!(g.c.investment, Game::DEPOT + Game::LOUNGE);
+    assert_eq!(g.c.investment, 90 + 110);
     assert_eq!(g.c.complaints, 0);
     assert_eq!(g.c.repairs, 6);
     assert_eq!(g.c.supplies(), 0);
-    assert_eq!(
-        g.c.cash,
-        165 + g.c.receipts - 6 - Game::DEPOT - Game::LOUNGE - Career::REFUND
-    );
+    assert_eq!(g.c.cash, 165 + g.c.receipts - 6 - 90 - 110 - Career::REFUND);
     assert_eq!(Career::load(&path).unwrap(), g.c);
     let mut c = g.c.clone();
     c.complaints = 2;
@@ -1136,7 +1159,13 @@ fn complaints_buildings_and_costs_survive_reload() {
     assert_eq!(c.fines, 50);
     assert_eq!(c.cash, cash - 50 - c.bills());
     c.next_day();
-    assert!(c.depot && c.lounge && c.expenses == 0 && c.complaints == 0 && c.repairs == 0);
+    assert!(
+        c.levels[1] > 0
+            && c.levels[0] > 0
+            && c.expenses == 0
+            && c.complaints == 0
+            && c.repairs == 0
+    );
     std::fs::remove_file(path).unwrap();
 }
 #[test]
@@ -1167,10 +1196,10 @@ fn station_wrong_item_reset_and_pause() {
     };
     g.tick(1. / 30., h);
     assert!(g.counter.as_ref().unwrap().scene.held().is_some());
-    g.pause();
+    g.escape();
     g.tick(0.1, h);
     assert!(g.counter.as_ref().unwrap().scene.held().is_none());
-    g.pause();
+    g.choose(1);
     serve(&mut g);
 }
 
@@ -1199,5 +1228,108 @@ fn seeded_heavy_glass_can_be_delivered() {
         g.choose(1);
         assert_eq!(g.c.admin, 1);
         assert!(g.c.cash > before + 16);
+    }
+}
+#[test]
+fn escape_is_one_level_and_only_pauses_at_desk() {
+    let mut g = Game::new(None);
+    choices(&mut g, &[1, 2, 4, 5, 9]);
+    for page in [Page::Build, Page::Ledger, Page::Desk] {
+        g.escape();
+        assert_eq!(g.page, page);
+        assert!(!g.paused && !g.settings);
+    }
+    g.escape();
+    assert!(g.paused);
+    g.choose(9);
+    g.escape();
+    assert!(g.paused);
+    g.escape();
+    assert!(!g.paused);
+    choices(&mut g, &[3, 1]);
+    g.escape();
+    assert_eq!(g.page, Page::Lobby);
+    g.escape();
+    choices(&mut g, &[1, 1, 10]);
+    g.escape();
+    assert_eq!(g.page, Page::Work);
+    g.escape();
+    assert_eq!(g.page, Page::Desk);
+    let budget = g.c.cash;
+    g.choose(1);
+    treat(&mut g);
+    assert_eq!(g.page, Page::Diagnosis);
+    assert_eq!(g.c.cash, budget);
+}
+#[test]
+fn upgrade_ladder_and_career_migration() {
+    let path = std::env::temp_dir().join(format!("klemm-6-{}.sav", std::process::id()));
+    std::fs::write(
+        &path,
+        "KLEMM-3 999 0 1 0 5000 65 0 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 1 0 0 0\n",
+    )
+    .unwrap();
+    let mut g = Game::new(Some(path.clone()));
+    choices(&mut g, &[3, 4, 5]);
+    assert_eq!(g.c.levels, [1, 1, 0, 0, 0]);
+    for n in 1..=5 {
+        for _ in 0..3 {
+            g.choose(n);
+        }
+    }
+    assert_eq!(g.c.levels, [3; 5]);
+    assert_eq!(g.c.cash + g.c.investment, 5000);
+    assert_eq!(Career::load(&path), Some(g.c.clone()));
+    assert_eq!(g.xray_cost(), 0);
+    g.c.assistant = true;
+    assert_eq!(g.c.wages(), 125);
+    std::fs::remove_file(path).unwrap();
+}
+#[test]
+fn target_and_station_post_once_before_billing() {
+    let mut g = Game::new(None);
+    choices(&mut g, &[1, 1, 1, 2, 1]);
+    let start = g.c.cash;
+    treat(&mut g);
+    treat(&mut g);
+    assert_eq!(g.c.cash, start + 12);
+    let before = g.c.cash;
+    serve(&mut g);
+    assert_eq!(g.c.cash, before + 6);
+    assert_eq!(g.checkpoint.as_ref().unwrap().paid, 3);
+    let next = g.invoice(1);
+    assert_eq!(next.cash, g.c.cash + g.fee());
+    assert_eq!(next.paid, 0);
+    g.escape();
+    g.escape();
+    g.choose(3);
+    g.choose(3);
+    assert_eq!(g.page, Page::Desk);
+    choices(&mut g, &[1, 2, 1]);
+    treat(&mut g);
+    treat(&mut g);
+    assert_eq!(g.page, Page::Bill);
+    assert_eq!(g.c.cash, before + 6);
+    g.choose(1);
+    assert_eq!(g.c.cash, next.cash);
+}
+#[test]
+fn xray_sweeps_both_directions_without_jumps() {
+    for hard in [true, false] {
+        let mut seen = [false; 2];
+        for variant in 12..50 {
+            let mut s = Operator::new(Task::Xray, variant, hard);
+            let dir = s.table.reverse_scan() as usize;
+            if seen[dir] {
+                continue;
+            }
+            seen[dir] = true;
+            s.drag(s.table.scan_end(), 300., 130);
+            assert!(s.done && s.hits == 0);
+            if seen == [true, true] {
+                break;
+            }
+        }
+        assert!(seen == [true, true]);
     }
 }

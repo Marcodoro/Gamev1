@@ -1,4 +1,5 @@
 use crate::{
+    career::Career,
     coach,
     game::{Game, Page::*},
     pixel::*,
@@ -50,7 +51,7 @@ fn actions(g: &Game) -> Vec<Choice> {
     }
     if g.paused {
         let mut a = vec![Choice::new(1, "Weiterspielen")];
-        if g.page == Work {
+        if g.parked == Some(Work) {
             a.push(Choice::new(2, "Fall abgeben  /  0 $").risk());
         }
         a.push(Choice::new(3, "Zum Titel"));
@@ -81,6 +82,7 @@ fn actions(g: &Game) -> Vec<Choice> {
             Choice::new(1, "Tutorial verlassen"),
             Choice::new(2, "Noch einmal üben"),
         ],
+        Desk if g.parked.is_some() => vec![Choice::new(1, "Fall fortsetzen")],
         Desk if g.training() => vec![Choice::new(1, "Fall aufnehmen")],
         Admission if g.training() => vec![Choice::new(1, "Sonde einsetzen")],
         Replace => vec![
@@ -130,7 +132,11 @@ fn actions(g: &Game) -> Vec<Choice> {
                 if c.assistant {
                     "Mia entlassen"
                 } else if c.can_hire() {
-                    "Mia einstellen  -42 $/Nacht"
+                    if c.levels[4] >= 3 {
+                        "Mia einstellen  0 $"
+                    } else {
+                        "Mia einstellen  -42 $/Nacht"
+                    }
                 } else {
                     "Mia  /  ab 2 Punkten"
                 },
@@ -148,7 +154,7 @@ fn actions(g: &Game) -> Vec<Choice> {
         Admission => vec![
             Choice::new(1, format!("Sonde   -{} $", g.scan_cost())),
             Choice::new(2, "Ohne Befund"),
-            Choice::new(3, format!("Röntgen  -{} $", g.scan_cost() + 6)),
+            Choice::new(3, format!("Röntgen  -{} $", g.xray_cost())),
             Choice::new(4, "Zum Büro"),
         ],
         Diagnosis => vec![Choice::new(1, "Fremdkörper"), Choice::new(2, "Fraktur")],
@@ -156,46 +162,68 @@ fn actions(g: &Game) -> Vec<Choice> {
             7,
             if g.overview { "Zum Tisch" } else { "OP-Raum" },
         )],
+        Build => {
+            let mut list = Vec::new();
+            for i in 0..5 {
+                let (_, price, _) = c.offer(i);
+                list.push(
+                    Choice::new(
+                        i + 1,
+                        if price == 0 {
+                            "Fertig".into()
+                        } else {
+                            format!("Stufe {}  -{} $", c.levels[i] + 1, price)
+                        },
+                    )
+                    .available(price > 0 && c.cash >= price),
+                );
+            }
+            list.push(Choice::new(6, "Zur Kasse"));
+            list
+        }
         Ledger => {
-            let built = g.training() && (c.lounge || c.depot);
-            vec![
-                Choice::new(
-                    1,
-                    if c.lounge {
-                        "Ruheraum gebaut".into()
-                    } else {
-                        format!("Ruheraum   -{} $", Game::LOUNGE)
-                    },
-                )
-                .available(!built && !c.lounge && c.cash >= Game::LOUNGE),
-                Choice::new(
-                    2,
-                    if c.depot {
-                        "Depot gebaut".into()
-                    } else {
-                        format!("Depot   -{} $", Game::DEPOT)
-                    },
-                )
-                .available(!built && !c.depot && c.cash >= Game::DEPOT),
-                Choice::new(3, format!("Klären   -{} $", crate::career::Career::REFUND))
-                    .available(c.complaints > 0 && c.cash >= crate::career::Career::REFUND),
+            let built = g.training() && c.built();
+            let mut list = Vec::new();
+            for i in 0..2 {
+                let (name, price, _) = c.offer(i);
+                list.push(
+                    Choice::new(
+                        i + 1,
+                        if price == 0 {
+                            format!("{name} fertig")
+                        } else {
+                            format!("{name}  Stufe {}   -{} $", c.levels[i] + 1, price)
+                        },
+                    )
+                    .available(!built && price > 0 && c.cash >= price),
+                );
+            }
+            list.push(
+                Choice::new(3, format!("Klären   -{} $", c.refund_cost()))
+                    .available(c.complaints > 0 && c.cash >= c.refund_cost()),
+            );
+            list.push(
                 Choice::new(
                     4,
                     if g.training() {
                         "Zur Nachtbilanz"
                     } else {
-                        "Zurück ins Büro"
+                        "Ins Büro"
                     },
                 )
                 .available(!g.training() || built),
-            ]
+            );
+            if !g.training() {
+                list.push(Choice::new(5, "Alle Ausbauten"));
+            }
+            list
         }
         Station => {
             let mut a = vec![
                 Choice::new(1, "Zur Rechnung")
                     .available(g.counter.as_ref().is_some_and(|s| s.ready())),
             ];
-            if !g.training() {
+            if !g.training() && !g.served {
                 a.push(Choice::new(2, "Ohne Bonus weiter"));
             }
             a
@@ -207,7 +235,7 @@ fn actions(g: &Game) -> Vec<Choice> {
             } else {
                 vec![
                     Choice::new(1, "Regulär abrechnen"),
-                    Choice::new(2, "Reha-Provision  +60 $").risk(),
+                    Choice::new(2, format!("Reha {}  +{} $", g.rehab().0, g.rehab().1)).risk(),
                     Choice::new(3, "Schein-Scan  +95 $").risk(),
                 ]
             }
@@ -251,7 +279,7 @@ fn layout(g: &Game, i: usize, total: usize, n: usize) -> Button {
         Tutorial => Button(209, 112 + 26 * j, 222, 22),
         Graduated => Button(231, 280 - 26 * (total - 1 - i) as i32, 178, 22),
         Duty => Button(115 + 221 * j, 232, 189, 33),
-        Desk if g.training() => Button(232, 268, 176, 29),
+        Desk if g.training() || g.parked.is_some() => Button(232, 268, 176, 29),
         Desk => Button(52 + j * 135, 268, 131, 29),
         Lobby => Button(409 + 107 * j, 295, 101, 26),
         Office => Button(205, 266 - 29 * (total - 1 - i) as i32, 230, 24),
@@ -267,8 +295,16 @@ fn layout(g: &Game, i: usize, total: usize, n: usize) -> Button {
         Work => Button(538, 260, 94, 26),
         Diagnosis => Button(161 + j * 164, 232, 154, 29),
         Bill => Button(359, 194 + 33 * j, 198, 28),
-        Station => Button(if total == 1 { 235 } else { 142 + 183 * j }, 297, 174, 24),
+        Station => Button(if g.training() { 235 } else { 142 + 183 * j }, 297, 174, 24),
+        Ledger if n >= 4 && !g.training() => Button(
+            if n == 4 { 339 } else { 442 },
+            260,
+            if n == 4 { 97 } else { 134 },
+            24,
+        ),
         Ledger => Button(339, [101, 145, 211, 260][i], 237, 23),
+        Build if n == 6 => Button(390, 269, 183, 26),
+        Build => Button(425, 75 + j * 38, 148, 24),
         Report => Button(339, 254, 237, 28),
     }
 }
@@ -302,6 +338,7 @@ pub fn hit(g: &Game, p: Vec2) -> Option<usize> {
         return Some(10);
     }
     if !g.paused
+        && g.parked.is_none()
         && g.free_room()
         && g.scene()
             .is_some_and(|s| s.hover(p).is_some() || s.held().is_some())
@@ -511,9 +548,12 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
             Bill => bill(c, g, p),
             Station => {
                 plate(c, p, 18, 297, 100, 24, "H   Greifer");
-                plate(c, p, 521, 297, 100, 24, "R   Neustart");
+                if !g.served {
+                    plate(c, p, 521, 297, 100, 24, "R   Neustart");
+                }
             }
             Report | Ledger => ledger(c, g, p),
+            Build => upgrade(c, g, p),
         }
     }
     controls(c, g, p);
@@ -531,6 +571,10 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
     } else {
         324
     };
+    if !g.save_error && (g.promotion > 0. || g.reward_time > 0.) {
+        award(c, g);
+        return;
+    }
     if g.save_error {
         caption(
             c,
@@ -554,6 +598,13 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
                 caption_y,
                 "R   Raum aufräumen und kaputte Gegenstände ersetzen",
                 CORAL,
+            );
+        } else if g.parked.is_some() {
+            caption(
+                c,
+                caption_y,
+                "Fall unterbrochen    /    1 Fortsetzen    /    Esc Pause",
+                GOLD,
             );
         } else if g.page == Desk && g.training() {
             caption(
@@ -761,14 +812,14 @@ fn duty(c: &mut Canvas, g: &Game, p: Vec2) {
             s.medical,
             TEAL,
             "Wünsche erfüllen. Ruf stärken.",
-            "Weniger Schaden bei Stößen.",
+            "Korrekt und mind. 70% stabil",
         ),
         (
             "Verwaltung",
             s.admin,
             RUST,
             "Pakete wiegen. Geld verdienen.",
-            "Weniger Verdacht bei Prüfung.",
+            "Erfolgreich regulär abrechnen",
         ),
     ]
     .into_iter()
@@ -792,21 +843,39 @@ fn duty(c: &mut Canvas, g: &Game, p: Vec2) {
             c.frame(x + 16, 141, 25, 24, INK, TEAL);
             c.center(x + 28, 146, "$", WHITE, 2);
         }
-        c.text(x + 54, 139, &format!("{points} Punkte"), INK);
-        c.text(x + 54, 155, "Aufstieg bei 2 und 6", WOOD);
-        c.dash(x + 12, 177, 183, STEEL);
-        c.text(x + 12, 185, a, INK);
-        c.text(x + 12, 199, b, SLATE);
+        let tier = Career::tier(points);
         c.text(
-            x + 12,
-            213,
-            if j == 0 {
-                "+1 Punkt für gute Versorgung."
-            } else {
-                "+1 für reguläre Rechnungen."
-            },
-            TEAL,
+            x + 50,
+            134,
+            &format!("{}  /  {points} P.", Career::title(j == 0, tier)),
+            INK,
         );
+        if let Some(&next) = Career::THRESHOLDS.get(tier) {
+            let left = next - points;
+            c.bar(x + 50, 147, 143, points as f32 / next as f32, TEAL, RULE);
+            c.text(
+                x + 50,
+                158,
+                &format!("Noch {left} bis {}", Career::title(j == 0, tier + 1)),
+                WOOD,
+            );
+            c.text(
+                x + 12,
+                173,
+                &format!(
+                    "Dann +{} $ je Fall{}",
+                    Career::PAY[tier + 1],
+                    if tier == 0 { " / Mia verfügbar" } else { "" }
+                ),
+                TEAL,
+            );
+        } else {
+            c.text(x + 50, 152, "Höchster Rang", TEAL);
+            c.text(x + 12, 173, "+28 $ je Fall", TEAL);
+        }
+        c.dash(x + 12, 185, 183, STEEL);
+        c.text(x + 12, 194, a, INK);
+        c.text(x + 12, 211, &format!("+1  {b}"), TEAL);
     }
     if g.training() {
         caption(
@@ -846,7 +915,9 @@ fn office(c: &mut Canvas, g: &Game, t: f32) {
             s.risk(38 + s.contacts.min(3) * 5)
         )
     };
-    let wage = if s.mia_worked {
+    let wage = if s.levels[4] >= 3 {
+        "Lohn bezuschusst."
+    } else if s.mia_worked {
         "Lohn für heute schon fällig."
     } else {
         "42 $ je Nacht."
@@ -1038,6 +1109,8 @@ fn diagnosis(c: &mut Canvas, g: &Game) {
     for i in 1..8 {
         c.r(162 + i * 14, 112, 1, 78, INK);
     }
+    let scan = g.roll(1, &[50, 30, 20]);
+    let offset=if h.shard{0}else{[0,-14,14][scan]};
     if g.scanned {
         for y in [143, 162] {
             for x in [180, 260] {
@@ -1048,16 +1121,16 @@ fn diagnosis(c: &mut Canvas, g: &Game) {
             c.r(183, y - 2, 76, 4, STEEL);
         }
         if h.shard {
-            for (x, y) in [(199, 125), (229, 177)] {
+            for (x, y) in [(199 + offset, 125), (229 + offset, 177)] {
                 c.ring(x, y, 8, GOLD);
                 c.line(x - 2, y + 3, x + 2, y - 3, WHITE);
                 c.line(x, y + 3, x + 2, y - 2, WHITE);
             }
         } else {
             for i in 0..5 {
-                c.line(212 + i, 169, 226 + i, 135, NIGHT);
+                c.line(212 + offset + i, 169, 226 + offset + i, 135, NIGHT);
             }
-            c.ring(221, 152, 20, CORAL);
+            c.ring(221 + offset, 152, 20, CORAL);
         }
     } else {
         c.center(220, 139, "?", SILVER, 3);
@@ -1068,9 +1141,23 @@ fn diagnosis(c: &mut Canvas, g: &Game) {
     let (a, b) = if !g.scanned {
         ("Nur die Aussage liegt vor.", "Wähle die Diagnose.")
     } else if h.shard {
-        ("Zwei Einschlüsse.", "Knochen durchgehend.")
+        (
+            [
+                "Zwei Einschlüsse.",
+                "Zwei helle Glassignale.",
+                "Zwei glitzernde Splitter.",
+            ][scan],
+            "Knochen durchgehend.",
+        )
     } else {
-        ("Knochenlinie unterbrochen.", "Keine Einschlüsse.")
+        (
+            [
+                "Knochenlinie unterbrochen.",
+                "Bruchlinie links.",
+                "Bruchlinie rechts.",
+            ][scan],
+            "Keine Einschlüsse.",
+        )
     };
     c.text(291, 155, a, MINT);
     c.text(291, 172, b, MINT);
@@ -1122,11 +1209,26 @@ fn bill(c: &mut Canvas, g: &Game, p: Vec2) {
             y += 13;
         }
     }
+    c.text(80, 190, "Prämien schon bezahlt", TEAL);
+    c.right(
+        299,
+        190,
+        &format!(
+            "+{} $",
+            g.bonus()
+                + if g.c.paid & 2 != 0 {
+                    g.service_pay()
+                } else {
+                    0
+                }
+        ),
+        TEAL,
+    );
     c.dash(80, 202, 219, RULE);
-    c.text(80, 211, "Zahlung", INK);
+    c.text(80, 211, "Zahlung jetzt", INK);
     c.right(299, 211, &format!("+{} $", next.cash - g.c.cash), TEAL);
     let paid = if g.xray {
-        g.scan_cost() + 6
+        g.xray_cost()
     } else if g.scanned && !(g.training() && g.c.cases == 1) {
         g.scan_cost()
     } else {
@@ -1224,6 +1326,20 @@ fn bill(c: &mut Canvas, g: &Game, p: Vec2) {
         format!("Offene Beschwerden   {}", next.complaints)
     };
     c.text(335, 133, &line, if audit { CORAL } else { GOLD });
+    if !g.failed && !g.training() && g.reward_time<=0. && g.notice_secs<=0. {
+        caption(c,324,"Zufriedenheit steigt durch fehlerfreie Arbeit, Zielprämie und Stationsdienst.",MINT);
+    }
+    if !g.failed && !(next.deal && next.heat >= next.risk_limit()) {
+        let [base, quality, time, goal, care] = g.satisfaction_parts();
+        c.text(
+            335,
+            148,
+            &format!(
+                "Basis {base}  OP {quality:+}  Zeit {time:+}  Ziel {goal:+}  Komfort {care:+}"
+            ),
+            SILVER,
+        );
+    }
     if next.deal && next.heat >= next.risk_limit() {
         c.text(335, 149, "Polizei sperrt morgen den Handel.", CORAL);
     }
@@ -1231,7 +1347,7 @@ fn bill(c: &mut Canvas, g: &Game, p: Vec2) {
         c.text(
             335,
             162,
-            &format!("Provision  +{} Verdacht", g.c.risk(32)),
+            &format!("Provision  +{} Verdacht", g.c.risk(g.rehab().2)),
             PAPER,
         );
         c.text(
@@ -1277,12 +1393,12 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
     let start = final_day.cash - net;
     for (i, (label, v)) in [
         ("Zu Schichtbeginn", start),
-        ("Abrechnungen", s.receipts - s.market),
+        ("Fälle und Prämien", s.receipts - s.market),
         ("Markenverkauf", s.market),
         ("Untersuchungen / Altposten", -s.supplies()),
         ("Reparaturen", -s.repairs),
         ("Investitionen", -s.investment),
-        ("Erstattungen", -s.resolved * crate::career::Career::REFUND),
+        ("Erstattungen", -s.refunds),
         ("Miete", -s.rent()),
         ("Gehälter", -s.wages()),
         ("Strafe", -fine),
@@ -1403,9 +1519,9 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
             1,
         );
     } else {
-        c.text(341, 88, "Dauerhaft   /   Beide Dienste", TEAL);
-        c.text(342, 129, "Alle Patienten   +8 Zufriedenheit", INK);
-        c.text(342, 173, "Jede Sonde und jedes Röntgen   -6 $", INK);
+        c.text(341, 88, if g.training(){"Einen Ausbau wählen"}else{"5   Alle 15 Stufen ansehen"}, TEAL);
+        c.text(342, 129, s.offer(0).2, INK);
+        c.text(342, 173, s.offer(1).2, INK);
         c.dash(340, 188, 234, STEEL);
         c.text(
             342,
@@ -1415,17 +1531,12 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
         );
         c.text(342, 238, "Je Klärung   +3 Ruf   -12 Verdacht", INK);
         let tip = match hit(g, p) {
-            Some(1 | 2) if g.training() && (s.lounge || s.depot) => {
+            Some(1 | 2) if g.training() && s.built() => {
                 "Ausbau erledigt. Mit 4 die Nacht abschließen.".into()
             }
             Some(1 | 2) => {
-                let lounge = hit(g, p) == Some(1);
-                let (owned, cost) = if lounge {
-                    (s.lounge, Game::LOUNGE)
-                } else {
-                    (s.depot, Game::DEPOT)
-                };
-                if owned {
+                let (_, cost, _) = s.offer(hit(g, p).unwrap() - 1);
+                if cost == 0 {
                     "Schon gebaut. Der Vorteil bleibt für alle Nächte.".into()
                 } else if s.cash < cost {
                     "Dafür reicht die Kasse noch nicht.".into()
@@ -1569,8 +1680,15 @@ fn work(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
     }
     if !g.training() {
         let lines = rooms::wrap(g.goal_text(), 14);
-        c.frame(5, 242, 101, 32 + lines.len() as i32 * 12, STEEL, INK);
+        c.frame(5, 242, 101, 48 + lines.len() as i32 * 12, STEEL, INK);
         c.center(55, 250, "Bonus +12 $", GOLD, 1);
+        c.center(
+            55,
+            271 + 12 * lines.len() as i32,
+            &g.bonus_status(),
+            MINT,
+            1,
+        );
         for (i, line) in lines.iter().enumerate() {
             c.center(55, 268 + i as i32 * 12, line, LIGHT, 1);
         }
@@ -1594,7 +1712,17 @@ fn work(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
         1,
     );
     if b.task == Task::Xray {
-        c.center(585, 80, "Platte", MINT, 1);
+        c.center(
+            585,
+            85,
+            if b.reverse_scan() {
+                "Nach links"
+            } else {
+                "Nach rechts"
+            },
+            MINT,
+            1,
+        );
     } else if b.task == Task::Inject {
         c.center(
             585,
@@ -1614,7 +1742,9 @@ fn work(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
     } else {
         c.center(585, 80, "Q / E drehen", MINT, 1);
     }
-    coach::lens(c, b, SHIFT, g.prefs.zoom);
+    if b.task != Task::Xray {
+        coach::lens(c, b, SHIFT, g.prefs.zoom);
+    }
     plate(c, p, 538, 232, 94, 22, "H   Hilfe");
     c.frame(
         538,
@@ -1649,7 +1779,9 @@ fn work(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
         _ => b.progress,
     };
 
-    c.bar(548, 95, 74, value, MINT, INK);
+    if b.task != Task::Xray {
+        c.bar(548, 95, 74, value, MINT, INK);
+    }
     if b.broken {
         let pos = b.pos() + SHIFT;
         let progress = ((b.elapsed - b.breaking_time) * 2.5).clamp(0., 1.);
@@ -1674,4 +1806,195 @@ fn work(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
         c.center(320, 170, "Werkzeug zerbrochen", WHITE, 1);
         c.center(320, 184, "R   Ersatz ohne Fortschrittsverlust", PAPER, 1);
     }
+}
+fn upgrade(c: &mut Canvas, g: &Game, p: Vec2) {
+    c.r(51, 26, 548, 287, NIGHT);
+    c.frame(46, 21, 548, 287, WOOD, PAPER);
+    c.r(51, 26, 538, 40, TEAL);
+    c.print(66, 39, "Bauplan", WHITE, 2);
+    c.right(
+        569,
+        43,
+        &format!("Dauerhaft   /   Kasse {} $", g.c.cash),
+        MINT,
+    );
+    for i in 0..5 {
+        let (name, price, benefit) = g.c.offer(i);
+        let y = 76 + i as i32 * 38;
+        let level = g.c.levels[i];
+        let lit = hit(g, p) == Some(i + 1);
+        if lit {
+            c.r(55, y - 5, 528, 35, 0xf6d88c);
+        }
+        for j in 0..3 {
+            c.frame(
+                66 + j * 9,
+                y + 8 - j * 4,
+                7,
+                9 + j * 4,
+                INK,
+                if j < level as i32 { TEAL } else { RULE },
+            );
+        }
+        c.text(104, y, &format!("{name}    {level}/3"), INK);
+        c.text(104, y + 14, benefit, if price == 0 { TEAL } else { SLATE });
+        c.dash(61, y + 31, 516, RULE);
+    }
+    let tip = hit(g, p)
+        .filter(|n| *n <= 5)
+        .map(|n| g.c.offer(n - 1))
+        .map(|(_, price, _)| {
+            if price == 0 {
+                "Voll ausgebaut".into()
+            } else if price > g.c.cash {
+                format!("Es fehlen {} $", price - g.c.cash)
+            } else {
+                format!("Danach {} $ vor Fixkosten", g.c.cash - price)
+            }
+        })
+        .unwrap_or_else(|| "Klick kauft die nächste Stufe.".into());
+    c.text(66, 278, &tip, WOOD);
+}
+fn award(c: &mut Canvas, g: &Game) {
+    let promotion = g.promotion > 0.;
+    let timer = if promotion {
+        g.promotion
+    } else {
+        g.reward_time
+    };
+    if timer <= 0. {
+        return;
+    }
+    let y = 326 + ((0.25 - timer).max(0.) * 120.) as i32;
+    let msg = if promotion {
+        format!(
+            "Aufstieg   /   {}   /   +{} $ je Fall",
+            g.c.rank(),
+            g.c.rank_pay()
+        )
+    } else {
+        format!("Prämie  +{} $    /    Kasse {} $", g.reward, g.c.cash)
+    };
+    let w = width(&msg) + 64;
+    c.frame(320 - w / 2, y, w, 26, GOLD, INK);
+    for side in [-1, 1] {
+        let x = 320 + side * (w / 2 - 15);
+        c.dot(x, y + 13, 9, WOOD);
+        c.dot(x, y + 12, 8, GOLD);
+        c.center(x, y + 9, if promotion { "+" } else { "$" }, INK, 1);
+        for i in 0..3 {
+            let h = ((timer * 29.) as i32 + i * 9) % 26;
+            c.cross(
+                x + side * (24 + i * 6),
+                y + 22 - h,
+                1,
+                if i == 1 { WHITE } else { GOLD },
+            );
+        }
+    }
+    c.center(320, y + 10, &msg, MINT, 1);
+}
+// Paint directly into the game texture while the filesystem task is outstanding.
+pub fn loading(c: &mut Canvas, t: f32, stage: usize, slide: i32) {
+    let mut layer = c.offset(-slide, 0);
+    let c = &mut layer;
+    c.r(0, 0, 640, 360, NIGHT);
+    c.r(0, 0, 640, 172, INK);
+    for i in 0..55 {
+        c.dot(
+            i * 73 % 637,
+            i * 43 % 148,
+            1,
+            if (i + (t * 3.) as i32) % 5 == 0 {
+                PAPER
+            } else {
+                STEEL
+            },
+        );
+    }
+    c.dot(507, 66, 33, PAPER);
+    c.dot(496, 58, 32, INK);
+    for i in 0..20 {
+        let x = i * 34 - 10;
+        let y = 96 + i * 31 % 61;
+        c.frame(x, y, 36, 190 - y, NIGHT, SLATE);
+        for j in 0..4 {
+            for k in 0..2 {
+                c.r(
+                    x + 7 + k * 14,
+                    y + 8 + j * 15,
+                    7,
+                    9,
+                    if (i * 3 + j + k) % 5 == 0 { GOLD } else { INK },
+                );
+            }
+        }
+    }
+    c.r(0, 183, 640, 100, NIGHT);
+    c.frame(216, 82, 208, 120, NIGHT, STEEL);
+    c.frame(237, 55, 166, 154, INK, LIGHT);
+    c.frame(245, 63, 150, 62, TEAL, INK);
+    c.cross(269, 94, 5, CORAL);
+    c.print(295, 82, "ST.", MINT, 2);
+    c.print(295, 100, "KLEMM", PAPER, 2);
+    for i in 0..7 {
+        c.frame(
+            246 + 22 * i,
+            134,
+            16,
+            24,
+            SLATE,
+            if i % 3 == 0 { GOLD } else { TEAL },
+        );
+        c.r(247 + 22 * i, 141, 14, 2, INK);
+    }
+    c.frame(267, 166, 106, 43, INK, TEAL);
+    c.center(320, 174, "Nachtdienst", WHITE, 1);
+    c.frame(288, 188, 64, 21, NIGHT, SLATE);
+    c.r(319, 189, 2, 20, LIGHT);
+    c.r(0, 209, 640, 3, STEEL);
+    for i in 0..318 {
+        let x = 161 + i;
+        let p = (i + (t * 78.) as i32) % 109;
+        let y: i32 = match p {
+            36..=40 => -4,
+            41..=44 => 6,
+            45..=47 => -12,
+            48..=50 => 8,
+            _ => 0,
+        };
+        c.r(
+            x,
+            234 + y.min(0),
+            1,
+            y.abs() + 1,
+            if p > 52 { SEA } else { MINT },
+        );
+    }
+    c.center(
+        320,
+        260,
+        [
+            "",
+            "Spielstand und Einstellungen laden",
+            "Klinikdaten bereit",
+            "Klinik geöffnet",
+        ][stage],
+        PAPER,
+        1,
+    );
+    c.frame(160, 280, 320, 11, STEEL, INK);
+    c.r(163, 283, 314 * stage as i32 / 3, 5, MINT);
+    c.center(
+        320,
+        316,
+        [
+            "F1   Beide Dienste im Tutorial ausprobieren",
+            "H   Werkzeugbewegungen im Spiel ansehen",
+            "4   Im Büro die Schichtkasse öffnen",
+        ][(t / 3.) as usize % 3],
+        GOLD,
+        1,
+    );
+    c.r(637, 0, 3, 360, TEAL);
 }

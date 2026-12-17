@@ -90,6 +90,7 @@ pub struct Table {
     pub needs_ice: bool,
     pub wait_release: bool,
     pub glass: bool,
+    pub scan_offset:i32,
     pub guides: bool,
     pressed: bool,
     pub home: Vec2,
@@ -201,6 +202,7 @@ impl Table {
             }
         }
         let start = match task {
+            Task::Xray if variant >= 12 && roll(191, 100) < 35 => vec2(330., 175.),
             Task::Xray => vec2(95., 175.),
             Task::Press if variant >= 12 => {
                 vec2(64. + roll(108, 43) as f32, 88. + roll(109, 16) as f32)
@@ -394,6 +396,7 @@ impl Table {
             wait_release: false,
             pressed: false,
             glass: true,
+            scan_offset:0,
             guides: true,
             hard,
             calibrated,
@@ -493,6 +496,18 @@ impl Table {
         body.set_linvel(Vector::ZERO, true);
         body.set_angvel(Vector::ZERO, true);
     }
+    pub fn release_input(&mut self) {
+        self.cancel_flick();
+        if self.grip.take().is_some() {
+            let body=&mut self.world.bodies[self.tool.body];body.set_linvel(Vector::ZERO,true);body.set_angvel(Vector::ZERO,true);
+        }
+        self.auto_grip = false;
+        self.pick_up = 0.;
+        if let Some(i) = self.attached.take() {
+            self.released = Some(i);
+            self.world.bodies[self.pieces[i].body].set_linvel(Vector::ZERO, true);
+        }
+    }
     pub fn cancel_flick(&mut self) {
         self.flick = Vec2::ZERO;
     }
@@ -576,8 +591,14 @@ impl Table {
             && self.tip().distance(self.aim()) < self.tolerance(16., 10.)
             && self.speed < self.tolerance(86., 56.)
     }
+    pub fn reverse_scan(&self) -> bool {
+        self.task == Task::Xray && self.home.x > 200.
+    }
     pub fn scan_edge(&self) -> f32 {
-        95. + self.progress * 235.
+        self.home.x + if self.reverse_scan() { -235. } else { 235. } * self.progress
+    }
+    pub fn scan_end(&self) -> Vec2 {
+        vec2(if self.reverse_scan() { 83. } else { 342. }, 175.)
     }
     pub fn patch_ready(&self) -> bool {
         let i = self.goal();
@@ -648,10 +669,12 @@ impl Table {
                 Task::Xray => {
                     // A damped motor keeps the carriage from skipping parts of the plate.
                     target.y = 175.;
-                    target.x = target
-                        .x
-                        .clamp(91., 342.)
-                        .min(self.scan_edge() + if self.hard { 16. } else { 23. });
+                    let lead = if self.hard { 16. } else { 23. };
+                    target.x = if self.reverse_scan() {
+                        target.x.clamp(self.scan_edge() - lead, 334.)
+                    } else {
+                        target.x.clamp(91., self.scan_edge() + lead)
+                    };
                 }
                 Task::Patch | Task::Probe => {
                     let site = self.targets[self.goal()];
@@ -882,7 +905,11 @@ impl Table {
             Task::Xray => {
                 if self.held() {
                     let old = self.progress;
-                    self.progress = old.max(((self.pos().x - 95.) / 235.).clamp(0., 1.));
+                    self.progress = old.max(
+                        ((self.pos().x - self.home.x)
+                            / if self.reverse_scan() { -235. } else { 235. })
+                        .clamp(0., 1.),
+                    );
                     self.load = (self.speed / 220.).min(1.);
                     if (self.progress * 5.) as i32 > (old * 5.) as i32 {
                         event = Event::Sweep;

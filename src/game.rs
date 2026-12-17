@@ -21,6 +21,7 @@ pub enum Page {
     Station,
     Bill,
     Ledger,
+    Build,
     Report,
 }
 use Page::*;
@@ -113,6 +114,12 @@ pub struct Game {
     pub table: Option<Table>,
     pub counter: Option<Box<crate::station::Counter>>,
     pub served: bool,
+    pub parked: Option<Page>,
+    from_lobby: bool,
+    pub reward: i32,
+    pub reward_time: f32,
+    pub promotion: f32,
+    shield: bool,
     pub rooms: [Option<Box<Scene>>; 3],
     pub office_choice: usize,
     pub overview: bool,
@@ -151,8 +158,6 @@ pub struct Game {
 }
 
 impl Game {
-    pub const LOUNGE: i32 = 110;
-    pub const DEPOT: i32 = 90;
     pub fn new(path: Option<PathBuf>) -> Self {
         let checkpoint = path.as_deref().and_then(Career::load);
         Self {
@@ -161,6 +166,12 @@ impl Game {
             table: None,
             counter: None,
             served: false,
+            parked: None,
+            from_lobby: false,
+            reward: 0,
+            reward_time: 0.,
+            promotion: 0.,
+            shield: false,
             rooms: Default::default(),
             office_choice: 0,
             overview: false,
@@ -223,11 +234,10 @@ impl Game {
             self.sound = 420;
         } else {
             if matches!(self.page, Work | Station) {
-                self.paused = true;
                 self.click = None;
                 self.last_pointer = None;
             }
-            self.stop_drag();
+            self.release_input();
             let old = std::mem::replace(self, Self::new(None));
             self.c.hard = old.c.hard && !matches!(old.page, Start | Replace);
             self.prefs = old.prefs;
@@ -271,7 +281,7 @@ impl Game {
     }
     pub fn location(&self) -> Option<Room> {
         match self.page {
-            Desk | Office | Ledger | Report | Bill => Some(Room::Study),
+            Desk | Office | Ledger | Build | Report | Bill => Some(Room::Study),
             Lobby => Some(Room::Lobby),
             Admission | Diagnosis | Work => Some(Room::Op),
             _ => None,
@@ -297,7 +307,7 @@ impl Game {
         }
     }
     pub fn scroll(&mut self, amount: f32) {
-        if self.paused {
+        if self.paused || self.parked.is_some() {
             return;
         }
         if let Some(counter) = self.counter.as_mut() {
@@ -311,6 +321,14 @@ impl Game {
             }
         } else if let Some(b) = self.table.as_mut() {
             b.rotate(amount);
+        }
+    }
+    pub fn release_input(&mut self) {
+        self.stop_drag();
+        self.click = None;
+        self.last_pointer = None;
+        if let Some(b) = self.table.as_mut() {
+            b.release_input();
         }
     }
     fn stop_drag(&mut self) {
@@ -331,7 +349,11 @@ impl Game {
     fn breakage(&mut self, name: &str, count: i32) {
         self.flawless = false;
         self.broke_item = true;
-        let cost = 3 * count;
+        let cost = match self.c.levels[2] {
+            0 => 3,
+            3 => 0,
+            _ => 1,
+        } * count;
         if !self.training() {
             self.c.repair(cost);
             // Do not checkpoint a half-completed diagnosis or charge the scan twice.
@@ -352,6 +374,10 @@ impl Game {
     }
     fn use_item(&mut self, kind: Kind, at_patient: bool) {
         use Kind::*;
+        if self.parked.is_some() {
+            self.choose(1);
+            return;
+        }
         if self.page == Work && self.overview {
             let tool = self.table.as_ref().unwrap().task.kind();
             if kind == tool {
@@ -468,10 +494,13 @@ impl Game {
         }
     }
     pub fn recover_tool(&mut self) {
-        if self.paused {
+        if self.paused || self.parked.is_some() {
             return;
         }
         if self.page == Station {
+            if self.served {
+                return;
+            }
             self.start_station();
             self.announce("Alles zurück am Platz. Der Auftrag bleibt gleich.", 740);
             return;
@@ -552,6 +581,20 @@ impl Game {
                 _ => case.complaint,
             };
         }
+        let complaint=self.roll(0,&[80,15,5]);
+        if complaint!=0 {
+            let rare=complaint==2;
+            case.complaint = match (id, rare) {
+                (6 | 7, false) => "Ich leuchte wie eine Lampe!",
+                (6 | 7, true) => "Mein Schatten leuchtet!",
+                (8 | 9, false) => "Zwei Punkte glühen!",
+                (8 | 9, true) => "Zwei Funken im Schlafanzug!",
+                (_, false) if case.shard => "Glasregen im Wintergarten.",
+                (_, true) if case.shard => "Die Discokugel ist geplatzt.",
+                (_, false) => "Ein Sturz, dann ein Knacks.",
+                (_, true) => "Knacks beim Mondspaziergang.",
+            };
+        }
         let who = QUEUE[self.identity(self.c.cases)];
         Patient {
             name: who.name,
@@ -584,27 +627,110 @@ impl Game {
         self.c.cases == 2
     }
     pub fn limit(&self) -> i32 {
-        if self.c.hard { 55 } else { 85 }
+        (if self.c.hard { 55 } else { 85 }) + if self.c.levels[0] >= 2 { 15 } else { 0 }
     }
     pub fn overtime(&self) -> bool {
-        !self.training() && self.seconds > self.limit() as f32
+        !self.training()
+            && !(self.served && self.c.levels[0] >= 3)
+            && self.seconds > self.limit() as f32
+    }
+    pub fn roll(&self, stream: u32, weights: &[u32]) -> usize {
+        if self.c.seed == 0 {
+            0
+        } else {
+            crate::shift::weighted(self.c.seed, self.c.day, self.c.cases, stream, weights)
+        }
+    }
+    fn program(&self)->usize {self.roll(2,&[50,30,20])}
+    pub fn rehab(&self) -> (&'static str, i32, i32) {
+        [("Gruppe", 60, 32), ("Musik", 45, 19), ("Bewegung", 75, 40)][self.program()]
+    }
+    pub fn satisfaction_parts(&self) -> [i32; 5] {
+        let comfort = if self.c.levels[0] > 0 { 5 } else { 0 };
+        [
+            74 - (100 - self.hp) / 2,
+            if self.wrong {
+                -18
+            } else if self.hp == 100 {
+                8
+            } else {
+                0
+            },
+            if self.overtime() { -12 } else { 0 },
+            if self.bonus() > 0 { 6 } else { 0 },
+            comfort
+                + if self.served {
+                    if self.c.care { 12 } else { 9 }
+                } else {
+                    0
+                },
+        ]
     }
     pub fn satisfaction(&self) -> i32 {
         if self.failed {
             return 0;
         }
-        (self.hp - if self.wrong { 25 } else { 0 } - if self.overtime() { 12 } else { 0 }
-            + if self.served && self.c.care { 15 } else { 0 }
-            + if self.c.lounge { 8 } else { 0 })
-        .clamp(0, 100)
+        self.satisfaction_parts().iter().sum::<i32>().clamp(0, 100)
     }
     pub fn service_pay(&self) -> i32 {
-        if !self.served {
-            0
-        } else if self.c.care {
-            6
-        } else {
-            16
+        (if self.c.care { 6 } else { 16 }) + if self.c.levels[3] >= 1 { 6 } else { 0 }
+    }
+    fn award(&mut self, flag: u8, amount: i32) {
+        if self.c.paid & flag != 0 {
+            return;
+        }
+        self.c.premium(flag, amount);
+        // Persist just the premium and its receipt, never an unfinished scan.
+        if let Some(saved) = &mut self.checkpoint {
+            saved.premium(flag, amount);
+            if let Some(path) = &self.path {
+                self.save_error = saved.save(path).is_err();
+            }
+        }
+        self.reward = amount;
+        self.reward_time = 1.6;
+        self.effects.push((1222, 0.9));
+    }
+    pub fn bonus(&self) -> i32 {
+        if self.c.paid & 1 != 0 { 12 } else { 0 }
+    }
+    pub fn bonus_status(&self) -> String {
+        if self.bonus() > 0 {
+            return "Bezahlt".into();
+        }
+        let id = self.goal_id();
+        if !self.eligible() && !(id == 4 && !self.scanned && self.table.is_none()) {
+            return "Verpasst".into();
+        }
+        let Some(t) = &self.table else {
+            return "Offen".into();
+        };
+        match id {
+            7 | 9 | 3 => format!(
+                "{} / {} S",
+                self.seconds as i32,
+                if id == 3 { 40 } else { 25 }
+            ),
+            1 | 4 | 5 => format!("{}% stabil", self.hp),
+            11..=14 => {
+                if self.first_right.is_none() {
+                    "0 / 1".into()
+                } else {
+                    "Verpasst".into()
+                }
+            }
+            0 | 2 | 6 | 8 | 15 => format!(
+                "{} / 2",
+                if matches!(
+                    (id, t.task),
+                    (0, Task::Patch) | (2, Task::Extract) | (6 | 8 | 15, Task::Inject | Task::Cool)
+                ) {
+                    t.count()
+                } else {
+                    0
+                }
+            ),
+            _ => "Aktiv".into(),
         }
     }
     pub fn role_pay(&self) -> i32 {
@@ -614,21 +740,13 @@ impl Game {
             8 + self.c.admin.min(6)
         }
     }
-    pub fn charges(&self) -> [(&'static str, i32); 8] {
+    pub fn charges(&self) -> [(&'static str, i32); 7] {
         let mut lines = [
             ("Behandlung", 92),
             ("Stabilität", self.hp / 4),
             ("Dienstbonus", self.role_pay()),
-            ("Zielprämie", self.bonus()),
+            ("Rangzulage", self.c.rank_pay()),
             ("VIP", if self.vip() { 52 } else { 0 }),
-            (
-                if self.c.care {
-                    "Wunsch erfüllt"
-                } else {
-                    "Paket versandt"
-                },
-                self.service_pay(),
-            ),
             ("Fehldiagnose", if self.wrong { -32 } else { 0 }),
             ("Überzeit", if self.overtime() { -25 } else { 0 }),
         ];
@@ -641,12 +759,19 @@ impl Game {
         self.charges().iter().map(|line| line.1).sum()
     }
     pub fn scan_cost(&self) -> i32 {
-        (if self.c.hard { 20 } else { 12 }) - if self.c.depot { 6 } else { 0 }
+        if self.c.levels[1] == 3 && !self.c.examined {
+            return 0;
+        }
+        (if self.c.hard { 20 } else { 12 }) - if self.c.levels[1] > 0 { 6 } else { 0 }
+    }
+    pub fn xray_cost(&self) -> i32 {
+        self.scan_cost() + if self.c.levels[1] >= 2 { 0 } else { 6 }
     }
     fn begin(&mut self) {
         self.rooms = Default::default();
         self.overview = false;
         self.c = Career::new(self.pending_hard);
+        self.reward_time=0.;self.promotion=0.;
         if self.path.is_some() {
             self.c.seed = crate::shift::new_seed();
         }
@@ -663,8 +788,10 @@ impl Game {
         ));
         let glass = self.patient().shard;
         let priority = self.priority(task);
+        let scan=self.roll(1,&[50,30,20]);
         let b = self.table.as_mut().unwrap();
         b.glass = glass;
+        b.scan_offset=[0,-14,14][scan];
         b.priority = priority.map(|right| usize::from((b.targets[1].x > b.targets[0].x) == right));
         b.guides = self.prefs.guides;
         self.page = Work;
@@ -677,12 +804,22 @@ impl Game {
         self.click = None;
     }
     fn start_station(&mut self) {
-        self.counter = Some(Box::new(crate::station::Counter::new(
-            self.c.care,
-            self.variant(),
-            self.c.hard,
-            self.training(),
-        )));
+        let mut counter =
+            crate::station::Counter::new(self.c.care, self.variant(), self.c.hard, self.training());
+        // Match bedside and parcel requests to this case's follow-up program.
+        match (self.c.care, self.program()) {
+            (true, n @ 1..=2) => {
+                let item = if n == 1 { Kind::Radio } else { Kind::Phone };
+                if !counter.wishes.contains(&item) {
+                    counter.wishes[0] = item;
+                }
+            }
+            (false, 1) => counter.target = if self.c.hard { 7 } else { 5 },
+            (false, 2) => counter.target = if self.c.hard { 10 } else { 8 },
+            _ => {}
+        }
+        counter.level = self.c.levels[3];
+        self.counter = Some(Box::new(counter));
     }
     fn discharge(&mut self, failed: bool) {
         self.overview = false;
@@ -690,6 +827,9 @@ impl Game {
         self.table = None;
         self.page = if self.training() && self.lesson != 1 {
             Graduated
+        } else if !failed && self.c.paid & 2 != 0 {
+            self.served = true;
+            Bill
         } else if !failed {
             self.start_station();
             Station
@@ -730,11 +870,11 @@ impl Game {
             6 | 7 => [6, 7, 10, 6, 7, 15],
             _ => [8, 9, 10, 8, 9, 15],
         };
-        pool[crate::shift::draw(self.c.seed, self.c.day, 91 + self.c.cases as u32) % pool.len()]
+        pool[self.roll(3, &[20, 15, 15, 10, 20, 20])]
     }
     pub fn goal_text(&self) -> &'static str {
         match self.goal_id() {
-            6 => "Serum ohne Fehlversuch",
+            6 => "Serum ohne Fehlgriff oder Ersatz",
             7 => "Spritze in höchstens 25 S",
             8 => "Kühlung ohne Ersatz",
             9 => "Kühlung in höchstens 25 S",
@@ -762,16 +902,13 @@ impl Game {
             _ => None,
         }
     }
-    pub fn bonus(&self) -> i32 {
-        if self.training() || !self.clean() {
-            return 0;
-        }
-        let met = match self.goal_id() {
+    fn eligible(&self) -> bool {
+        match self.goal_id() {
             6 | 8 => self.flawless,
             15 => !self.interrupted,
             10 => !self.broke_item,
-            11 | 13 => self.first_right == Some(false),
-            12 | 14 => self.first_right == Some(true),
+            11 | 13 => self.first_right != Some(true),
+            12 | 14 => self.first_right != Some(false),
             7 | 9 => self.seconds <= 25.,
             0 => !self.retried_patch,
             1 => self.hp == 100,
@@ -779,8 +916,7 @@ impl Game {
             3 => self.seconds <= 40.,
             4 => self.scanned && self.hp == 100,
             _ => self.hp >= 90,
-        };
-        if met { 12 } else { 0 }
+        }
     }
 
     /// The hover preview and the committed invoice use the same accounting rules.
@@ -821,18 +957,21 @@ impl Game {
             }
             match option {
                 2 => {
-                    out.receive(60);
-                    out.add_heat(32);
+                    let (_, amount, risk) = self.rehab();
+                    out.receive(amount);
+                    out.add_heat(risk);
                 }
                 3 => {
                     out.receive(95);
                     out.add_heat(51);
                     out.rep -= 4;
                 }
-                _ => out.heat = (out.heat - 5).max(0),
+                _ => out.heat = (out.heat - if out.levels[4] >= 1 { 10 } else { 5 }).max(0),
             }
         }
         out.rep = out.rep.clamp(0, 100);
+        out.examined |= self.scanned;
+        out.paid = 0;
         out.cases += 1;
         out
     }
@@ -860,6 +999,7 @@ impl Game {
         }
         self.save();
         if self.c.rank() != old {
+            self.promotion = 2.6;
             self.announce(&format!("Befördert! Neuer Posten: {}", self.c.rank()), 910);
         } else if self.page == Desk && self.c.complaints > complaints {
             self.announce("Beschwerde! In der Kasse mit 4 prüfen und klären.", 170);
@@ -879,22 +1019,47 @@ impl Game {
         }
     }
 
-    pub fn pause(&mut self) {
-        if matches!(self.page, Start | Replace) {
-            self.page = Start;
+    pub fn escape(&mut self) {
+        if self.settings {
+            self.choose(9);
             return;
         }
-        if matches!(self.page, Tutorial | Graduated) {
+        if self.help {
+            self.choose(10);
+            return;
+        }
+        self.release_input();
+        self.notice_secs = 0.;
+        if self.paused {
+            self.paused = false;
+            return;
+        }
+        if self.page == Tutorial {
             self.tutorial();
             return;
         }
-        self.stop_drag();
-        self.paused = !self.paused;
-        self.last_pointer = None;
-        self.click = None;
-        self.notice_secs = 0.;
+        if self.page == Work && self.overview {
+            self.overview = false;
+            return;
+        }
+        if self.training() {
+            self.lesson_start(0);
+            return;
+        }
+        match self.page {
+            Desk => self.paused = true,
+            Build => self.page = Ledger,
+            Lobby | Office | Ledger => self.page = Desk,
+            Admission => self.page = if self.from_lobby { Lobby } else { Desk },
+            Diagnosis | Work | Station | Bill => {
+                self.parked = Some(self.page);
+                self.page = Desk;
+                self.enter();
+            }
+            Start => {}
+            _ => self.page = Start,
+        }
     }
-
     // One dispatch path for mouse, keyboard and headless tests.
     pub fn choose(&mut self, n: usize) {
         if self.settings {
@@ -981,14 +1146,25 @@ impl Game {
             match n {
                 4 => self.tutorial(),
                 1 => self.paused = false,
-                2 if self.page == Work => self.discharge(true),
+                2 if self.parked == Some(Work) => {
+                    self.parked = None;
+                    self.discharge(true);
+                }
                 3 => {
                     self.paused = false;
                     self.page = Start;
                     self.table = None;
                     self.counter = None;
+                    self.parked = None;
                 }
                 _ => (),
+            }
+            return;
+        }
+        if let Some(page) = self.parked {
+            if n == 1 {
+                self.page = page;
+                self.parked = None;
             }
             return;
         }
@@ -1055,6 +1231,8 @@ impl Game {
                 self.save();
             }
             (Desk | Lobby, 1) => {
+                self.from_lobby = self.page == Lobby;
+                self.shield = self.c.levels[2] >= 2;
                 self.hp = 100;
                 self.seconds = 0.;
                 self.wrong = false;
@@ -1076,44 +1254,41 @@ impl Game {
                 }
             }
             (Desk, 4) => self.page = Ledger,
-            (Ledger, 1 | 2) => {
-                let (owned, price) = if n == 1 {
-                    (self.c.lounge, Self::LOUNGE)
-                } else {
-                    (self.c.depot, Self::DEPOT)
-                };
-                if owned
-                    || self.c.cash < price
-                    || (self.training() && (self.c.lounge || self.c.depot))
-                {
-                    self.announce("Bereits gebaut oder zu wenig Geld in der Kasse.", 205);
+            (Ledger, 5) if !self.training() => self.page = Build,
+            (Build, 6) => self.page = Ledger,
+            (Build, 1..=5) | (Ledger, 1 | 2) => {
+                let (name, price, _) = self.c.offer(n - 1);
+                if price == 0 || self.c.cash < price || (self.training() && self.c.built()) {
+                    self.announce(
+                        if self.c.cash < price {
+                            "Zu wenig Geld in der Kasse."
+                        } else {
+                            "Ausbau abgeschlossen."
+                        },
+                        205,
+                    );
                     return;
                 }
                 self.c.invest(price);
-                if n == 1 {
-                    self.c.lounge = true;
-                } else {
-                    self.c.depot = true;
-                }
+                self.c.levels[n - 1] += 1;
                 self.save();
+                let msg = format!("{name} Stufe {}   /   -{price} $", self.c.levels[n - 1]);
                 self.announce(
                     if self.training() {
                         "Investition verbucht. Mit 4 die Nacht abschließen."
-                    } else if n == 1 {
-                        "Ruheraum geöffnet. Zufriedenheit steigt um 8."
                     } else {
-                        "Depot eröffnet. Jede Untersuchung kostet 6 $ weniger."
+                        &msg
                     },
                     1221,
                 );
             }
-            (Ledger, 3) if self.c.complaints > 0 && self.c.cash >= Career::REFUND => {
+            (Ledger, 3) if self.c.complaints > 0 && self.c.cash >= self.c.refund_cost() => {
                 self.c.refund();
                 self.save();
                 self.announce("Erstattung verbucht. Eine Beschwerde ist geklärt.", 740);
             }
             (Ledger, 4) if self.training() => {
-                if self.c.lounge || self.c.depot {
+                if self.c.built() {
                     self.c.finish_day();
                     self.page = Report;
                 } else {
@@ -1179,7 +1354,7 @@ impl Game {
                 self.announce(
                     if self.c.assistant {
                         "Mia hilft ab jetzt. Jeder Treffer kostet 5 Punkte weniger."
-                    } else if self.c.mia_worked {
+                    } else if self.c.mia_worked && self.c.levels[4]<3 {
                         "Mia hat schon geholfen. Ihr Lohn bleibt heute fällig."
                     } else {
                         "Mia ist abgemeldet. Heute fällt kein Zusatzlohn an."
@@ -1206,7 +1381,7 @@ impl Game {
                 if self.scene().is_some_and(|s| s.pos(Kind::Xray).is_none()) {
                     self.announce("Röntgengerät kaputt. R für Ersatz drücken.", 205);
                 } else {
-                    self.c.spend(self.scan_cost() + 6);
+                    self.c.spend(self.xray_cost());
                     self.scanned = true;
                     self.xray = true;
                     self.setup(Task::Xray);
@@ -1235,13 +1410,10 @@ impl Game {
             }
             (Station, 1 | 2) => {
                 if n == 1 && !self.counter.as_ref().is_some_and(|s| s.ready()) {
-                    self.announce(
-                        "Auftrag noch offen. Rechts ablegen und kurz ruhen lassen.",
-                        205,
-                    );
+                    self.announce("Auftrag noch offen. Passende Dinge rechts ablegen.", 205);
                     return;
                 }
-                self.served = n == 1;
+                self.served |= n == 1;
                 self.counter = None;
                 self.page = Bill;
             }
@@ -1273,10 +1445,25 @@ impl Game {
             return;
         }
         self.notice_secs = (self.notice_secs - dt).max(0.);
-        if let Some(counter) = self.counter.as_mut() {
+        self.reward_time = (self.reward_time - dt).max(0.);
+        self.promotion = (self.promotion - dt).max(0.);
+        if self.page == Station
+            && let Some(counter) = self.counter.as_mut()
+        {
+            if self.served {
+                counter.update(dt, Hand::default());
+                return;
+            }
             if let Some(cue) = counter.update(dt, hand) {
                 self.effects.push(cue);
             }
+            if counter.ready() {
+                self.served = true;
+                self.award(2, self.service_pay());
+            }
+            return;
+        }
+        if self.parked.is_some() {
             return;
         }
         if self.free_room() {
@@ -1398,6 +1585,10 @@ impl Game {
                     "Zu früh gelöst. Rechts erneut greifen oder mit R zurückholen.",
                     205,
                 ),
+                Event::Hit if self.shield => {
+                    self.shield = false;
+                    self.announce("Stoßschutz verbraucht. Keine Stabilität verloren.", 740);
+                }
                 Event::Hit => {
                     let mut loss = if self.c.hard { 22 } else { 14 };
                     if self.scanned && task != Task::Probe {
@@ -1461,6 +1652,20 @@ impl Game {
                     _ => self.discharge(false),
                 },
                 Event::None => (),
+            }
+            if !training
+                && !self.failed
+                && self.bonus() == 0
+                && (event == Event::Done || self.first_right.is_some())
+            {
+                let due = match self.goal_id() {
+                    11..=14 => self.first_right.is_some(),
+                    2 => task == Task::Extract && event == Event::Done,
+                    _ => self.page == Station || self.page == Bill,
+                };
+                if due && self.eligible() {
+                    self.award(1, 12);
+                }
             }
         }
     }

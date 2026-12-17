@@ -31,9 +31,13 @@ pub struct Career {
     pub repairs: i32,
     pub investment: i32,
     pub resolved: i32,
+    pub refunds: i32,
     pub complaints: i32,
-    pub lounge: bool,
-    pub depot: bool,
+    pub levels: [u8; 5],
+    // Paid during the current case, cleared only when its bill is posted.
+    pub paid: u8,
+    pub premiums: i32,
+    pub examined:bool,
     pub audit_heat: i32,
     pub market: i32,
     pub embargo: bool,
@@ -65,9 +69,11 @@ impl Career {
             repairs: 0,
             investment: 0,
             resolved: 0,
+            refunds: 0,
             complaints: 0,
-            lounge: false,
-            depot: false,
+            levels: [0; 5],
+            paid: 0,
+            premiums: 0,examined:false,
             audit_heat: 0,
             market: 0,
             embargo: false,
@@ -80,7 +86,7 @@ impl Career {
         if self.hard { 180 } else { 145 }
     }
     pub fn wages(&self) -> i32 {
-        125 + if self.assistant || self.mia_worked {
+        125 + if (self.assistant || self.mia_worked) && self.levels[4] < 3 {
             42
         } else {
             0
@@ -89,14 +95,98 @@ impl Career {
     pub fn lost(&self) -> bool {
         self.rep <= 0 || self.cash < 0
     }
-    pub fn rank(&self) -> &'static str {
-        match (self.care, self.medical, self.admin) {
-            (true, 0..=1, _) | (false, _, 0..=1) => "Aushilfe",
-            (true, 2..=5, _) => "OP-Pflege",
-            (true, _, _) => "OP-Leitung",
-            (false, _, 2..=5) => "Disposition",
-            _ => "Direktion",
+    pub fn points(&self, care: bool) -> i32 {
+        if care { self.medical } else { self.admin }
+    }
+    pub fn tier(points: i32) -> usize {
+        Self::THRESHOLDS
+            .iter()
+            .take_while(|&&n| points >= n)
+            .count()
+    }
+    pub fn title(care: bool, tier: usize) -> &'static str {
+        if care {
+            ["Aushilfe", "OP-Pflege", "OP-Leitung", "Mentor", "Chefarzt"][tier]
+        } else {
+            [
+                "Aushilfe",
+                "Disposition",
+                "Direktion",
+                "Vorstand",
+                "Intendanz",
+            ][tier]
         }
+    }
+    pub fn rank(&self) -> &'static str {
+        Self::title(self.care, Self::tier(self.points(self.care)))
+    }
+    pub const THRESHOLDS: [i32; 4] = [2, 6, 12, 24];
+    pub const PAY: [i32; 5] = [0, 4, 10, 18, 28];
+    pub fn rank_pay(&self) -> i32 {
+        Self::PAY[Self::tier(self.points(self.care))]
+    }
+    pub fn premium(&mut self, flag: u8, amount: i32) {
+        if self.paid & flag == 0 {
+            self.receive(amount);
+            self.premiums += amount;
+            self.paid |= flag;
+        }
+    }
+    pub fn built(&self) -> bool {
+        self.levels[0] > 0 || self.levels[1] > 0
+    }
+    pub fn offer(&self, i: usize) -> (&'static str, i32, &'static str) {
+        let level = self.levels[i] as usize;
+        let (name, steps) = &[
+            (
+                "Ruheraum",
+                [
+                    (110, "Alle Patienten bekommen 5 Zufriedenheit"),
+                    (230, "15 Sekunden mehr Zeit pro Fall"),
+                    (410, "Gelöste Station schützt vor Zeitabzug"),
+                ],
+            ),
+            (
+                "Depot",
+                [
+                    (90, "Sonde und Röntgen je 6 $ günstiger"),
+                    (210, "Röntgen ohne Aufpreis"),
+                    (435, "Erste Untersuchung der Nacht gratis"),
+                ],
+            ),
+            (
+                "Werkstatt",
+                [
+                    (125, "Bruch kostet nur noch 1 $ pro Stück"),
+                    (245, "Erster Stoß im Fall kostet keine Stabilität"),
+                    (420, "Alle Reparaturen kostenlos"),
+                ],
+            ),
+            (
+                "Station",
+                [
+                    (150, "Stationsprämie steigt um 6 $"),
+                    (265, "Ein Extra auf dem Nachttisch erlaubt"),
+                    (460, "Paketwaage akzeptiert auch 1 kg mehr"),
+                ],
+            ),
+            (
+                "Sekretariat",
+                [
+                    (130, "Regulär abrechnen senkt Verdacht um 10"),
+                    (250, "Beschwerden für 9 $ klären"),
+                    (475, "Mias Nachtdienst wird voll bezuschusst"),
+                ],
+            ),
+        ][i];
+        let (cost, desc) = steps
+            .get(level)
+            .copied()
+            .unwrap_or((0, "Alle Vorteile aktiv"));
+        (name, cost, desc)
+    }
+    pub fn refund_cost(&self) -> i32 {
+        if self.levels[4] >= 2 { 9 } else { Self::REFUND }
     }
     pub fn can_hire(&self) -> bool {
         self.medical.max(self.admin) >= 2
@@ -131,12 +221,13 @@ impl Career {
     pub fn refund(&mut self) {
         self.complaints -= 1;
         self.resolved += 1;
-        self.spend(Self::REFUND);
+        self.refunds += self.refund_cost();
+        self.spend(self.refund_cost());
         self.rep = (self.rep + 3).min(100);
         self.heat = (self.heat - 12).max(0);
     }
     pub fn supplies(&self) -> i32 {
-        self.expenses - self.repairs - self.investment - self.resolved * Self::REFUND
+        self.expenses - self.repairs - self.investment - self.refunds
     }
     pub fn deal_value(&self) -> i32 {
         65 + self.contacts.min(3) * 25
@@ -199,6 +290,9 @@ impl Career {
         self.repairs = 0;
         self.investment = 0;
         self.resolved = 0;
+        self.refunds = 0;
+        self.premiums = 0;self.examined=false;
+        self.paid = 0;
         self.complaints = 0;
         self.audit_heat = 0;
         self.market = 0;
@@ -232,14 +326,21 @@ impl Career {
             self.investment,
             self.resolved,
             self.complaints,
-            self.lounge as i32,
-            self.depot as i32,
+            self.levels[0] as i32,
+            self.levels[1] as i32,
             self.audit_heat,
             self.market,
             self.embargo as i32,
+            self.levels[2] as i32,
+            self.levels[3] as i32,
+            self.levels[4] as i32,
+            self.paid as i32,
+            self.premiums,
+            self.refunds,
+            self.examined as i32,
         ];
         format!(
-            "KLEMM-3 {} {}\n",
+            "KLEMM-4 {} {}\n",
             self.seed,
             data.map(|v| v.to_string()).join(" ")
         )
@@ -249,13 +350,22 @@ impl Career {
         let version = words.next()?;
         let seed = match version {
             "KLEMM-1" => 0,
-            "KLEMM-2" | "KLEMM-3" => words.next()?.parse().ok()?,
+            "KLEMM-2" | "KLEMM-3" | "KLEMM-4" => words.next()?.parse().ok()?,
             _ => return None,
         };
-        let mut v = [0; 27];
-        let count = if version == "KLEMM-3" { 27 } else { 18 };
+        let mut v = [0; 34];
+        let count = if version == "KLEMM-4" {
+            34
+        } else if version == "KLEMM-3" {
+            27
+        } else {
+            18
+        };
         for i in &mut v[..count] {
             *i = words.next()?.parse::<i32>().ok()?;
+        }
+        if count < 33 {
+            v[32] = v[20].checked_mul(Self::REFUND)?;
         }
         if words.next().is_some()
             || v.iter().any(|&i| !(-2000..=100_000_000).contains(&i))
@@ -267,10 +377,12 @@ impl Career {
             || v[16] > v[2]
             || v[9] > 3
             || v[20] + v[21] > v[2]
-            || v[18] + v[19] + v[20] * Self::REFUND > v[14]
+            || v[18] + v[19] + v[32] > v[14]
+            || v[32] > v[20] * Self::REFUND
+            || v[25] + v[31] > v[13]
+            || [22, 23, 27, 28, 29, 30].iter().any(|&i| v[i] > 3)
             || v[24] > 200
-            || v[25] > v[13]
-            || [0, 6, 10, 11, 17, 22, 23, 26].iter().any(|&i| v[i] > 1)
+            || [0, 6, 10, 11, 17, 26,33].iter().any(|&i| v[i] > 1)
             || (v[2] > 0 && v[17] == 0)
         {
             return None;
@@ -300,8 +412,10 @@ impl Career {
             investment: v[19],
             resolved: v[20],
             complaints: v[21],
-            lounge: v[22] != 0,
-            depot: v[23] != 0,
+            levels: [22, 23, 27, 28, 29].map(|i| v[i] as u8),
+            paid: v[30] as u8,
+            premiums: v[31],
+            refunds: v[32],examined:v[33]!=0,
             audit_heat: if count == 18 && v[15] > 0 {
                 v[15] - 155
             } else {

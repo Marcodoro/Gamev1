@@ -155,6 +155,14 @@ pub fn study(c: &mut Canvas, g: &Game, t: f32) {
             }
         }
     }
+    // Brass nameplates and lit pips on the office cabinets track actual purchases.
+    for (i,&level) in g.c.levels.iter().enumerate(){
+        if level==0 {continue;}
+        let x=[16,102,456,542,102][i];let y=if i==4{179}else{157};
+        c.frame(x,y,80,16,BROWN,INK);
+        c.text(x+4,y+5,["Ruhe","Depot","Technik","Station","Büro"][i],PAPER);
+        for j in 0..3{c.dot(x+54+j*9,y+8,3,if j<level as i32{GOLD}else{SLATE});}
+    }
     c.oval(329, 300, 285, 32, 0x57382f);
     for x in [75, 542] {
         c.frame(x, 269, 29, 53, BROWN, WOOD);
@@ -453,9 +461,9 @@ pub fn operating(c: &mut Canvas, g: &Game, t: f32) {
         if g.training() {
             "Übungsfall"
         } else if g.vip() {
-            "VIP  +52 $"
+            "VIP +52 $   Ziel +12 $"
         } else if g.patient().sensitive {
-            "Empfindlich"
+            "Empfindlich  Ziel +12 $"
         } else {
             "Zusatz  +12 $"
         },
@@ -519,8 +527,8 @@ pub fn loose(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
         };
         match g.page {
             Page::Desk => {
-                mark(c, Kind::File, "Fall öffnen");
-                if s.hint_time > 0. {
+                mark(c, Kind::File, if g.parked.is_some(){"Fortsetzen"}else{"Fall öffnen"});
+                if g.parked.is_none() && s.hint_time > 0. {
                     mark(c, Kind::Phone, "Anruf");
                 }
             }

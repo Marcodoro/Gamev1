@@ -35,3 +35,15 @@ pub fn queue(seed: u32, day: i32) -> [usize; 3] {
     cases.swap(1, draw(7) % 2);
     cases
 }
+// Independent streams keep the patient's story stable across retries and UI previews.
+pub fn weighted(seed: u32, day: i32, slot: i32, stream: u32, weights: &[u32]) -> usize {
+    let total: u32 = weights.iter().sum();
+    let mut ticket = draw(seed, day, 400 + stream * 4 + slot as u32) as u32 % total;
+    for (i, &w) in weights.iter().enumerate() {
+        if ticket < w {
+            return i;
+        }
+        ticket -= w;
+    }
+    unreachable!()
+}
