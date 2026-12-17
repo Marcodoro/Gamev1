@@ -1,3 +1,273 @@
-fn main() {
-    println!("Hello, world!");
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+mod career;
+mod coach;
+mod game;
+mod instruments;
+mod options;
+mod pixel;
+mod props;
+mod room;
+mod rooms;
+mod shift;
+mod sound;
+mod table;
+#[cfg(test)]
+mod tests;
+mod theatre;
+mod view;
+mod ward;
+
+use bevy::{
+    asset::RenderAssetUsages,
+    audio::AddAudioSource,
+    input::mouse::{MouseScrollUnit, MouseWheel},
+    prelude::*,
+    render::{
+        RenderPlugin,
+        render_resource::{Extent3d, TextureDimension, TextureFormat},
+        settings::{Backends, RenderCreation, WgpuSettings},
+    },
+    window::{MonitorSelection, PresentMode, WindowMode, WindowResolution},
+};
+use game::Game;
+use pixel::{Canvas, H, W};
+use sound::Cue;
+
+#[derive(Resource)]
+struct Clinic {
+    game: Game,
+    image: Handle<Image>,
+    muted: bool,
+    frames: u32,
+    smoke: bool,
+}
+
+fn main() -> AppExit {
+    // The local Intel UHD 620 driver exits during Vulkan device creation.
+    // Prefer DX12 on Windows while keeping WGPU_BACKEND available for other setups.
+    let mut gpu = WgpuSettings::default();
+    if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
+        gpu.backends = Some(Backends::DX12);
+    }
+    App::new()
+        .insert_resource(ClearColor(Color::srgb_u8(16, 28, 41)))
+        .add_plugins(
+            DefaultPlugins
+                .set(RenderPlugin {
+                    render_creation: RenderCreation::Automatic(Box::new(gpu)),
+                    ..default()
+                })
+                .set(ImagePlugin::default_nearest())
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "St. Klemm   /   Nachtdienst".into(),
+                        resolution: WindowResolution::new(1280, 720)
+                            .with_scale_factor_override(1.0),
+                        present_mode: PresentMode::AutoVsync,
+                        ..default()
+                    }),
+                    ..default()
+                }),
+        )
+        .add_audio_source::<Cue>()
+        .add_systems(Startup, setup)
+        .add_systems(Update, (play, beeps, smoke_test).chain())
+        .run()
+}
+
+fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    commands.spawn(Camera2d);
+    let image = images.add(Image::new_fill(
+        Extent3d {
+            width: W as u32,
+            height: H as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        &[16, 28, 41, 255],
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    ));
+    commands.spawn(Sprite::from_image(image.clone()));
+    let smoke = std::env::args().any(|a| a == "--smoke-test");
+    let path = std::env::current_exe()
+        .map(|p| p.with_file_name("st-klemm.sav"))
+        .unwrap_or_else(|_| "st-klemm.sav".into());
+    commands.insert_resource(Clinic {
+        game: Game::new((!smoke).then_some(path)),
+        image,
+        muted: false,
+        frames: 0,
+        smoke,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn play(
+    mut window: Single<&mut Window>,
+    mut sprite: Single<&mut Sprite>,
+    time: Res<Time>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut wheel: MessageReader<MouseWheel>,
+    mut state: ResMut<Clinic>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let size = Vec2::new(W as f32, H as f32);
+    let viewport = Vec2::new(window.width(), window.height());
+    sprite.custom_size = Some(viewport.max(Vec2::ONE));
+    let pointer = window
+        .cursor_position()
+        .map(|p| p * size / viewport.max(Vec2::ONE));
+    let p = pointer.unwrap_or(Vec2::splat(-100.));
+    let mut clicked = mouse.just_pressed(MouseButton::Left);
+    let key = |key| keys.just_pressed(key);
+    if key(KeyCode::KeyM) {
+        state.muted = !state.muted;
+    }
+    if !state.smoke
+        && !window.focused
+        && (state.game.page == game::Page::Work || state.game.free_room())
+        && !state.game.paused
+        && !state.game.settings
+        && !state.game.help
+    {
+        state.game.pause();
+    }
+    let digit = [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+    ]
+    .into_iter()
+    .position(key)
+    .map(|i| i + 1);
+    let select = digit.or_else(|| clicked.then(|| view::hit(&state.game, p)).flatten());
+    if state.game.settings {
+        if key(KeyCode::Escape) || key(KeyCode::F2) {
+            state.game.choose(9);
+        } else if let Some(n) = select {
+            if n == 1 || n == 5 {
+                state.muted = false;
+            }
+            state.game.choose(n);
+        }
+        clicked = false;
+    } else if state.game.help {
+        if key(KeyCode::Escape) || key(KeyCode::KeyH) || clicked {
+            state.game.choose(10);
+        }
+        clicked = false;
+    } else if key(KeyCode::F2) {
+        state.game.choose(9);
+    } else if key(KeyCode::KeyH) {
+        state.game.choose(10);
+    } else if key(KeyCode::F1) {
+        state.game.tutorial();
+    } else if key(KeyCode::Tab) && !state.game.paused {
+        state.game.choose(7);
+    } else if key(KeyCode::KeyR) {
+        state.game.recover_tool();
+    } else if key(KeyCode::Escape) {
+        state.game.pause();
+    } else if let Some(n) = select {
+        state.game.choose(n);
+        clicked = false;
+    }
+    let mode = if state.game.prefs.fullscreen {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    } else {
+        WindowMode::Windowed
+    };
+    if window.mode != mode {
+        window.mode = mode;
+    }
+    for scroll in wheel.read() {
+        if !state.game.paused && !state.game.settings && !state.game.help {
+            let lines = match scroll.unit {
+                MouseScrollUnit::Line => scroll.y,
+                MouseScrollUnit::Pixel => scroll.y / 38.,
+            };
+            state.game.scroll(-lines.clamp(-3., 3.) * 0.087266);
+        }
+    }
+    let turn = keys.pressed(KeyCode::KeyE) as i32 - keys.pressed(KeyCode::KeyQ) as i32;
+    let cursor = view::world_cursor(&state.game, p);
+    state.game.tick(
+        time.delta_secs(),
+        table::Hand {
+            cursor,
+            clicked,
+            down: pointer.is_some() && mouse.pressed(MouseButton::Left),
+            pinch: mouse.pressed(MouseButton::Right) || keys.pressed(KeyCode::Space),
+            turn: turn as f32,
+        },
+    );
+    let mut image = images.get_mut(&state.image).unwrap();
+    let mut surface = Canvas::new(image.data.as_mut().unwrap());
+    view::draw(
+        &mut surface,
+        &state.game,
+        p,
+        time.elapsed_secs(),
+        state.muted,
+    );
+}
+
+fn smoke_test(
+    mut state: ResMut<Clinic>,
+    mut exit: MessageWriter<AppExit>,
+    images: Res<Assets<Image>>,
+) {
+    if state.smoke {
+        state.frames += 1;
+        match state.frames {
+            2 | 4 => state.game.choose(9),
+            6 => state.game.choose(5),
+            8 | 10 => state.game.choose(10),
+            12 => state.game.tutorial(),
+            14 | 17 | 20 | 23 => state.game.choose(1),
+            _ => {}
+        }
+        if state.frames == 30 {
+            // Read the exact texture submitted to Bevy without depending on GPU readback.
+            let frame = images
+                .get(&state.image)
+                .unwrap()
+                .clone()
+                .try_into_dynamic()
+                .unwrap();
+            let ok = state.game.page == game::Page::Work
+                && std::fs::create_dir_all("target").is_ok()
+                && frame.save("target/window.png").is_ok();
+            exit.write(if ok {
+                AppExit::Success
+            } else {
+                AppExit::error()
+            });
+        }
+    }
+}
+
+fn beeps(mut state: ResMut<Clinic>, mut sounds: ResMut<Assets<Cue>>, mut commands: Commands) {
+    let tone = std::mem::take(&mut state.game.sound);
+    let effects = std::mem::take(&mut state.game.effects);
+    let gain = state.game.prefs.volume as f32 / 4.;
+    if state.muted || gain == 0. {
+        return;
+    }
+    for (tone, volume) in effects
+        .into_iter()
+        .chain([(tone, 1.)])
+        .filter(|(t, _)| *t != 0)
+    {
+        commands.spawn((
+            AudioPlayer(sounds.add(Cue(tone, volume * gain))),
+            PlaybackSettings::DESPAWN,
+        ));
+    }
 }

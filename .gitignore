@@ -1,1 +1,7 @@
 /target
+/Spiel/*.exe
+/Spiel/*.sav
+/Spiel/*.cfg
+/Spiel/*.tmp
+/Spiel/vcruntime140.dll
+/St-Klemm-*-Windows-x64.zip

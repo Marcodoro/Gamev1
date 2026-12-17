@@ -1,0 +1,154 @@
+ST. KLEMM    +    NACHTDIENST                         0.4
+==========================================================
+
+Erst die ZIP vollständig entpacken. St-Klemm.exe im
+entpackten Ordner starten. Die DLL neben der EXE lassen.
+Windows 10/11, 64 Bit, DirectX 12. Kein Konto, kein Rust,
+kein Internet nötig.
+
+SCHNELLSTART
+
+5 im Titelmenü startet direkt die Spritzenübung.
+H zeigt am Tisch eine animierte Anleitung und pausiert
+die Behandlung. H oder ein Klick bringt dich zurück.
+F2 öffnet die Einstellungen für Lautstärke, Vollbild,
+Zielpfad und Lupe. Ein Klick wechselt den Wert.
+Esc schließt das Menü. M schaltet den Ton vorübergehend
+stumm. Die Einstellungen stehen in st-klemm.cfg.
+
+ERSTER DIENST
+
+F1 öffnet die Einarbeitung. Wähle die geführte Schicht
+oder übe ein Werkzeug einzeln. F1 bringt dich zurück.
+Eine laufende Behandlung bleibt dabei pausiert.
+Drücke Esc, um sie fortzusetzen.
+
+Für den schnellen Einstieg im Titelmenü 1 für Arcade
+und danach 1 für Pflege wählen. Du sitzt im Arztbüro.
+
+IM ARZTBÜRO
+
+  Akte        Nächsten Fall in den OP bringen.
+  Handy       Einen Anruf vom Schwarzmarkt annehmen.
+  Koffer      Werkzeuge einmalig kalibrieren.
+  Ausweis     Mia nach dem ersten Aufstieg einstellen.
+  Rechner     Büroentscheidungen im Überblick.
+  Lampe       Leselicht umschalten.
+  Radio       Einen kurzen Jingle abspielen.
+
+Mit 3 kommst du in die Lobby. Dort kannst du die
+aufgerufene Person anklicken. Die Bücher öffnen die
+Übungen. Mit 2 geht es ins Büro.
+
+GEGENSTÄNDE UND WÜRFE
+
+Kurz links klicken, um etwas zu benutzen. Links halten
+und ziehen, um es anzuheben. Beim Ziehen mit Q oder E
+oder am Mausrad drehen. Zum Abstellen die Hand ruhig
+halten und loslassen. Für einen Wurf im Schwung lösen.
+
+Glas hält weniger aus als Metall. Ein harter Aufprall
+kann einen Gegenstand zerbrechen. Das kostet 3 M pro
+Stück, im Tutorial ist es kostenlos. R räumt den Raum
+auf und ersetzt alle kaputten Gegenstände. Personen,
+Möbel und fest montierte Geräte bleiben an ihrem Platz.
+
+IM OP
+
+Schau auf die Anzeige links und auf das goldene Schild
+über dem passenden Gerät. Klicke es an oder ziehe es
+langsam zum Kreuz auf dem Arm. Mit 4 geht es zurück.
+
+Bei Leuchtfieber oder heißen Flecken ist der Auftrag
+schon bekannt. Starte mit 1 oder nimm das angezeigte
+Werkzeug aus dem mittleren Regal rechts.
+
+Für eine Untersuchung stehen zwei Geräte zur Wahl.
+1 wählt die Sonde für 12 M in Arcade oder 20 M in
+Realismus. 3 wählt das Röntgengerät für 6 M mehr.
+Beide liefern einen Befund und verringern den Schaden
+durch Stöße. 2 oder das EKG überspringt die Untersuchung.
+
+Tab wechselt zwischen OP und Nahansicht. Ein Klick auf
+das markierte Werkzeug bringt dich zurück zum Tisch.
+
+AM TISCH
+
+Halte die linke Maustaste auf dem Werkzeug und ziehe es.
+Die Lupe rechts zeigt dir die Arbeitsstelle doppelt
+so groß. Harte Stöße an roten Stoppern kosten Stabilität.
+
+  Spritze     Links auf dem Spritzenkörper halten. Den
+              kleinen Ring der Spitze zum goldenen Ring
+              an Serum A oder B ziehen. Zusätzlich die
+              Leertaste oder die rechte Maustaste halten.
+              Sobald der Kolben voll ist, die Zusatztaste
+              lösen. Links weiter halten. Die Spitze zum
+              Kreuz auf dem Arm ziehen und die Zusatztaste
+              wieder halten, bis das Serum verbraucht ist.
+
+  Kühlpack    Flocke auf der 1 halten. Den warmen Pack
+              oben rechts ins Eisfach legen und halten.
+              Nach dem Ton zur 2 ziehen und dort halten.
+
+  Röntgen     Den gelben Griff mit links greifen und bis
+              zum rechten Anschlag ziehen. Dann auf dem
+              Bild die Einschlüsse oder den Bruch suchen.
+
+  Sonde       Das Kreuz auf die 1 ziehen und ruhig halten,
+              bis der Haken erscheint. Dann weiter zur 2.
+
+  Pinzette    Kleinen Ring an der Spitze auf Glas setzen.
+              In Arcade kurz stillhalten, dann greift die
+              Pinzette selbst. Den Splitter langsam nach
+              rechts oben ziehen und in der Schale lösen.
+
+              In Realismus beim Greifen zusätzlich rechts
+              oder die Leertaste halten. Erst über der
+              Ablage loslassen. Das geht auch in Arcade.
+
+  Pflaster    Das weiße Polster auf eine Wunde ziehen.
+              Beim grünen Haken links loslassen. Für die
+              zweite Stelle ein neues Pflaster greifen.
+
+  Schiene     Mitte auf das Kreuz legen. Mit Q oder E
+              oder am Mausrad drehen, bis beide Enden
+              passen. Kurz halten, bis sie einrastet.
+
+  Presse      Den roten Kopf über einen gelben Stift
+              führen. Senkrecht nach unten drücken, bis
+              der Haken erscheint. Dann zum zweiten Stift.
+
+R holt das Werkzeug zurück. Fertige Schritte bleiben gültig.
+Esc pausiert, M schaltet den Ton um. Die Ziffern 1 bis 7
+wählen die entsprechend markierten Einträge.
+
+NACHTKASSE
+
+Pro Nacht warten drei Fälle. In der Pflege zählen gute
+Behandlungen, in der Verwaltung reguläre Rechnungen.
+Für jeden Fall gibt es ein freiwilliges Zusatzziel.
+Halte die Maus vor der Abrechnung über eine Zeile, um
+Zahlung, Ruf und Verdacht zu prüfen. Am Morgen werden
+Gehälter und Fixkosten fällig. Zu hoher Verdacht führt
+zu einer Prüfung. Im Büro kannst du die Werkbank
+verbessern und nach der ersten Beförderung Mia einstellen.
+
+SPEICHERN UND WEITERGEBEN
+
+Die Reihenfolge der Fälle, die Ziele und einige Geräte-
+plätze wechseln von Nacht zu Nacht. Nach dem Laden
+bleibt der Zufallsplan derselben Schicht erhalten.
+Spielstände aus 0.3 behalten bis zum Schichtwechsel die
+alte Reihenfolge. Zum Wechsel zurück auf 0.3 brauchst
+du eine Kopie des alten Spielstands.
+
+Das Spiel legt st-klemm.sav neben der EXE ab. Der Ordner
+muss beschreibbar sein. Nach einer Unterbrechung beginnt
+ein noch offener Fall wieder im Arztbüro. Positionen von
+Gegenständen werden beim Beenden zurückgesetzt, bereits
+verbuchte Kosten bleiben. Beim Update die bestehende
+st-klemm.sav behalten. Zum Weitergeben die ursprüngliche
+ZIP verwenden.
+
+Alle Figuren, Behandlungen und Abrechnungen sind erfunden.
