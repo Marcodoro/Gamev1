@@ -87,6 +87,7 @@ pub struct Table {
     pub chute: bool,
     pub feeding: Option<usize>,
     pub quick_probe: bool,
+    pub film: bool,
     pub demonstrate: bool,
     pub echo: Option<Vec2>,
     pub double_pack: bool,
@@ -106,7 +107,6 @@ pub struct Table {
     pressed: bool,
     pub home: Vec2,
     pub hard: bool,
-    pub calibrated: bool,
     pub angle: f32,
     pub targets: [Vec2; 2],
     pub completed: [bool; 2],
@@ -170,15 +170,15 @@ fn moving(
 impl Table {
     pub const ICE: Vec2 = Vec2::new(339., 91.);
     pub const PORTS: [Vec2; 2] = [Vec2::new(171., 94.), Vec2::new(283., 94.)];
-    pub fn new(task: Task, variant: usize, hard: bool, calibrated: bool) -> Self {
-        Self::build(task, variant, hard, calibrated, false)
+    pub fn new(task: Task, variant: usize, hard: bool) -> Self {
+        Self::build(task, variant, hard, false)
     }
 
-    pub fn trauma(variant: usize, hard: bool, calibrated: bool) -> Self {
-        Self::build(Task::Extract, variant, hard, calibrated, true)
+    pub fn trauma(variant: usize, hard: bool) -> Self {
+        Self::build(Task::Extract, variant, hard, true)
     }
 
-    fn build(task: Task, variant: usize, hard: bool, calibrated: bool, trauma: bool) -> Self {
+    fn build(task: Task, variant: usize, hard: bool, trauma: bool) -> Self {
         // Draw once per case. Clearance bands leave both sides of the puzzle open.
         let roll = |key: u32, n: u32| crate::shift::mix(variant as u32 ^ key) % n;
         let mut angle = [-0.48, 0.39, -0.33, 0.52][variant % 4];
@@ -408,6 +408,7 @@ impl Table {
             chute: false,
             feeding: None,
             quick_probe: false,
+            film: false,
             demonstrate: false,
             echo: None,
             double_pack: false,
@@ -427,7 +428,6 @@ impl Table {
             scan_offset: 0,
             guides: true,
             hard,
-            calibrated,
             angle,
             targets,
             completed: [false; 2],
@@ -510,7 +510,7 @@ impl Table {
         self.pos().distance(self.center) < self.tolerance(10., 6.)
     }
     fn tolerance(&self, easy: f32, hard: f32) -> f32 {
-        (if self.hard { hard } else { easy }) * if self.calibrated { 1.24 } else { 1. }
+        if self.hard { hard } else { easy }
     }
     pub fn in_tray(p: Vec2) -> bool {
         let d = (p - TRAY).abs();
@@ -798,7 +798,7 @@ impl Table {
             };
             let body = &mut self.world.bodies[self.tool.body];
             // Bounded spring impulses. A heavier plate accelerates more slowly than the pincers.
-            let k: f32 = response * if self.calibrated { 740. } else { 600. };
+            let k: f32 = response * 600.;
             let drag = 1.65 * (k * body.mass()).sqrt() + friction;
             // Keep a short mouse jump from snapping a carried piece out of its grip.
             let cap = if self.attached.is_some() { 110. } else { 235. };
@@ -1060,13 +1060,16 @@ impl Table {
                     self.progress += DT / if self.hard { 0.81 } else { 0.56 };
                     // A short reading trades the second sample and its
                     // stabilising map for an immediate preliminary diagnosis.
-                    if self.quick_probe && i == 0 && h.pinch && self.progress >= 0.2 {
+                    if self.quick_probe && !self.film && i == 0 && h.pinch && self.progress >= 0.2 {
                         self.completed[0] = true;
                         return Event::Done;
                     }
                     if self.progress >= 1. {
                         self.progress = 0.;
                         self.completed[i] = true;
+                        if self.film {
+                            self.completed[1] = true;
+                        }
                         event = Event::Good;
                     }
                 } else {

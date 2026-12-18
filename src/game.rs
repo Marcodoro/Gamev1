@@ -2,6 +2,7 @@ use crate::{
     career::Career,
     progress::{COURIER, DELIVERY, EXPRESS, GRANT, PRECISION, PROJECTS},
     room::{Kind, Room, Scene},
+    stock::Supply,
     story::{FUNDS, MOB},
     table::{DT, Event, Hand, Table, Task},
 };
@@ -12,6 +13,7 @@ pub enum Page {
     Title,
     Letter,
     Computer,
+    Storage,
     Market,
     Shadow,
     Ending,
@@ -164,8 +166,11 @@ pub struct Game {
     pub survey: Option<[bevy::math::Vec2; 2]>,
     pub closure: Option<Task>,
     learned: u16,
-    pub rooms: [Option<Box<Scene>>; 3],
+    pub rooms: [Option<Box<Scene>>; 4],
+    pub inspected: Option<usize>,
+    pub used: Option<Supply>,
     pub office_choice: usize,
+    pub pc: crate::pc::Desktop,
     pub overview: bool,
     pub effects: Vec<(u16, f32)>,
     pub paused: bool,
@@ -230,7 +235,10 @@ impl Game {
             closure: None,
             learned: 0,
             rooms: Default::default(),
+            inspected: None,
+            used: None,
             office_choice: 0,
+            pc: Default::default(),
             overview: false,
             effects: Vec::new(),
             paused: false,
@@ -268,12 +276,12 @@ impl Game {
         }
     }
 
-    fn announce(&mut self, text: &str, tone: u16) {
+    pub(crate) fn announce(&mut self, text: &str, tone: u16) {
         self.notice = text.into();
         self.notice_secs = 3.1;
         self.sound = tone;
     }
-    fn save(&mut self) {
+    pub(crate) fn save(&mut self) {
         if let Some(path) = &self.path {
             self.save_error = self.c.save(path).is_err();
         }
@@ -343,6 +351,7 @@ impl Game {
             Desk | Projects | Office | Computer | Market | Ledger | Build | Report | Bill => {
                 Some(Room::Study)
             }
+            Storage => Some(Room::Storage),
             Lobby => Some(Room::Lobby),
             Admission | Shadow | Diagnosis | Work => Some(Room::Op),
             _ => None,
@@ -362,6 +371,9 @@ impl Game {
         }
     }
     fn enter(&mut self) {
+        if self.page == Storage {
+            return;
+        }
         if let Some(room) = self.location() {
             let seed = self.room_seed();
             self.rooms[room as usize].get_or_insert_with(|| Box::new(Scene::decorated(room, seed)));
@@ -393,6 +405,9 @@ impl Game {
         }
     }
     fn stop_drag(&mut self) {
+        if self.page == Storage && self.scene().is_some_and(|s| s.held().is_some()) {
+            self.refresh_storage();
+        }
         if let Some(counter) = self.counter.as_mut() {
             counter.scene.cancel();
             counter.closed = false;
@@ -486,15 +501,15 @@ impl Game {
             }
 
             _ if at_patient => self.announce("Das markierte Gerät auf das Kreuz ziehen.", 205),
-            Terminal | Keyboard if self.page == Desk && self.c.story.is_some() => self.choose(5),
-            Phone | Kit | Badge | Terminal | Keyboard => {
+            Terminal | Keyboard if self.page == Desk && !self.training() => self.choose(5),
+            Kit if self.page == Desk && !self.training() => self.open_storage(),
+            Phone | Badge | Terminal | Keyboard => {
                 if self.training() {
                     self.announce("Im Tutorial zuerst die gelbe Patientenakte öffnen.", 205);
                     return;
                 }
                 self.office_choice = match kind {
                     Phone => 1,
-                    Kit => 2,
                     Badge => 3,
                     _ => 0,
                 };
@@ -553,7 +568,7 @@ impl Game {
         } else if response.invalid && h.clicked && self.notice_secs == 0. {
             self.announce(
                 match self.page {
-                    Desk => "Akte für den OP. Handy, Ausweis und Koffer für Büroaufgaben.",
+                    Desk => "Akte für den OP. Koffer für Vorräte. Ausweis für Personal.",
                     Lobby => "Wartende Person anklicken oder Gegenstände ziehen.",
                     Work => "Tab für die Nahansicht. R ersetzt kaputte Geräte.",
                     _ => "Markiertes Gerät anklicken oder zum Kreuz ziehen.",
@@ -564,6 +579,10 @@ impl Game {
     }
     pub fn recover_tool(&mut self) {
         if self.paused || self.parked.is_some() {
+            return;
+        }
+        if self.page == Storage {
+            self.refresh_storage();
             return;
         }
         if self.page == Station {
@@ -924,6 +943,7 @@ impl Game {
         self.rooms = Default::default();
         self.overview = false;
         self.c = Career::new(self.pending_hard);
+        self.inspected = None;
         self.reward_time = 0.;
         self.promotion = 0.;
         if self.pending_story {
@@ -941,23 +961,29 @@ impl Game {
         let hard = self.c.hard || self.exam;
         let id = self.file(self.c.cases);
         let mut next = if task == Task::Extract && id == crate::clinic::TRAUMA {
-            Table::trauma(self.variant(), hard, self.c.calibrated)
+            Table::trauma(self.variant(), hard)
         } else {
-            Table::new(task, self.variant(), hard, self.c.calibrated)
+            Table::new(task, self.variant(), hard)
         };
         if task == Task::Press
             && let Some(previous) = self.table.as_ref().filter(|b| b.task == Task::Align)
         {
             next.seat_splint(previous.pos(), previous.rot());
         }
-        if task == Task::Probe && self.c.seed != 0 && !self.training() {
+        let pack = self.c.packed().filter(|_| !self.training()).map(|l| l.kind);
+        if task == Task::Probe
+            && !self.training()
+            && (self.c.seed != 0 || pack == Some(Supply::Film))
+        {
+            next.film = pack == Some(Supply::Film);
             next.quick_probe = true;
             if id == crate::clinic::ECHO {
                 next.echo = Some(next.targets[1]);
             }
         }
         if task == Task::Cool {
-            next.double_pack = self.c.assistant || self.survey.is_some();
+            next.double_pack =
+                self.c.assistant || self.survey.is_some() || pack == Some(Supply::Frost);
             if let Some(sites) = self.survey {
                 next.targets = sites;
             }
@@ -1036,6 +1062,8 @@ impl Game {
                     "Beide Wundstreifen sitzen. Zeit für die Station."
                 } else if self.order().or(self.special()) == Some(Task::Inject) {
                     "Serum verabreicht. Das Leuchten klingt ab."
+                } else if self.used == Some(Supply::Frost) {
+                    "Frostkern verbraucht. Beide Stellen ohne Eisstopp gekühlt."
                 } else if self.order().or(self.special()) == Some(Task::Cool) {
                     "Beide Stellen gekühlt. Auftrag erledigt."
                 } else if self.patient().shard {
@@ -1118,6 +1146,13 @@ impl Game {
     /// Rent and audit fines are posted separately at the end of the shift.
     pub fn invoice(&self, option: usize) -> Career {
         let mut out = self.c.clone();
+        // Keep the reservation through checkpoint restarts and bill previews.
+        // Removal commits atomically with the case, even after a later failure.
+        if self.used.is_some()
+            && let Some(i) = out.stock.packed.take()
+        {
+            out.stock.slots[i] = None;
+        }
         if self.shadow && !self.failed {
             out.fulfill(MOB);
             out.cases += 1;
@@ -1265,6 +1300,66 @@ impl Game {
         }
     }
 
+    pub(crate) fn toggle_mia(&mut self) {
+        if !self.c.can_hire() {
+            self.announce("Erst nach zwei Karrierepunkten verfügbar.", 185);
+            return;
+        }
+        self.c.assistant = !self.c.assistant;
+        self.announce(
+            if self.c.assistant {
+                "Mia im Dienst. Eis bereit und ein Glasfehler pro Fall abgesichert."
+            } else if self.c.mia_worked && self.c.levels[4] < 3 {
+                "Mia hat schon geholfen. Ihr Lohn bleibt heute fällig."
+            } else {
+                "Mia ist abgemeldet. Heute fällt kein Zusatzlohn an."
+            },
+            420,
+        );
+        self.save();
+    }
+
+    pub(crate) fn buy_improvement(&mut self, index: usize) {
+        let n = index + 1;
+        let (name, price, _) = self.c.offer(n - 1);
+        if price == 0 || self.c.cash < price || (self.training() && self.c.built()) {
+            self.announce(
+                if self.c.cash < price {
+                    "Zu wenig Geld in der Kasse."
+                } else {
+                    "Ausbau abgeschlossen."
+                },
+                205,
+            );
+            return;
+        }
+        self.c.invest(price);
+        if index == 5 {
+            self.c.rack = true;
+            self.save();
+            self.announce(
+                "Kühlregal montiert. Vier Fächer und längere Haltbarkeit.",
+                1221,
+            );
+            return;
+        }
+        self.c.levels[n - 1] += 1;
+        self.save();
+        let msg = format!("{name} Stufe {}   /   -{price} $", self.c.levels[n - 1]);
+        self.announce(
+            if self.training() {
+                "Investition verbucht. In der Kasse die Nacht abschließen."
+            } else if n == 2 && self.c.levels[1] == 1 {
+                "Echoambulanz eröffnet. Neuer Fall in der Fallwahl."
+            } else if n == 3 && self.c.levels[2] == 1 {
+                "Splitter-OP eröffnet. Sogablage montiert."
+            } else {
+                &msg
+            },
+            1221,
+        );
+    }
+
     pub fn escape(&mut self) {
         if self.settings {
             self.choose(9);
@@ -1296,9 +1391,15 @@ impl Game {
             Desk => self.paused = true,
             Build => self.page = Ledger,
             Market => self.page = Computer,
-            Computer => self.page = Desk,
+            Computer if self.pc.app.is_some() && !self.pc.minimized => {
+                self.pc_choice(crate::pc::CLOSE)
+            }
+            Computer => {
+                self.pc = Default::default();
+                self.page = Desk
+            }
             Shadow => self.page = Admission,
-            Lobby | Office | Ledger | Projects => self.page = Desk,
+            Lobby | Office | Ledger | Projects | Storage => self.page = Desk,
             Admission => self.page = if self.from_lobby { Lobby } else { Desk },
             Diagnosis | Work | Station | Bill => {
                 self.parked = Some(self.page);
@@ -1510,6 +1611,7 @@ impl Game {
                 self.from_lobby = self.page == Lobby;
                 self.shield = u8::from(self.c.levels[2] >= 2);
                 self.survey = None;
+                self.used = None;
                 self.closure = None;
                 self.hp = 100;
                 self.seconds = 0.;
@@ -1555,8 +1657,25 @@ impl Game {
                     self.announce(&format!("Es fehlen noch {} $.", cost - self.c.cash), 490);
                 }
             }
-            (Desk, 5) if self.c.story.is_some() => self.page = Computer,
-            (Computer, 1) => self.page = Market,
+            (Desk, 20) if !self.training() => self.open_storage(),
+            (Storage, 4) => self.page = Desk,
+            (Storage, 21) => self.inspect_action(),
+            (Storage, 22) => {
+                self.page = Computer;
+                self.pc = Default::default();
+            }
+            (Storage, 23) => {
+                self.page = Lobby;
+            }
+            (Desk, 5) if !self.training() => {
+                self.pc = Default::default();
+                self.page = Computer
+            }
+            (Computer, 20..=59) => self.pc_choice(n),
+            (Computer, 1) if self.c.story.is_some() => {
+                self.pc = Default::default();
+                self.page = Market
+            }
             (Computer, 2) => self.page = Desk,
             (Computer, 3)
                 if self.c.levels[4] > 0
@@ -1568,7 +1687,7 @@ impl Game {
                 self.c.invest(35);
                 self.c.heat = (self.c.heat - 15).max(0);
                 self.save();
-                self.announce("Revision bezahlt. Verdacht um 15 gesenkt.", 740);
+                self.announce("Revision bezahlt. Verdacht gesenkt.", 740);
             }
             (Market, 1 | 2) => {
                 let i = n - 1;
@@ -1584,36 +1703,7 @@ impl Game {
             (Desk, 4) => self.page = Ledger,
             (Ledger, 5) if !self.training() => self.page = Build,
             (Build, 6) => self.page = Ledger,
-            (Build, 1..=5) | (Ledger, 1 | 2) => {
-                let (name, price, _) = self.c.offer(n - 1);
-                if price == 0 || self.c.cash < price || (self.training() && self.c.built()) {
-                    self.announce(
-                        if self.c.cash < price {
-                            "Zu wenig Geld in der Kasse."
-                        } else {
-                            "Ausbau abgeschlossen."
-                        },
-                        205,
-                    );
-                    return;
-                }
-                self.c.invest(price);
-                self.c.levels[n - 1] += 1;
-                self.save();
-                let msg = format!("{name} Stufe {}   /   -{price} $", self.c.levels[n - 1]);
-                self.announce(
-                    if self.training() {
-                        "Investition verbucht. In der Kasse die Nacht abschließen."
-                    } else if n == 2 && self.c.levels[1] == 1 {
-                        "Echoambulanz eröffnet. Neuer Fall in der Fallwahl."
-                    } else if n == 3 && self.c.levels[2] == 1 {
-                        "Splitter-OP eröffnet. Sogablage montiert."
-                    } else {
-                        &msg
-                    },
-                    1221,
-                );
-            }
+            (Build, 1..=5) | (Ledger, 1 | 2) => self.buy_improvement(n - 1),
             (Ledger, 3) if self.c.complaints > 0 && self.c.cash >= self.c.refund_cost() => {
                 self.c.refund();
                 self.save();
@@ -1640,10 +1730,10 @@ impl Game {
                 self.page = Desk;
                 self.sound = 1040;
             }
-            (Office, 1..=3) if self.office_choice != 0 && self.office_choice != n => return,
-            (Office, 1..=3)
+            (Office, 1 | 3) if self.office_choice != 0 && self.office_choice != n => return,
+            (Office, 1 | 3)
                 if self.scene().is_some_and(|s| {
-                    s.pos([Kind::Phone, Kind::Kit, Kind::Badge][n - 1])
+                    s.pos(if n == 1 { Kind::Phone } else { Kind::Badge })
                         .is_none()
                 }) =>
             {
@@ -1666,38 +1756,7 @@ impl Game {
                     );
                 }
             }
-            (Office, 2) => {
-                if self.c.calibrated {
-                    self.announce("Die Werkbank ist schon kalibriert.", 420);
-                    return;
-                }
-                if self.c.cash < 145 {
-                    self.announce("Für die Kalibrierung fehlen Mittel.", 160);
-                    return;
-                }
-                self.c.invest(145);
-                self.c.calibrated = true;
-                self.save();
-                self.announce("Werkbank kalibriert. Mehr Spielraum beim Zielen.", 760);
-            }
-            (Office, 3) => {
-                if !self.c.can_hire() {
-                    self.announce("Erst nach zwei Karrierepunkten verfügbar.", 185);
-                    return;
-                }
-                self.c.assistant = !self.c.assistant;
-                self.announce(
-                    if self.c.assistant {
-                        "Mia hilft ab jetzt. Jeder Treffer kostet 5 Punkte weniger."
-                    } else if self.c.mia_worked && self.c.levels[4] < 3 {
-                        "Mia hat schon geholfen. Ihr Lohn bleibt heute fällig."
-                    } else {
-                        "Mia ist abgemeldet. Heute fällt kein Zusatzlohn an."
-                    },
-                    420,
-                );
-                self.save();
-            }
+            (Office, 3) => self.toggle_mia(),
             (Office, 4) => {
                 self.office_choice = 0;
                 self.page = Desk;
@@ -1847,6 +1906,7 @@ impl Game {
             }
             (Report, 1..=3) if !self.training() && !self.c.lost() => {
                 self.c.next_day();
+                self.inspected = None;
                 if self.c.seed == 0 && self.path.is_some() {
                     self.c.seed = crate::shift::new_seed();
                 }
@@ -1874,6 +1934,10 @@ impl Game {
         self.notice_secs = (self.notice_secs - dt).max(0.);
         self.reward_time = (self.reward_time - dt).max(0.);
         self.promotion = (self.promotion - dt).max(0.);
+        if self.page == Storage {
+            self.storage_step(dt, hand);
+            return;
+        }
         if self.page == Station
             && let Some(counter) = self.counter.as_mut()
         {
@@ -1931,6 +1995,15 @@ impl Game {
             let held = t.held();
             let carried = t.attached.is_some();
             let event = t.step(input);
+            if matches!(event, Event::Good | Event::Done)
+                && task == Task::Cool
+                && t.double_pack
+                && !self.c.assistant
+                && self.survey.is_none()
+                && !training
+            {
+                self.used = Some(Supply::Frost);
+            }
             if matches!(event, Event::Good | Event::Done) {
                 self.learned |= 1 << task as u16;
                 t.demonstrate = false;
@@ -2084,6 +2157,9 @@ impl Game {
                     Task::Xray if training => self.discharge(false),
                     Task::Xray | Task::Probe => {
                         if task == Task::Probe && t.quick_probe && t.count() == 2 {
+                            if t.film {
+                                self.used = Some(Supply::Film);
+                            }
                             self.survey = Some(t.targets);
                             self.shield += 1;
                         }
@@ -2094,6 +2170,8 @@ impl Game {
                         self.announce(
                             if self.xray {
                                 "Röntgenbild fertig. Jetzt den Befund zuordnen."
+                            } else if self.used == Some(Supply::Film) {
+                                "Echo-Film verbraucht. Doppelbefund und ein Stoßschutz."
                             } else if self.survey.is_some() {
                                 "Beide Signale erfasst. Ein Stoß ist jetzt abgesichert."
                             } else if !training && self.c.seed != 0 {

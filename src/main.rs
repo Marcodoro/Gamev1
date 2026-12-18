@@ -6,6 +6,7 @@ mod game;
 mod instruments;
 mod night;
 mod options;
+mod pc;
 mod pixel;
 mod progress;
 mod props;
@@ -14,6 +15,8 @@ mod rooms;
 mod shift;
 mod sound;
 mod station;
+mod stock;
+mod storeroom;
 mod story;
 mod table;
 #[cfg(test)]
@@ -187,7 +190,12 @@ fn play(
         state.hover_delay = 0.105;
     }
     state.hover = hover;
-    let select = digit.or_else(|| clicked.then_some(hover).flatten());
+    let select = digit
+        .filter(|_| {
+            state.game.settings
+                || !matches!(state.game.page, game::Page::Computer | game::Page::Market)
+        })
+        .or_else(|| clicked.then_some(hover).flatten());
     if key(KeyCode::Escape) {
         state.game.escape();
         clicked = false;
@@ -310,16 +318,29 @@ fn smoke_test(
             8 | 10 => state.game.choose(10),
             12 => state.game.tutorial(),
             14 => state.game.choose(6),
-            17 | 20 | 29 => state.game.choose(1),
-            23 => state.game.choose(3),
-            26 => {
-                if let Some(action) = view::hit(&state.game, Vec2::new(54., 70.)) {
+            17 | 20 | 44 => state.game.choose(1),
+            29 | 31 => state.game.escape(),
+            // Click the clinic PC, orders, buy film, close both layers,
+            // enter the side door and prepare the order for the first file.
+            n => {
+                let click = match n {
+                    22 => Some((531., 281.)),
+                    24 => Some((64., 140.)),
+                    26 => Some((458., 253.)),
+                    33 => Some((36., 148.)),
+                    36 => Some((471., 166.)),
+                    39 => Some((550., 331.)),
+                    42 => Some((54., 70.)),
+                    _ => None,
+                };
+                if let Some((x, y)) = click
+                    && let Some(action) = view::hit(&state.game, Vec2::new(x, y))
+                {
                     state.game.choose(action);
                 }
             }
-            _ => {}
         }
-        if state.frames == 36 {
+        if state.frames == 50 {
             // Read the exact texture submitted to Bevy without depending on GPU readback.
             let frame = images
                 .get(&state.image)
@@ -329,7 +350,9 @@ fn smoke_test(
                 .unwrap();
             let ok = state.game.page == game::Page::Work
                 && state.game.c.story.is_some()
-                && state.game.table.as_ref().is_some_and(|b| b.quick_probe)
+                && state.game.c.stock.spent == 14
+                && state.game.c.stock.packed == Some(1)
+                && state.game.table.as_ref().is_some_and(|b| b.film)
                 && std::fs::create_dir_all("target").is_ok()
                 && frame.save("target/window.png").is_ok();
             exit.write(if ok {

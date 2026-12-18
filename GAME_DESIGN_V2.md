@@ -85,22 +85,49 @@ Use existing thresholds and bank balances so an established clinic still matters
 
 Use short and long goals together. A voluntary per-patient challenge pays 12 once. Two qualifying treatments toward the rotating night objective earn 80 and one permanent star. The express lab, courier and precision exam unlock at one, two and four stars and cost 150, 240 and 380. The exam adds a demanding optional target of 90 stability in 45 seconds for 65. Later, compare six shifts of net balances and decide when to make extra repayments. Debt starts at 10,000. The current win is ownership at zero debt. A distinctive clinical reputation and a visible department history should eventually make that ownership feel earned.
 
-## 5. Implementation constraints
+## 5. Preparing for a patient at the office PC
+
+The next patient gives the computer its purpose. A doctor who anticipates a difficult moving signal can pay for a linked reading, spend time getting the second sample by hand or take the quick result. There is always a standard route through treatment. Opening the desktop, ordering stock and visiting the cellar are optional.
+
+**KlemmOS.** Use the computer or keyboard in the office, or the Klinik-PC shortcut. Keep clickable pixel icons, the night skyline and a taskbar. An application has a title bar, a minimize control and a close control. Esc closes an active window, then leaves the desktop. Existing tactile shortcuts to the book, personnel and patient files stay available.
+
+| Window | Decision with a consequence |
+| --- | --- |
+| Finanzen | Compare patient income and stock spending with rent, wages, penalties and the next loan payment. The forecast assumes no further cases. |
+| Klinikbau | Select a project and inspect its benefit, price and projected balances before buying. The new Kühlregal costs 72, turns the boarded lower rack into two additional bays and extends new legal stock by one night. |
+| Bestellungen | Compare a proposed pack with an eligible file, remaining funds and free space. A legal order arrives in a free shelf bay immediately. |
+| Schwarzmarkt | Nachtfalter offers short-dated fictional stock. The exact risk is quoted before checkout and applied immediately, even if the package goes unused. |
+| Kontakte | Call Mia to change staff duty, open either supplier, or review career contracts and the once-nightly audit. Keep the existing promise and reputation rules. |
+| E-Mail | Three live notes cover intake and returns, stock and expiry, and the forecast. Each leads straight to the relevant decision. No inbox maintenance or fabricated unread count. |
+
+**The cellar.** The side door and the office case lead to one small physical room. Inspect a package, lift it, swap shelf positions or place it on the illuminated OP tray. A ticket button is an alternative to dragging. A package on the tray reserves its original slot, so unpacking always works. A second prepared item replaces the first. The old one stays in stock. Shelf assignments persist. Missing the destination restores the last placement without destroying an expensive item.
+
+| Fictional pack | Clinic / Nachtfalter | Actual effect |
+| --- | --- | --- |
+| Echo-Film | 14 / 5 | Hold the probe steady at signal one. A linked ring measures signal two simultaneously. The complete result gives the existing impact buffer and transfers the signal positions to cooling. A lab shortcut bypasses the film. |
+| Frostkern | 10 / 3 | Completing the first cooling target leaves enough cold for the second. The player still controls both placements. Mia or a full survey provides the same benefit and preserves the pack. |
+
+New and migrated clinics receive a sample film. Standard deliveries remain valid through the next night, or through two more nights with the insulated rack. Night stock expires after the current night. Its base suspicion cost is 22, reduced by existing administration rules. The supplier refuses an order that would immediately close a career or violate a trade embargo. In free play the existing inspection threshold can trigger a fine. Actual effectiveness is predictable. Mark expired stock with a red cross, keep it out of the OP and provide disposal from the ticket.
+
+The intake screen marks suitable patients. On a matching task, teach the changed movement, show the active supply and acknowledge successful use. Consume one unit at settlement after activation, including when a later step fails. A preview, incompatible case or abandoned attempt before activation must preserve the unit. Stock cost is paid on ordering and must never be subtracted again at billing.
+
+## 6. Implementation constraints
 
 - Stay with the existing Rust binary, Bevy 0.20.1, bevy_rapier3d 0.37 and Rapier 0.36.1. Preserve the 640×360 canvas, shared mouse mapping and 120 Hz physics steps. Retain room gravity and planar instrument motion. Use forces and real contact for active challenges. Credit completions once. Keep bounded offsets and reachable layouts.
 - Keep one active treatment simulation. Use simple instrumentation and existing sprites for changes to the room. Keep active hints cheap and avoid extra render passes, background simulations and unbounded particles. Verify performance on the intended low-end hardware before making frame-rate claims.
 - The roster determines which clinical file is current. The counter determines how many places remain. Never use queue position as a person's identity. Maintain old save readers. Save committed changes and one-time premiums, with no serialization of a live Rapier scene. Reloading restarts a pending case at the desk. A bill preview cannot mutate money, visits, progress or story.
 - Model history only where it affects the next decision. Show the promised return, cost of accepting it and how to decline. Keep physical interventions inside the ordinary clinic. Add a new room when its layout introduces an actual decision.
 
-## 6. Milestones and acceptance gates
+## 7. Milestones and acceptance gates
 
 | Order | Playable result | Evidence required before expanding |
 | --- | --- | --- |
 | M1. Restore the hospital and admit patients | Main launch, office, roster, ward, management and original practice share one game. | Choose out of order, reload, finish three cases and verify identity, fees, VIP, contracts and premium ownership. A career ignoring faction work must survive financially viable nights. |
 | M2. Make clinical decisions physical | Short and full readings, two closure routes, pin placement, dropped glass and a safe recovery. | Drive actual tools with fixed-step input. Prove a different physical outcome from the previous action. Verify no payment for an accidental complication and no instant suction credit. |
 | M3. Make investments matter tomorrow | Two specialty services in the existing OP, visible equipment, staff intervention, a named follow-up and a legible bill. | Buy each upgrade with real funds, compare the procedure before and after purchase, handle a loss with and without Mia and revisit a saved patient after a whole shift. |
+| Preparation. Office to OP | A single working path through both supply routes, the physical rack and an existing case. | Launch into the clinic, order and stage an item, reload, use it during treatment and reconcile the bill. Verify capacity, expiry, blocked orders, shared staff and construction actions, and Esc at every layer. |
 | M4. Validate comprehension and replay | Tune the first three nights with new players. | Observe whether players pick a file, find the grip, recover a slip, explain a deduction, pick an upgrade and recognize a return without verbal coaching. Compare early Depot, workshop and care strategies. Check frame times and pointer latency on low-end hardware. |
 | M5. Extend rehabilitation and specialist practice | Add one physical rehab decision to the existing ward and one condition that reuses its outcome. | A saved result must change a later movement or choice. Offer a viable alternative, preserve short shifts and keep declined work optional. Test both outcomes and save migration before adding more cases. |
 | M6. Develop a recognizable institution | A first dedicated room with an assignable staff duty, specialist milestones and a visible history of patients helped. | Compare two hospitals with similar earnings. Their rooms, tools, staffing choices and patients should play differently. Preserve a viable generalist career. |
 
-Treat M4–M6 as future work. Stop adding content if a player cannot identify the next gesture, if every strategy converges on one mandatory purchase or if resets become more profitable than finishing a difficult case. Fix that specific friction first.
+The office and supply slice precedes M4. Include it in the first-time playtest, especially whether the doctor understands which patient will benefit. Treat M4–M6 as future work. Stop adding content if a player cannot identify the next gesture, if every strategy converges on one mandatory purchase or if resets become more profitable than finishing a difficult case. Fix that specific friction first.

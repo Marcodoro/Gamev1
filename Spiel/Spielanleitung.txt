@@ -28,7 +28,7 @@ Startschuld 10.000 €. Nach der letzten Rate bist du frei.
 
 Öffne vor dem ersten Fall den Rechner. Kasse und Mafia
 starten mit je 50 Ruf. Der Verdacht beginnt bei 0 und
-senkt mit jedem Punkt den Polizeiruf. Öffne Schwarzmarkt.
+senkt mit jedem Punkt den Polizeiruf. Öffne Kontakte.
 Prüfe Foto, Namen und Fallnummer. Nimm die gewünschten
 Aufträge an. Esc führt über den Rechner ins Büro.
 
@@ -87,15 +87,41 @@ IM ARZTBÜRO
 
   Akte        Fallwahl öffnen. 1 führt direkt in den OP.
   Handy       Einen Anruf vom Schwarzmarkt annehmen.
-  Koffer      Werkzeuge einmalig kalibrieren.
+  Koffer      Lager öffnen, wie die Tür links.
   Ausweis     Mia nach dem ersten Aufstieg einstellen.
-  Rechner     Karriere mit Kontakten und Aufträgen.
-              Im freien Spiel Personal und Werkbank.
+  Rechner     Klinik-PC mit Kasse und Bestellungen.
+              Esc schließt Fenster, dann den Rechner.
   Uhr         Kasse, Beschwerden und Klinikausbau.
   Globus      Nachtziel, Projekte und Verlauf.
   Stifte      Personal und Geräte.
   Lampe       Leselicht umschalten.
   Radio       Einen kurzen Jingle abspielen.
+
+LAGER UND OP-TABLETT
+
+Am Klinik-PC Bestellungen öffnen und eine Packung
+wählen. Bestellen liefert sofort ins nächste freie
+Fach. Vorbereitete Ware zählt zur Lagerkapazität.
+Klinikware kostet 14 für Echo-Film oder 10 für einen
+Frostkern. Der Schwarzmarkt verlangt 5 oder 3, liefert
+aber nur bis heute gültige Ware. Verdacht steigt sofort
+um den angezeigten Wert. Prüfe vor dem Kauf die Grenze.
+E-Mail zeigt aktuelle Fälle, Vorräte und die Rechnung.
+Kontakte verbindet dich mit Mia und den Lieferanten.
+Links im Büro die Tür anklicken. Den Echo-Film zum
+Ausprobieren auf das grüne OP-Tablett ziehen oder
+anklicken und über den Lieferschein bereitlegen.
+
+Fallwahl öffnen. Bei einem Sondenfall mit Echo-Film
+die Sonde auf der 1 halten. Der Film misst die 2 mit.
+Ein Frostkern spart beim Kühlen den Gang zum Eisfach.
+Bei Mia oder Vollbefund bleibt der Frostkern im Lager.
+Nur passende Behandlungen verbrauchen eine Packung.
+
+Abgelaufene Ware mit rotem Kreuz ist gesperrt. Wähle
+sie aus und klicke auf Entsorgen. Das Kühlregal im
+Klinikbau bietet vier Plätze und verlängert die
+Haltbarkeit neuer Klinikware um eine Nacht.
 
 FALLWAHL
 
@@ -247,8 +273,8 @@ zurück. Bereits abgelegte Splitter bleiben in der Schale.
 Halte die Maus vor der Abrechnung über eine Zeile, um
 Zahlung, Ruf und Verdacht zu prüfen. Am Morgen werden
 Gehälter und Fixkosten fällig. Zu hoher Verdacht führt
-zu einer Prüfung. Im Büro kannst du die Werkbank
-verbessern und nach der ersten Beförderung Mia einstellen.
+zu einer Prüfung. Nach der ersten Beförderung kannst
+du im Büro Mia einstellen.
 
 Die Kasse im Büro zeigt Einnahmen, Ausgaben und den
 Stand bei Feierabend ohne weitere Einnahmen. Alle
@@ -274,14 +300,15 @@ plätze wechseln von Nacht zu Nacht. Nach dem Laden
 bleibt der Zufallsplan derselben Schicht erhalten.
 Spielstände aus 0.3 behalten bis zum Schichtwechsel die
 alte Reihenfolge. Spielstände aus 0.4 bis 0.7 werden
-übernommen. Ältere Programme lesen KLEMM-7 nicht.
+übernommen. Ältere Programme lesen KLEMM-8 nicht.
 Für eine Rückkehr vorher st-klemm.sav kopieren.
 
 Das Spiel legt st-klemm.sav neben der EXE ab. Der Ordner
 muss beschreibbar sein. Nach einer Unterbrechung beginnt
 ein noch offener Fall wieder im Arztbüro. Positionen von
-Gegenständen werden beim Beenden zurückgesetzt, bereits
-Prämien und Bruchkosten bleiben verbucht. Beim Update die bestehende
+losen Gegenständen werden beim Beenden zurückgesetzt.
+Lagerfächer, OP-Tablett, Prämien und Bruchkosten bleiben
+gespeichert. Beim Update die bestehende
 st-klemm.sav behalten. Zum Weitergeben die ursprüngliche
 ZIP verwenden.
 

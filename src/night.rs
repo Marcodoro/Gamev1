@@ -1,6 +1,6 @@
 //! Campaign artwork. Buttons and hit areas stay in view::actions and view::layout.
 use crate::{
-    game::{Game, Page},
+    game::Game,
     pixel::*,
     story::{FACTION, REWARD, RISK},
     ward,
@@ -153,137 +153,80 @@ pub fn letter(c: &mut Canvas) {
     c.dash(142, 266, 366, RULE);
 }
 
-pub fn computer(c: &mut Canvas, g: &Game, t: f32) {
+pub fn contracts(c: &mut Canvas, g: &Game, t: f32) {
     let s = g.c.story.as_ref().unwrap();
-    let market = g.page == Page::Market;
     c.r(39, 26, 573, 288, NIGHT);
     c.frame(33, 20, 573, 288, NIGHT, STEEL);
     c.frame(39, 26, 561, 276, INK, 0x0e2833);
-    c.r(43, 30, 553, 28, if market { 0x653842 } else { TEAL });
+    c.r(43, 30, 553, 28, 0x653842);
     for i in 0..3 {
         c.dot(56 + i * 11, 44, 3, [CORAL, GOLD, MINT][i as usize]);
     }
-    c.text(
-        99,
-        41,
-        if market {
-            "Nachtpost   /   Schwarzmarkt"
-        } else {
-            "St. Klemm   /   Kliniknetz"
-        },
-        WHITE,
-    );
+    c.text(99, 41, "Kliniknetz   /   Aufträge", WHITE);
+    c.frame(563, 34, 25, 20, NIGHT, RUST);
+    c.center(575, 41, "X", WHITE, 1);
     c.right(
-        580,
+        553,
         41,
         &format!("Nacht {}    Kasse {} €", g.c.day, g.c.cash),
         PAPER,
     );
-    if market {
+    c.text(
+        58,
+        70,
+        "Freiwillig   /   Erfüllt +15 Ruf    /    Zugesagt und verpasst -5",
+        GOLD,
+    );
+    for i in 0..2 {
+        let x = 56 + 270 * i as i32;
+        let slot = g.c.target(i);
+        let accepted = s.accepted & (1 << i) != 0;
+        let done = s.done & (1 << i) != 0;
+        let color = if i == 0 { MINT } else { CORAL };
+        c.frame(x, 87, 257, 192, if accepted { GOLD } else { STEEL }, INK);
+        c.r(x + 2, 89, 253, 23, SLATE);
+        c.text(x + 11, 97, FACTION[i], color);
+        c.right(x + 246, 97, &format!("Ruf {}", s.standing[i]), WHITE);
+        c.frame(x + 10, 121, 55, 89, NIGHT, SILVER);
+        ward::patient(c, x + 37, 173, g.identity(slot), t);
         c.text(
-            58,
-            70,
-            "Freiwillig   /   Erfüllt +15 Ruf    /    Zugesagt und verpasst -5",
+            x + 76,
+            125,
+            &format!("Nr. {}  /  {}", slot + 1, g.name(slot)),
             GOLD,
         );
-        for i in 0..2 {
-            let x = 56 + 270 * i as i32;
-            let slot = g.c.target(i);
-            let accepted = s.accepted & (1 << i) != 0;
-            let done = s.done & (1 << i) != 0;
-            let color = if i == 0 { MINT } else { CORAL };
-            c.frame(x, 87, 257, 192, if accepted { GOLD } else { STEEL }, INK);
-            c.r(x + 2, 89, 253, 23, SLATE);
-            c.text(x + 11, 97, FACTION[i], color);
-            c.right(x + 246, 97, &format!("Ruf {}", s.standing[i]), WHITE);
-            c.frame(x + 10, 121, 55, 89, NIGHT, SILVER);
-            ward::patient(c, x + 37, 173, g.identity(slot), t);
-            c.text(
-                x + 76,
-                125,
-                &format!("Nr. {}  /  {}", slot + 1, g.name(slot)),
-                GOLD,
-            );
-            c.text(x + 76, 143, g.contract(i), PAPER);
-            c.text(
-                x + 76,
-                160,
-                if i == 0 {
-                    "Bei der Abrechnung"
-                } else {
-                    "Im OP vor der Behandlung"
-                },
-                SILVER,
-            );
-            c.text(
-                x + 76,
-                178,
-                &format!("+{} €   +{} Verdacht", REWARD[i], g.c.risk(RISK[i])),
-                color,
-            );
-            c.text(
-                x + 76,
-                196,
-                if done {
-                    "Abgeschlossen"
-                } else if slot < g.c.cases {
-                    "Verpasst"
-                } else if accepted {
-                    "Angenommen"
-                } else {
-                    "Offen"
-                },
-                WHITE,
-            );
-            c.dash(x + 11, 218, 234, SLATE);
-        }
-    } else {
-        c.print(57, 75, "Kontakte", MINT, 2);
-        c.right(579, 79, "Polizei   /   100 minus Verdacht", SILVER);
-        for i in 0..3 {
-            let y = 111 + i as i32 * 31;
-            let v = if i == 2 {
-                (100 - g.c.heat).clamp(1, 100)
-            } else {
-                s.standing[i]
-            };
-            c.text(58, y, ["Krankenkasse", "Mafia-Bosse", "Polizei"][i], PAPER);
-            c.bar(
-                157,
-                y + 1,
-                148,
-                v as f32 / 100.,
-                if v <= 25 { CORAL } else { MINT },
-                SLATE,
-            );
-            c.right(337, y, &v.to_string(), WHITE);
-            if i < 2 {
-                c.r(186, y - 2, 1, 11, GOLD);
-            }
-        }
-        c.frame(359, 104, 219, 91, STEEL, INK);
-        c.text(371, 115, "Restschuld", SILVER);
-        c.print(371, 132, &format!("{} €", s.debt), GOLD, 2);
-        c.text(371, 156, "Rate 100 € pro Nacht", PAPER);
-        c.text(371, 174, &format!("Verdacht   {} / 100", g.c.heat), CORAL);
+        c.text(x + 76, 143, g.contract(i), PAPER);
         c.text(
-            58,
-            207,
-            "Aus bei Ruf unter 20 bei Kasse oder Mafia, bei 100 Verdacht oder unbezahlter Rate.",
-            GOLD,
-        );
-        c.text(
-            58,
-            226,
-            if g.c.levels[4] == 0 {
-                "Sekretariat I schaltet die Revision frei. Sie senkt Verdacht um 15."
-            } else if s.cover {
-                "Revision für diese Nacht erledigt."
+            x + 76,
+            160,
+            if i == 0 {
+                "Bei der Abrechnung"
             } else {
-                "Revision einmal pro Nacht   /   -15 Verdacht, -35 €."
+                "Im OP vor der Behandlung"
             },
             SILVER,
         );
+        c.text(
+            x + 76,
+            178,
+            &format!("+{} €   +{} Verdacht", REWARD[i], g.c.risk(RISK[i])),
+            color,
+        );
+        c.text(
+            x + 76,
+            196,
+            if done {
+                "Abgeschlossen"
+            } else if slot < g.c.cases {
+                "Verpasst"
+            } else if accepted {
+                "Angenommen"
+            } else {
+                "Offen"
+            },
+            WHITE,
+        );
+        c.dash(x + 11, 218, 234, SLATE);
     }
 }
 pub fn ending(c: &mut Canvas, g: &Game) {

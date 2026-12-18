@@ -194,10 +194,10 @@ pub fn study(c: &mut Canvas, g: &Game, t: f32) {
         c.r(l - 3, y + 1, r - l + 6, 2, 0xfab75c);
     }
     // A brass rail fills with stamps and a new enamel plate for each project.
-    c.frame(14, 132, 77, 18, BROWN, INK);
+    c.frame(64, 51, 77, 15, BROWN, INK);
     for j in 0..5 {
         let ink = if j < g.c.progress.stars { GOLD } else { STEEL };
-        c.cross(23 + j * 15, 141, 2, ink);
+        c.cross(73 + j * 15, 58, 2, ink);
     }
     for j in 0..3 {
         if g.c.progress.has(j) {
@@ -665,8 +665,8 @@ pub fn loose(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
                         "Fall öffnen"
                     },
                 );
-                if g.parked.is_none() && g.c.story.is_some() {
-                    mark(c, Kind::Terminal, "Aufträge");
+                if g.parked.is_none() && !g.training() {
+                    mark(c, Kind::Terminal, "Klinik-PC");
                 }
                 if g.parked.is_none() && s.hint_time > 0. {
                     mark(c, Kind::Phone, "Anruf");
@@ -715,8 +715,9 @@ pub fn loose(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
         label = match kind {
             Kind::Globe => Some("Projekte und Verlauf"),
             Kind::Clock => Some("Schichtkasse öffnen"),
-            Kind::PenCup => Some("Personal und Geräte"),
-            Kind::Terminal | Kind::Keyboard if g.c.story.is_some() => Some("Ruf und Schwarzmarkt"),
+            Kind::PenCup => Some("Personal und Handel"),
+            Kind::Kit => Some("Lager öffnen"),
+            Kind::Terminal | Kind::Keyboard => Some("Klinik-PC öffnen"),
             _ => None,
         };
     }

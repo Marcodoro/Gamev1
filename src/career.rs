@@ -26,7 +26,9 @@ pub struct Career {
     pub admin: i32,
     pub assistant: bool,
     pub mia_worked: bool,
-    pub calibrated: bool,
+    // Legacy tool upgrade becomes an insulated storage rack.
+    pub rack: bool,
+    pub stock: crate::stock::Stock,
     pub deal: bool,
     pub contacts: i32,
     pub receipts: i32,
@@ -69,7 +71,8 @@ impl Career {
             admin: 0,
             assistant: false,
             mia_worked: false,
-            calibrated: false,
+            rack: false,
+            stock: crate::stock::Stock::starter(1),
             deal: false,
             contacts: 0,
             receipts: 0,
@@ -153,6 +156,13 @@ impl Career {
         self.levels[0] > 0 || self.levels[1] > 0
     }
     pub fn offer(&self, i: usize) -> (&'static str, i32, &'static str) {
+        if i == 5 {
+            return (
+                "Kühlregal",
+                if self.rack { 0 } else { 72 },
+                "Vier Fächer. Neue Klinikware hält eine Nacht länger.",
+            );
+        }
         let level = self.levels[i] as usize;
         let (name, steps) = &[
             (
@@ -320,6 +330,7 @@ impl Career {
         self.cases = 0;
         self.receipts = 0;
         self.expenses = 0;
+        self.stock.spent = 0;
         self.fines = 0;
         self.successes = 0;
         self.repairs = 0;
@@ -350,7 +361,7 @@ impl Career {
             self.admin,
             // In older checkpoints this field was just 0/1.
             self.assistant as i32 + 2 * self.mia_worked as i32,
-            self.calibrated as i32,
+            self.rack as i32,
             self.deal as i32,
             self.contacts,
             self.receipts,
@@ -376,7 +387,7 @@ impl Career {
             self.examined as i32,
         ];
         let mut line = format!(
-            "KLEMM-7 {} {}",
+            "KLEMM-8 {} {}",
             self.seed,
             data.map(|v| v.to_string()).join(" ")
         );
@@ -390,6 +401,8 @@ impl Career {
                 visit.map_or(0, crate::clinic::Visit::field)
             ));
         }
+        line.push(' ');
+        line.push_str(&self.stock.fields().map(|n| n.to_string()).join(" "));
         if let Some(story) = &self.story {
             line.push(' ');
             line.push_str(&story.fields().map(|n| n.to_string()).join(" "));
@@ -402,13 +415,16 @@ impl Career {
         let version = words.next()?;
         let seed = match version {
             "KLEMM-1" => 0,
-            "KLEMM-2" | "KLEMM-3" | "KLEMM-4" | "KLEMM-5" | "KLEMM-6" | "KLEMM-7" => {
+            "KLEMM-2" | "KLEMM-3" | "KLEMM-4" | "KLEMM-5" | "KLEMM-6" | "KLEMM-7" | "KLEMM-8" => {
                 words.next()?.parse().ok()?
             }
             _ => return None,
         };
         let mut v = [0; 34];
-        let count = if matches!(version, "KLEMM-4" | "KLEMM-5" | "KLEMM-6" | "KLEMM-7") {
+        let count = if matches!(
+            version,
+            "KLEMM-4" | "KLEMM-5" | "KLEMM-6" | "KLEMM-7" | "KLEMM-8"
+        ) {
             34
         } else if version == "KLEMM-3" {
             27
@@ -421,14 +437,14 @@ impl Career {
         if count < 33 {
             v[32] = v[20].checked_mul(Self::REFUND)?;
         }
-        let progress = if matches!(version, "KLEMM-6" | "KLEMM-7") {
+        let progress = if matches!(version, "KLEMM-6" | "KLEMM-7" | "KLEMM-8") {
             crate::progress::Progress::parse(&mut words)?
         } else {
             Default::default()
         };
         let mut roster = crate::clinic::ROSTER;
         let mut visits = [None; 2];
-        if version == "KLEMM-7" {
+        if matches!(version, "KLEMM-7" | "KLEMM-8") {
             for slot in &mut roster {
                 *slot = words.next()?.parse().ok()?;
             }
@@ -447,7 +463,12 @@ impl Career {
                 }
             }
         }
-        let story = if matches!(version, "KLEMM-5" | "KLEMM-6" | "KLEMM-7")
+        let stock = if version == "KLEMM-8" {
+            crate::stock::Stock::parse(&mut words, v[1], v[10] != 0)?
+        } else {
+            crate::stock::Stock::starter(v[1].min(100_000_000))
+        };
+        let story = if matches!(version, "KLEMM-5" | "KLEMM-6" | "KLEMM-7" | "KLEMM-8")
             && words.clone().next().is_some()
         {
             let mut fields = [0; 8];
@@ -468,7 +489,7 @@ impl Career {
             || v[16] > v[2]
             || v[9] > 3
             || v[20] + v[21] > v[2]
-            || v[18] + v[19] + v[32] > v[14]
+            || v[18] + v[19] + v[32] + stock.spent > v[14]
             || v[32] > v[20] * Self::REFUND
             || v[25] + v[31] > v[13]
             || [22, 23, 27, 28, 29, 30].iter().any(|&i| v[i] > 3)
@@ -496,7 +517,8 @@ impl Career {
             admin: v[8],
             assistant: v[9] & 1 != 0,
             mia_worked: v[9] & 2 != 0,
-            calibrated: v[10] != 0,
+            rack: v[10] != 0,
+            stock,
             deal: v[11] != 0,
             contacts: v[12],
             receipts: v[13],

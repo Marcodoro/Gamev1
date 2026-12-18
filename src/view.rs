@@ -7,6 +7,7 @@ use crate::{
     progress::{COURIER, DELIVERY, EXPRESS, GRANT, PRECISION, PROJECTS},
     room::Room,
     rooms,
+    stock::Supply,
     story::{FUNDS, MOB, REWARD},
     table::Task,
     theatre, ward,
@@ -64,25 +65,7 @@ fn actions(g: &Game) -> Vec<Choice> {
     let mut list = match g.page {
         Title => vec![Choice::new(1, "Spielen"), Choice::new(2, "Einstellungen")],
         Letter => vec![Choice::new(1, "Dienst antreten"), Choice::new(2, "Zurück")],
-        Computer => {
-            let ready = c.levels[4] > 0
-                && c.cash >= 35
-                && c.heat > 0
-                && c.story.as_ref().is_some_and(|s| !s.cover);
-            vec![
-                Choice::new(1, "Schwarzmarkt"),
-                Choice::new(2, "Büro"),
-                Choice::new(
-                    3,
-                    if c.levels[4] > 0 {
-                        "Revision   -35 €"
-                    } else {
-                        "Revision   /   Sekretariat I"
-                    },
-                )
-                .available(ready),
-            ]
-        }
+        Computer | Storage => vec![],
         Market => {
             let mut cards = vec![];
             for i in 0..2 {
@@ -150,7 +133,7 @@ fn actions(g: &Game) -> Vec<Choice> {
             Choice::new(1, "Pflege"),
             Choice::new(2, "Verwaltung").available(!g.training()),
         ],
-        Desk if c.story.is_some() => vec![
+        Desk => vec![
             Choice::new(1, "Direkt zum OP"),
             Choice::new(2, "Personal"),
             Choice::new(3, "Fallwahl"),
@@ -162,20 +145,7 @@ fn actions(g: &Game) -> Vec<Choice> {
                     "Kasse + Bau"
                 },
             ),
-            Choice::new(5, "PC / Jobs"),
-        ],
-        Desk => vec![
-            Choice::new(1, "Fall zum OP"),
-            Choice::new(2, "Personal + Geräte"),
-            Choice::new(3, "Fallwahl"),
-            Choice::new(
-                4,
-                if c.complaints > 0 {
-                    "Kasse  !"
-                } else {
-                    "Kasse + Bau"
-                },
-            ),
+            Choice::new(5, "Klinik-PC"),
         ],
         Lobby => vec![Choice::new(1, "Zum OP"), Choice::new(2, "Ins Büro")],
         Office => vec![
@@ -189,15 +159,6 @@ fn actions(g: &Game) -> Vec<Choice> {
             )
             .risk()
             .available(!c.deal && !c.embargo),
-            Choice::new(
-                2,
-                if c.calibrated {
-                    "Werkbank kalibriert"
-                } else {
-                    "Kalibrieren  -145 $"
-                },
-            )
-            .available(!c.calibrated),
             Choice::new(
                 3,
                 if c.assistant {
@@ -436,11 +397,7 @@ fn layout(g: &Game, i: usize, total: usize, n: usize) -> Button {
     match g.page {
         Title => Button(46, 205 + 45 * j, 213, 32),
         Letter => Button(141 + 193 * j, 278, 175, 27),
-        Computer => match n {
-            1 => Button(56, 255, 155, 27),
-            2 => Button(469, 255, 110, 27),
-            _ => Button(220, 255, 233, 27),
-        },
+        Computer | Storage => unreachable!(),
         Market if n == 3 => Button(243, 281, 154, 20),
         Market => Button(68 + j * 270, 231, 232, 29),
         Ending => Button(225, 236, 190, 27),
@@ -500,6 +457,26 @@ pub fn hit(g: &Game, p: Vec2) -> Option<usize> {
     }
     if g.help {
         return Some(10);
+    }
+    if g.page == Computer {
+        return crate::pc::hit(g, p);
+    }
+    if g.page == Market && Button(563, 34, 25, 20).contains(p) {
+        return Some(3);
+    }
+    if g.page == Storage {
+        return crate::storeroom::hit(g, p);
+    }
+    if g.page == Desk
+        && !g.paused
+        && g.parked.is_none()
+        && !g.training()
+        && crate::storeroom::at_door(p)
+        && !g
+            .scene()
+            .is_some_and(|s| s.held().is_some() || s.hover(p).is_some())
+    {
+        return Some(20);
     }
     if g.page == Lobby
         && !g.paused
@@ -727,14 +704,22 @@ fn caption(c: &mut Canvas, y: i32, label: &str, ink: Ink) {
 pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
     c.euros(g.c.story.is_some() && !matches!(g.page, Title | Start | Replace));
     match g.location() {
+        _ if g.page == Computer => crate::pc::draw(c, g, p, t),
+        _ if g.page == Market => crate::pc::wallpaper(c, t),
         _ if g.page == Title => night::title(c, t),
         _ if g.page == Station => crate::station::draw(c, g, p, t),
-        Some(Room::Study) => rooms::study(c, g, t),
+        Some(Room::Storage) => crate::storeroom::draw(c, g, p, t),
+        Some(Room::Study) => {
+            rooms::study(c, g, t);
+            if g.page == Desk && !g.training() && g.parked.is_none() {
+                crate::storeroom::door(c, g, p);
+            }
+        }
         Some(Room::Op) if g.page == Work && !g.overview => work(c, g, p, t),
         Some(Room::Op) => rooms::operating(c, g, t),
         _ => ward::ward(c, g, t, p),
     }
-    if g.page != Work || g.overview {
+    if !matches!(g.page, Computer | Storage | Market) && (g.page != Work || g.overview) {
         rooms::loose(c, g, p, t);
     }
     if g.settings {
@@ -743,6 +728,19 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
     }
     if g.help {
         crate::options::help(c, g);
+        return;
+    }
+    if matches!(g.page, Computer | Storage) {
+        if g.save_error {
+            caption(
+                c,
+                295,
+                "Speichern fehlgeschlagen. Schreibrechte prüfen.",
+                CORAL,
+            );
+        } else if g.notice_secs > 0. {
+            caption(c, 295, &g.notice, GOLD);
+        }
         return;
     }
     if g.paused {
@@ -773,7 +771,8 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
         match g.page {
             Title => {}
             Letter => night::letter(c),
-            Computer | Market => night::computer(c, g, t),
+            Computer | Storage => unreachable!(),
+            Market => night::contracts(c, g, t),
             Shadow => night::confirm(c, g),
             Ending => night::ending(c, g),
             Start | Replace => {
@@ -896,12 +895,13 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
                     Some(1) => {
                         "Zum OP. Befund vorbereiten, behandeln, Station versorgen und abrechnen."
                     }
-                    Some(2) => {
-                        "Mia einstellen, Werkbank kalibrieren oder das Angebot am Telefon prüfen."
-                    }
+                    Some(2) => "Mia einstellen oder das Angebot am Telefon prüfen.",
                     Some(3) => "Patienten vergleichen und einen Fall auswählen.",
+                    Some(20) => {
+                        "Lager   /   Vorrat prüfen und eine Packung für den OP vorbereiten."
+                    }
                     Some(5) => {
-                        "PC   /   Aufträge vor der Behandlung annehmen. Ruf und Rate prüfen."
+                        "Klinik-PC   /   Vorräte bestellen, Kasse prüfen und die Klinik ausbauen."
                     }
                     _ if g.can_choose() && hit(g, p).is_none() => {
                         "Akte öffnen und drei Fälle für die Nacht auswählen."
@@ -1245,7 +1245,6 @@ fn office(c: &mut Canvas, g: &Game, t: f32) {
     } else {
         "42 $ je Nacht."
     };
-    let kit = "Kalibrierung macht das Zielen leichter.";
     if n == 1 {
         // A live call on the handset. The fee and suspicion are visible before accepting.
         c.r(190, 29, 270, 287, NIGHT);
@@ -1304,52 +1303,6 @@ fn office(c: &mut Canvas, g: &Game, t: f32) {
         );
         return;
     }
-    if n == 2 {
-        c.frame(157, 49, 326, 258, NIGHT, WOOD);
-        c.frame(161, 53, 318, 250, BROWN, STEEL);
-        c.frame(166, 58, 308, 151, NIGHT, SLATE);
-        c.print(182, 71, "Werkstatt", PAPER, 2);
-        c.right(457, 76, &format!("Kasse {} $", s.cash), GOLD);
-        c.dash(182, 98, 275, SILVER);
-        for i in 0..23 {
-            let col = if s.calibrated || i == 11 {
-                MINT
-            } else if (9..14).contains(&i) {
-                GOLD
-            } else {
-                STEEL
-            };
-            c.r(186 + i * 12, 113, 6, if i % 3 == 0 { 16 } else { 10 }, col);
-        }
-        let x = 321
-            + if s.calibrated {
-                0
-            } else {
-                (36. * (t * 3.).sin()) as i32
-            };
-        for j in 0..7 {
-            c.r(x - j, 129 + j, 2 * j + 1, 1, CORAL);
-        }
-        c.center(
-            320,
-            151,
-            if s.calibrated {
-                "Präzision verbessert"
-            } else {
-                "Feinjustierung der Instrumente"
-            },
-            WHITE,
-            1,
-        );
-        c.center(320, 170, kit, LIGHT, 1);
-        c.center(320, 189, "Einmal für alle Nächte.", MINT, 1);
-        c.frame(166, 219, 308, 80, NIGHT, INK);
-        for x in [177, 418] {
-            c.frame(x, 204, 44, 19, INK, STEEL);
-            c.r(x + 4, 209, 36, 3, SILVER);
-        }
-        return;
-    }
     if n == 3 {
         for x in [287, 340] {
             c.frame(x, -2, 13, 64, NIGHT, TEAL);
@@ -1395,7 +1348,7 @@ fn office(c: &mut Canvas, g: &Game, t: f32) {
         s.risk_limit()
     );
     c.text(185, 98, &status, GOLD);
-    let rows = [trade.as_str(), kit, "Mia schützt die Wunde und reicht Eis."];
+    let rows = [trade.as_str(), "Mia schützt die Wunde und reicht Eis."];
     for (i, str) in rows.iter().enumerate() {
         c.text(
             185,
@@ -1746,7 +1699,11 @@ fn bill(c: &mut Canvas, g: &Game, p: Vec2) {
         caption(
             c,
             324,
-            if g.closure == Some(Task::Seal) && g.drops > 0 {
+            if g.used == Some(Supply::Film) {
+                "Echo-Film verbraucht   /   Vollbefund mit einer Messung und Stoßschutz."
+            } else if g.used == Some(Supply::Frost) {
+                "Frostkern verbraucht   /   Ohne Umweg zur zweiten Stelle."
+            } else if g.closure == Some(Task::Seal) && g.drops > 0 {
                 "Glasverlust führte zur Naht. Die Wunde ist jetzt versorgt."
             } else if g.drops == 1 && g.c.assistant {
                 "Mia hat die Wunde geschützt. Zwei Pflaster haben gereicht."
@@ -1853,7 +1810,7 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
             },
             s.market + s.story.as_ref().map_or(0, |v| v.earnings()),
         ),
-        ("Untersuchungen / Bote", -s.supplies()),
+        ("Befunde / Lager / Bote", -s.supplies()),
         ("Reparaturen", -s.repairs),
         ("Investitionen", -s.investment),
         ("Erstattungen", -s.refunds),
@@ -2385,6 +2342,9 @@ fn work(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
         };
         c.center(585, 326, msg, GOLD, 1);
     }
+    if b.film {
+        c.center(585, 326, "Echo-Film", MINT, 1);
+    }
     if b.task == Task::Cool && b.double_pack {
         c.center(
             585,
@@ -2392,7 +2352,11 @@ fn work(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
             if g.survey.is_some() {
                 "Vollbefund"
             } else {
-                "Mia kühlt"
+                if g.c.assistant {
+                    "Mia kühlt"
+                } else {
+                    "Frostkern"
+                }
             },
             MINT,
             1,
@@ -2646,6 +2610,23 @@ fn action_tip(g: &Game, focus: Option<usize>) -> Option<String> {
                 s.cash - cost
             ))
         }
+        (Desk, None)
+            if g.parked.is_none()
+                && s.stock.expired(s.day) > 0
+                && !g.scene().is_some_and(|s| s.dragging()) =>
+        {
+            Some("Packung abgelaufen. Linke Lagertür öffnen und das rote Kreuz prüfen.".into())
+        }
+        (Desk, None)
+            if g.parked.is_none()
+                && s.packed().is_some()
+                && !g.scene().is_some_and(|s| s.dragging()) =>
+        {
+            Some(format!(
+                "{} bereit   /   Passende Fälle sind in der Fallwahl markiert.",
+                s.packed().unwrap().kind.label()
+            ))
+        }
         (Desk, Some(6) | None)
             if g.parked.is_none()
                 && (focus.is_some()
@@ -2668,6 +2649,27 @@ fn action_tip(g: &Game, focus: Option<usize>) -> Option<String> {
         ),
         (Admission, Some(7)) => Some(
             "Prüfung   /   Korrekt, 90% stabil in 45 s für +65 $. Erneut klicken zum Abwählen."
+                .into(),
+        ),
+        (Admission, _)
+            if let Some(lot) = g.c.packed()
+                && !g.training() =>
+        {
+            Some(match lot.kind {
+                Supply::Film if !g.is_film(s.cases) && g.order().is_none() => {
+                    "Echo-Film geladen. Sonde auf die 1 halten für beide Signale.".into()
+                }
+                Supply::Frost if g.order().or(g.special()) == Some(Task::Cool) && !s.assistant => {
+                    "Frostkern bereit. Ohne Doppelpack übernimmt er die zweite Kühlung.".into()
+                }
+                _ => format!(
+                    "{} bleibt für den nächsten passenden Fall im Lager.",
+                    lot.kind.label()
+                ),
+            })
+        }
+        (Work, _) if !g.overview && g.table.as_ref().is_some_and(|b| b.film) => Some(
+            "Echo-Film aktiv   /   Links auf der 1 halten. Der grüne Ring misst für dich mit."
                 .into(),
         ),
         (Work, _)

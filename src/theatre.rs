@@ -284,6 +284,17 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32, game: &crate::gam
             if b.broken {
                 return;
             }
+            if b.film {
+                let (u, v) = coords(b.targets[1]);
+                c.ring(u, v, 19, MINT);
+                let a = if b.probe_in_range() { p } else { b.targets[0] };
+                for k in 2..10 {
+                    let (x, y) = coords(a.lerp(b.targets[1], k as f32 / 11.));
+                    c.dot(x, y, 2, INK);
+                    c.dot(x, y, 1, MINT);
+                }
+                arc(c, b.targets[1], 21, b.progress, MINT);
+            }
             // Coiled lead and nickel probe.
             let mut last = vec2(18., 70.);
             for i in 1..=24 {

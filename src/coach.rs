@@ -78,6 +78,7 @@ pub fn current(b: &Table) -> Hint {
                     "Schlitten nach rechts ziehen."
                 },
             ),
+            Task::Probe if b.film => ("Sonde greifen", "Echo-Film misst beide an der 1."),
             Task::Probe if i == 1 => ("Sonde greifen", "Zur 2 ziehen und halten."),
             Task::Probe => ("Sonde greifen", "Der runde Kopf misst an 1 und 2."),
             Task::Extract if b.heavy.is_some() => {
@@ -206,6 +207,13 @@ pub fn current(b: &Table) -> Hint {
             },
             "ziehen. Links weiter halten.",
             b.scan_end(),
+        ),
+        Task::Probe if b.film => hint(
+            if b.probe_in_range() { Wait } else { Drag },
+            "Echo-Film",
+            "Sonde an Punkt 1 ruhig halten.",
+            "Die zweite Spur misst mit.",
+            site,
         ),
         Task::Probe if b.quick_probe && i == 0 && b.probe_in_range() => hint(
             Wait,

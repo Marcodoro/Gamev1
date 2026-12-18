@@ -104,6 +104,10 @@ pub fn files(c: &mut Canvas, g: &Game, p: Vec2) {
             TEAL,
             1,
         );
+        let pack = g.c.packed().filter(|l| g.suits(slot, l.kind));
+        if pack.is_some() {
+            c.cross(x + 13, 102, 2, TEAL);
+        }
         let job = (0..2).any(|i| {
             g.c.target(i) == slot
                 && g.c
@@ -126,6 +130,8 @@ pub fn files(c: &mut Canvas, g: &Game, p: Vec2) {
                 "Aufnehmen >"
             } else if job {
                 "Auftrag"
+            } else if let Some(lot) = pack {
+                lot.kind.label()
             } else if id == 2 {
                 "VIP inkl."
             } else {

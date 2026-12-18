@@ -16,7 +16,7 @@ struct Operator {
 
 impl Operator {
     fn new(task: Task, n: usize, hard: bool) -> Self {
-        let table = Table::new(task, n, hard, false);
+        let table = Table::new(task, n, hard);
         let mut hand = Hand {
             cursor: table.pos(),
             down: true,
@@ -384,6 +384,35 @@ fn render_and_check_click_targets() {
     };
     render("start", &g);
     {
+        let mut h = Game::new(None);
+        choices(&mut h, &[6, 1, 1]);
+        h.c.seed = 42;
+        render("desk-door", &h);
+        choices(&mut h, &[5, 20]);
+        render("finances", &h);
+        choices(&mut h, &[26, 21, 35]);
+        render("rack-plan", &h);
+        choices(&mut h, &[26, 22, 31]);
+        render("supply-order", &h);
+        choices(&mut h, &[40, 41]);
+        render("store", &h);
+        let film = grab_prop(&mut h, crate::room::Kind::Dressing);
+        h.tick(
+            DT,
+            Hand {
+                down: false,
+                ..film
+            },
+        );
+        h.choose(21);
+        render("packed", &h);
+        choices(&mut h, &[4, 5, 21, 35, 40, 29, 20]);
+        h.notice_secs = 0.;
+        render("improved", &h);
+        choices(&mut h, &[23, 11, 1]);
+        render("linked", &h);
+    }
+    {
         let mut clinic = Game::new(None);
         choices(&mut clinic, &[6, 1, 1]);
         clinic.c.seed = 42;
@@ -410,7 +439,13 @@ fn render_and_check_click_targets() {
         render("letter", &night);
         choices(&mut night, &[1, 1, 5]);
         render("pc", &night);
-        night.choose(1);
+        night.choose(23);
+        render("night-supplies", &night);
+        choices(&mut night, &[26, 25]);
+        render("mail", &night);
+        choices(&mut night, &[26, 24]);
+        render("contacts", &night);
+        choices(&mut night, &[33, 40]);
         render("market", &night);
         choices(&mut night, &[1, 2, 3, 2]);
         night.notice_secs = 0.;
@@ -646,7 +681,7 @@ fn render_and_check_click_targets() {
     render("bill", &g);
     choices(&mut g, &[1, 1, 2, 2]);
     render("align", &g);
-    g.table = Some(Table::new(Task::Press, 1, false, false));
+    g.table = Some(Table::new(Task::Press, 1, false));
     render("press", &g);
     g.page = Page::Report;
     g.table = None;
@@ -988,7 +1023,6 @@ fn seeded_case_variation_stays_inside_safe_bounds() {
             Task::Extract,
             crate::shift::draw(seed, 1, 41) % 60000 + 12,
             false,
-            false,
         );
         for p in b.targets {
             assert!(p.x > 138. && p.x < 290. && p.y > 140. && p.y < 200.);
@@ -1061,7 +1095,7 @@ fn old_save_migrates_and_settings_do_not_touch_career() {
         (migrated.seed, migrated.cash, migrated.cases),
         (555, 216, 2)
     );
-    assert!(migrated.mia_worked && migrated.calibrated && !migrated.built());
+    assert!(migrated.mia_worked && migrated.rack && !migrated.built());
     migrated.repair(3);
     migrated.save(&path).unwrap();
     assert_eq!(Career::load(&path), Some(migrated));
@@ -1338,9 +1372,7 @@ fn seeded_heavy_glass_can_be_delivered() {
                     && !g.is_film(0)
                     && g.special().is_none()
                     && g.patient().shard
-                    && Table::new(Task::Extract, g.variant(), true, false)
-                        .heavy
-                        .is_some()
+                    && Table::new(Task::Extract, g.variant(), true).heavy.is_some()
             })
             .unwrap();
         choices(&mut g, &[1, 2, 1]);
@@ -1695,7 +1727,7 @@ fn legacy_story_keeps_police_and_can_finish_with_a_final_payment() {
     let text = std::fs::read_to_string(&path).unwrap();
     let mut fields: Vec<_> = text.split_whitespace().collect();
     fields[0] = "KLEMM-5";
-    fields.drain(36..54);
+    fields.drain(36..60);
     std::fs::write(&path, fields.join(" ")).unwrap();
     let old = Career::load(&path).unwrap();
     assert_eq!(old, g.c);
@@ -1765,7 +1797,7 @@ fn medical_roster_tracks_the_person_and_survives_reload() {
     fields[47] = fields[46];
     std::fs::write(&path, fields.join(" ")).unwrap();
     assert!(Career::load(&path).is_none());
-    fields.drain(46..54);
+    fields.drain(46..60);
     fields[0] = "KLEMM-6";
     std::fs::write(&path, fields.join(" ")).unwrap();
     assert_eq!(Career::load(&path).unwrap().roster, crate::clinic::ROSTER);
@@ -1938,4 +1970,200 @@ fn primary_wound_has_two_payable_treatments() {
         assert_eq!(g.charges()[1].1, pay);
         assert_eq!(g.visit().case().0, if choice == 1 { 13 } else { 12 });
     }
+}
+
+fn click_on(g: &mut Game, x: f32, y: f32) {
+    let n =
+        view::hit(g, vec2(x, y)).unwrap_or_else(|| panic!("No action at {x},{y} on {:?}", g.page));
+    g.choose(n);
+}
+
+#[test]
+fn desktop_orders_physical_pack_and_consumes_it_once() {
+    use crate::{pc::App, room::Kind, stock::Supply};
+    let path = std::env::temp_dir().join(format!("klemm-ward-stock-{}.sav", std::process::id()));
+    let mut g = Game::new(None);
+    g.path = Some(path.clone());
+    choices(&mut g, &[6, 1, 1]);
+    g.c.seed = 42;
+    let h = grab_prop(&mut g, Kind::Terminal);
+    g.tick(DT, Hand { down: false, ..h });
+    assert_eq!(g.page, Page::Computer);
+    click_on(&mut g, 61., 60.);
+    assert_eq!(g.pc.app, Some(App::Finance));
+    click_on(&mut g, 540., 47.);
+    assert!(g.pc.minimized);
+    click_on(&mut g, 168., 336.);
+    assert!(!g.pc.minimized);
+    g.escape();
+    assert!(g.pc.app.is_none() && !g.paused);
+    click_on(&mut g, 57., 137.);
+    click_on(&mut g, 119., 127.);
+    let before = g.c.cash;
+    click_on(&mut g, 458., 252.);
+    assert_eq!(g.c.stock.spent, 10);
+    assert_eq!(g.c.cash, before - 10);
+    assert_eq!(g.c.stock.count(), 2);
+    let paid = g.c.clone();
+    click_on(&mut g, 458., 252.);
+    assert_eq!(g.c, paid);
+    g.escape();
+    assert_eq!(g.page, Page::Computer);
+    g.escape();
+    assert!(g.page == Page::Desk && !g.paused);
+    click_on(&mut g, 35., 149.);
+    assert_eq!(g.page, Page::Storage);
+    let mut h = grab_prop(&mut g, Kind::Ice);
+    move_hand(&mut g, &mut h, vec2(455., 255.), 20);
+    assert!(
+        g.scene()
+            .unwrap()
+            .pos(Kind::Ice)
+            .unwrap()
+            .distance(h.cursor)
+            < 3.
+    );
+    g.tick(DT, Hand { down: false, ..h });
+    assert_eq!(g.c.packed().unwrap().kind, Supply::Frost);
+    let mut restored = Game::new(Some(path.clone()));
+    restored.choose(3);
+    assert_eq!(restored.c, g.c);
+    let mut g = restored;
+    choices(&mut g, &[3, 14, 1]);
+    assert!(g.table.as_ref().unwrap().double_pack);
+    treat(&mut g);
+    assert_eq!(g.used, Some(Supply::Frost));
+    serve(&mut g);
+    assert_eq!(g.invoice(1).stock.count(), 1);
+    assert_eq!(g.c.stock.count(), 2);
+    g.choose(1);
+    assert_eq!(g.c.stock.count(), 1);
+    assert_eq!(g.c, Career::load(&path).unwrap());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn pack_film_for_first_wound() {
+    let mut g = Game::new(None);
+    choices(&mut g, &[6, 1, 1, 20]);
+    click_on(&mut g, 475., 166.);
+    choices(&mut g, &[23, 11, 1]);
+    let b = g.table.as_ref().unwrap();
+    assert!(b.film);
+    let at = b.targets[0];
+    let mut h = Hand {
+        cursor: b.pos(),
+        clicked: true,
+        down: true,
+        ..Default::default()
+    };
+    g.tick(DT, h);
+    h.clicked = false;
+    move_hand(&mut g, &mut h, at, 130);
+    assert_eq!(g.page, Page::Diagnosis);
+    assert!(g.survey.is_some() && g.shield == 1);
+    g.choose(1);
+    treat(&mut g);
+    serve(&mut g);
+    g.choose(1);
+    assert!(g.c.stock.packed.is_none() && g.c.stock.count() == 0);
+}
+
+#[test]
+fn night_supply_has_deterministic_risk_expiry_and_disposal() {
+    use crate::{pc::App, stock::Supply};
+    let mut g = Game::new(None);
+    choices(&mut g, &[6, 1, 1, 5]);
+    click_on(&mut g, 168., 140.);
+    assert_eq!(g.pc.app, Some(App::Night));
+    let before = g.c.cash;
+    g.c.heat = 83;
+    click_on(&mut g, 453., 255.);
+    assert_eq!((g.c.cash, g.c.stock.count(), g.c.heat), (before, 1, 83));
+    g.c.heat = 0;
+    click_on(&mut g, 453., 255.);
+    assert_eq!((g.c.cash, g.c.stock.count(), g.c.heat), (before - 5, 2, 22));
+    click_on(&mut g, 120., 255.);
+    assert_eq!(g.inspected, Some(1));
+    click_on(&mut g, 478., 164.);
+    let lot = g.c.packed().unwrap();
+    assert!(lot.shady && lot.kind == Supply::Film && lot.until == 1);
+    g.escape();
+    g.c.next_day();
+    assert!(g.c.packed().is_none());
+    let mut restarted = Game::new(None);
+    restarted.c = g.c.clone();
+    restarted.c.seed = (1..128)
+        .find(|seed| matches!(crate::shift::queue(*seed, 2)[0], 0 | 2 | 10..=13))
+        .unwrap();
+    restarted.page = Page::Desk;
+    choices(&mut restarted, &[1, 1]);
+    assert!(!restarted.table.as_ref().unwrap().film);
+    assert_eq!(g.c.stock.expired(g.c.day), 1);
+    g.open_storage();
+    g.inspect_action();
+    assert_eq!(g.c.stock.count(), 1);
+    assert_eq!(g.c.stock.expired(g.c.day), 0);
+    assert_eq!(g.c.stock.spent, 0);
+}
+
+#[test]
+fn pc_hiring_rack_and_mail_drive_the_same_career() {
+    use crate::pc::App;
+    let mut g = Game::new(None);
+    choices(&mut g, &[6, 1, 1, 5]);
+    g.c.medical = 2;
+    click_on(&mut g, 59., 238.);
+    click_on(&mut g, 468., 251.);
+    assert!(g.c.assistant && g.c.wages() == 167);
+    click_on(&mut g, 115., 126.);
+    click_on(&mut g, 468., 251.);
+    assert_eq!(g.pc.app, Some(App::Orders));
+    g.escape();
+    click_on(&mut g, 157., 63.);
+    click_on(&mut g, 140., 244.);
+    let before = g.c.cash;
+    click_on(&mut g, 488., 252.);
+    click_on(&mut g, 488., 252.);
+    assert_eq!(g.c.cash, before - 72);
+    assert_eq!(g.c.capacity(), 4);
+    choices(&mut g, &[26, 22, 31, 40, 40, 40]);
+    assert!(g.c.stock.slots[3].unwrap().until == 3);
+    choices(&mut g, &[26, 25, 31, 40]);
+    assert_eq!(g.page, Page::Storage);
+    let mut h = grab_prop(&mut g, crate::room::Kind::Dressing);
+    move_hand(&mut g, &mut h, vec2(235., 217.), 20);
+    g.tick(DT, Hand { down: false, ..h });
+    assert_eq!(g.c.stock.slots[3].unwrap().kind, crate::stock::Supply::Film);
+    g.inspect_action();
+    g.inspect_action();
+    assert!(g.c.stock.packed.is_none());
+    assert_eq!(g.c.stock.count(), 4);
+    g.escape();
+    choices(&mut g, &[5, 25, 32, 40]);
+    assert_eq!(g.pc.app, Some(App::Finance));
+}
+
+#[test]
+fn v7_import_and_invalid_inventory() {
+    let path = std::env::temp_dir().join(format!("klemm-v8-{}.sav", std::process::id()));
+    let mut g = Game::new(None);
+    choices(&mut g, &[6, 1, 1, 5, 21, 35, 40, 26, 22, 31, 40, 41, 21]);
+    let expected = g.c.clone();
+    assert!(expected.rack && expected.packed().is_some());
+    expected.save(&path).unwrap();
+    assert_eq!(Career::load(&path), Some(expected.clone()));
+    let save = std::fs::read_to_string(&path).unwrap();
+    let mut fields: Vec<_> = save.split_whitespace().collect();
+    fields[55] = "4";
+    std::fs::write(&path, fields.join(" ")).unwrap();
+    assert!(Career::load(&path).is_none());
+    fields.drain(54..60);
+    fields[0] = "KLEMM-7";
+    std::fs::write(&path, fields.join(" ")).unwrap();
+    let old = Career::load(&path).unwrap();
+    assert!(old.rack && old.stock.count() == 1 && old.stock.packed.is_none());
+    assert_eq!(old.story, expected.story);
+    assert_eq!(old.cash, expected.cash);
+    std::fs::remove_file(path).unwrap();
 }

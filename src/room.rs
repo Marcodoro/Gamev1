@@ -10,6 +10,7 @@ pub enum Room {
     Study,
     Lobby,
     Op,
+    Storage,
     Station,
 }
 
@@ -95,7 +96,7 @@ impl Kind {
             Radio => "Jingle",
             Books => "Üben",
             Phone => "Anruf",
-            Kit => "Kalibrieren",
+            Kit => "Lager",
             Badge => "Personal",
             File => "Fall aufnehmen",
             Terminal | Keyboard => "Verwaltung",
@@ -209,6 +210,7 @@ impl Kind {
 // X left, X right, height of the bearing surface.
 pub fn surfaces(room: Room) -> &'static [(i32, i32, i32)] {
     match room {
+        Room::Storage => &[(26, 310, 143), (26, 310, 242), (355, 555, 277)],
         Room::Station => &[(0, 640, 238)],
         Room::Study => &[
             (38, 603, 250),
@@ -284,7 +286,7 @@ fn rot(b: &RigidBody) -> f32 {
 fn layers(held: bool, room: Room) -> InteractionGroups {
     // Lift an OP instrument above its neighbours. Released props still
     // collide with one another, the shelves and the room boundaries.
-    if room == Room::Op {
+    if matches!(room, Room::Op | Room::Storage) {
         let mask = if held {
             Group::ALL & !(Group::GROUP_2 | Group::GROUP_3)
         } else {
@@ -372,9 +374,12 @@ impl Scene {
             Room::Study => STUDY,
             Room::Op => OP,
             Room::Lobby => LOBBY,
-            Room::Station => unreachable!("use station with its case inventory"),
+            Room::Storage | Room::Station => unreachable!("use the actual inventory"),
         };
         Self::build(room, seed, objects)
+    }
+    pub fn storage(objects: &[(Kind, i32, i32)]) -> Self {
+        Self::build(Room::Storage, 0, objects)
     }
     pub fn station(objects: &[(Kind, i32, i32)]) -> Self {
         Self::build(Room::Station, 0, objects)
@@ -764,7 +769,7 @@ impl Scene {
                 }
                 it.hit_cd = 0.075;
                 // Require a genuine collision impulse. Velocity alone never causes damage.
-                if self.room != Room::Station
+                if !matches!(self.room, Room::Station | Room::Storage)
                     && held != Some(i)
                     && hit > it.kind.limit()
                     && (it.free > 0. || it.speed > 280. || hit > it.kind.limit() * 1.25)

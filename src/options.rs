@@ -313,6 +313,13 @@ pub fn help(c: &mut Canvas, g: &Game) {
                 "Bis zum rechten Anschlag ziehen."
             },
         ],
+        Task::Probe if b.film => [
+            "Echo-Film liegt im Gerät.",
+            "Den runden Kopf links greifen.",
+            "Zum ersten Punkt ziehen.",
+            "Halten, bis beide Ringe voll sind.",
+            "Der Film wird dabei verbraucht.",
+        ],
         Task::Probe => [
             "Den runden Kopf links greifen.",
             "Kreuz im Kreis 1 ruhig halten.",
@@ -493,6 +500,21 @@ fn demo(c: &mut Canvas, b: &crate::table::Table, t: f32) {
             } else {
                 "Nach rechts ziehen"
             };
+        }
+        Task::Probe if b.film => {
+            dot(c, first, t > 2.5);
+            dot(c, second, t > 2.5);
+            at = from.lerp(first, ease(0.8, 1.6));
+            if t > 1.6 {
+                label = "Beide messen";
+                c.line(
+                    first.x as i32,
+                    first.y as i32,
+                    second.x as i32,
+                    second.y as i32,
+                    TEAL,
+                );
+            }
         }
         Task::Probe => {
             dot(c, first, t > 2.5);
