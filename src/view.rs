@@ -1795,27 +1795,36 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
     );
     c.right(303, 47, &format!("Nacht {}", s.day), WOOD);
     c.dash(61, 66, 241, RULE);
+
     let start = closing - net;
-    for (i, (label, v)) in [
-        ("Zu Schichtbeginn", start),
-        (
-            "Fälle und Prämien",
-            s.receipts - s.market - s.story.as_ref().map_or(0, |v| v.earnings()),
-        ),
+    let cases_income = s.receipts - s.market - s.story.as_ref().map_or(0, |v| v.earnings());
+    let trade_income = s.market + s.story.as_ref().map_or(0, |v| v.earnings());
+
+    let var_rows: Vec<_> = [
+        ("Zu Schichtbeginn", start, true, false),
+        ("Fälle und Prämien", cases_income, true, true),
         (
             if s.story.is_some() {
                 "Handel + Aufträge"
             } else {
                 "Markenverkauf"
             },
-            s.market + s.story.as_ref().map_or(0, |v| v.earnings()),
+            trade_income,
+            false,
+            true,
         ),
-        ("Befunde / Lager / Bote", -s.supplies()),
-        ("Reparaturen", -s.repairs),
-        ("Investitionen", -s.investment),
-        ("Erstattungen", -s.refunds),
-        ("Miete", -s.rent()),
-        ("Gehälter", -s.wages()),
+        ("Befunde / Lager / Bote", -s.supplies(), false, true),
+        ("Reparaturen", -s.repairs, false, true),
+        ("Investitionen", -s.investment, false, true),
+        ("Erstattungen", -s.refunds, false, true),
+    ]
+    .into_iter()
+    .filter(|&(_, v, keep, _)| keep || v != 0)
+    .collect();
+
+    let fix_rows: Vec<_> = [
+        ("Miete", -s.rent(), true),
+        ("Gehälter", -s.wages(), true),
         (
             if s.story.is_some() {
                 "Strafe + Tilgung"
@@ -1823,32 +1832,39 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
                 "Strafe"
             },
             -fine - rate,
+            fine > 0 || rate > 0,
         ),
-        ("Schichtsaldo", net),
-        ("Kasse bei Schluss", closing),
     ]
     .into_iter()
-    .enumerate()
-    {
-        let y = 76 + i as i32 * 15 + if i >= 7 { 19 } else { 0 } + if i >= 10 { 7 } else { 0 };
-        c.text(62, y, label, if i == 0 || i >= 10 { INK } else { SLATE });
-        c.right(
-            302,
-            y,
-            &format!("{v:+} $"),
-            if v < 0 {
-                RUST
-            } else if v == 0 {
-                STEEL
-            } else {
-                TEAL
-            },
-        );
+    .filter(|&(_, v, keep)| keep || v != 0)
+    .collect();
+
+    let step = if var_rows.len() > 5 { 13 } else { 15 };
+    let mut y = 76;
+    for (label, v, _, is_delta) in var_rows {
+        c.text(62, y, label, if is_delta { SLATE } else { INK });
+        let text = if is_delta {
+            format!("{v:+} $")
+        } else {
+            format!("{v} $")
+        };
+        let col = if !is_delta {
+            if v < 0 { RUST } else { INK }
+        } else if v < 0 {
+            RUST
+        } else if v == 0 {
+            STEEL
+        } else {
+            TEAL
+        };
+        c.right(302, y, &text, col);
+        y += step;
     }
-    c.r(61, 177, 242, 16, RULE);
+
+    c.r(61, y + 3, 242, 15, RULE);
     c.text(
         67,
-        182,
+        y + 7,
         if done {
             "Bei Schichtende abgezogen"
         } else {
@@ -1856,7 +1872,37 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
         },
         WOOD,
     );
-    c.dash(61, 240, 240, WOOD);
+    y += 22;
+
+    for (label, v, _) in fix_rows {
+        c.text(62, y, label, SLATE);
+        c.right(302, y, &format!("{v:+} $"), if v < 0 { RUST } else { STEEL });
+        y += step;
+    }
+
+    c.dash(61, 229, 240, WOOD);
+    let net_col = if net >= 0 { TEAL } else { RUST };
+    c.frame(61, 235, 242, 18, net_col, PAPER);
+    c.text(
+        67,
+        241,
+        if done {
+            if net >= 0 { "Gewinn" } else { "Verlust" }
+        } else {
+            "Prognose Saldo"
+        },
+        INK,
+    );
+    c.right(296, 241, &format!("{net:+} $"), net_col);
+
+    c.text(62, 260, "Kasse bei Schluss", INK);
+    c.right(
+        302,
+        260,
+        &format!("{closing} $"),
+        if closing < 0 { RUST } else { INK },
+    );
+
     c.text(
         62,
         282,
@@ -1867,6 +1913,7 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
         },
         WOOD,
     );
+
     c.print(
         341,
         44,
@@ -1882,6 +1929,17 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
         INK,
         2,
     );
+    if done && !s.lost() && !g.training() {
+        let (verdict, verdict_col) = if s.complaints == 0 && net > 0 && s.successes >= 3 {
+            ("STARK", TEAL)
+        } else if net >= 0 && s.complaints <= 1 {
+            ("SOLIDE", WOOD)
+        } else {
+            ("KNAPP", RUST)
+        };
+        c.frame(502, 41, 74, 19, verdict_col, PAPER);
+        c.center(539, 47, verdict, verdict_col, 1);
+    }
     c.text(
         341,
         70,
@@ -1914,20 +1972,20 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
             for i in 0..2 {
                 let ok = story.done & (1 << i) != 0;
                 let x = 341 + i as i32 * 122;
+                let delta = if ok {
+                    " +15"
+                } else if story.accepted & (1 << i) != 0 {
+                    " -5"
+                } else {
+                    ""
+                };
                 c.text(
                     x,
                     144,
                     &format!(
-                        "{}  {}  {}",
-                        if i == 0 { "Kasse" } else { "Mafia" },
-                        story.standing[i],
-                        if ok {
-                            "+15"
-                        } else if story.accepted & (1 << i) != 0 {
-                            "-5"
-                        } else {
-                            "0"
-                        }
+                        "{}  {}{delta}",
+                        if i == 0 { "Vers." } else { "Mafia" },
+                        story.standing[i]
                     ),
                     if ok { TEAL } else { RUST },
                 );
@@ -1974,7 +2032,13 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
             )
         };
         c.text(341, 209, &next, INK);
-        c.right(576, 209, &format!("{} Sterne", s.progress.stars), WOOD);
+        let stars = s.progress.stars;
+        c.right(
+            576,
+            209,
+            &format!("{stars} {}", if stars == 1 { "Stern" } else { "Sterne" }),
+            WOOD,
+        );
     } else if done {
         c.dash(340, 92, 233, STEEL);
         c.text(
@@ -1999,7 +2063,7 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
         );
         if let Some(v) = &s.story {
             c.frame(339, 148, 237, 62, TEAL, PAPER);
-            for (i, label) in ["Kasse", "Mafia"].iter().enumerate() {
+            for (i, label) in ["Vers.", "Mafia"].iter().enumerate() {
                 let ok = v.done & (1 << i) != 0;
                 c.text(
                     351,
