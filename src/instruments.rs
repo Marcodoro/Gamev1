@@ -151,7 +151,17 @@ pub fn cool(c: &mut Canvas, b: &Table, t: f32) {
         c.frame(u - 4, v - 4, 11, 11, TEAL, 0x80cddd);
         c.r(u - 2, v - 2, 5, 2, LIGHT);
     }
-    c.center(339, 74, "Eisfach", WHITE, 1);
+    c.center(
+        339,
+        74,
+        if b.double_pack {
+            "Doppelpack"
+        } else {
+            "Eisfach"
+        },
+        WHITE,
+        1,
+    );
     if b.needs_ice {
         reticle(c, ice, 21, b.ready());
     }

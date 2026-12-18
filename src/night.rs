@@ -109,12 +109,12 @@ pub fn title(c: &mut Canvas, t: f32) {
     }
     c.r(27, 40, 4, 91, CORAL);
     c.text(48, 44, "KLINIK 03    /    22.00 UHR", GOLD);
-    c.print(46, 66, "ST. KLEMM", PAPER, 4);
-    c.print(48, 108, "Nachtdienst", MINT, 2);
+    c.print(39, 68, "COMPLICATIONS", PAPER, 3);
+    c.print(48, 108, "St. Klemm", MINT, 2);
     c.dash(46, 152, 214, STEEL);
-    c.text(47, 166, "Drei Patienten bis zum Morgen.", SILVER);
+    c.text(47, 166, "Drei Fälle. Deine Klinik. Eine Nacht.", SILVER);
     c.text(46, 327, "F1   Einarbeitung", SILVER);
-    c.right(260, 327, "0.7", STEEL);
+    c.right(260, 327, "Nachtdienst", STEEL);
 }
 
 pub fn letter(c: &mut Canvas) {
@@ -131,12 +131,12 @@ pub fn letter(c: &mut Canvas) {
         "10.000 € stehen noch im Buch. Jede Nacht sind 100 € fällig.",
         "Fehlt nach Miete und Löhnen das Geld, ist hier Schluss.",
         "",
-        "Die korrupte Krankenkasse kauft gefälschte Berichte.",
-        "Die Mafia-Bosse wollen, dass manche Betten leer bleiben.",
-        "Ihre Aufträge findest du heimlich am PC im Arztbüro.",
+        "Öffne die Akte im Büro. Drei Fälle passen in die Nacht.",
+        "Sieh dir Befundkosten und Honorar an. Du hast die Wahl.",
+        "Depot und Werkstatt bringen dir neue Fachpatienten.",
         "",
-        "Beide erwarten Ergebnisse. Unter 20 Ruf lassen sie dich",
-        "fallen. Bei 100 Verdacht steht die Polizei vor der Tür.",
+        "Die Jobs am PC sind freiwillig. Zusagen haben Folgen.",
+        "Unter 20 Ruf oder bei 100 Verdacht ist Schluss.",
         "",
         "Drei Patienten. Dann kassiere ich.     /     Der Gläubiger",
     ]
@@ -183,7 +183,7 @@ pub fn computer(c: &mut Canvas, g: &Game, t: f32) {
         c.text(
             58,
             70,
-            "Drei Fälle   /   +15 Ruf für Erfüllung    -5 je offenem Auftrag am Morgen",
+            "Freiwillig   /   Erfüllt +15 Ruf    /    Zugesagt und verpasst -5",
             GOLD,
         );
         for i in 0..2 {

@@ -84,6 +84,12 @@ pub struct Table {
     pub center: Vec2,
     pub priority: Option<usize>,
     pub heavy: Option<usize>,
+    pub chute: bool,
+    pub feeding: Option<usize>,
+    pub quick_probe: bool,
+    pub demonstrate: bool,
+    pub echo: Option<Vec2>,
+    pub double_pack: bool,
     pub impact: Option<(Vec2, f32, f32)>,
     pub released: Option<usize>,
     grip: Option<Vec2>,
@@ -165,6 +171,14 @@ impl Table {
     pub const ICE: Vec2 = Vec2::new(339., 91.);
     pub const PORTS: [Vec2; 2] = [Vec2::new(171., 94.), Vec2::new(283., 94.)];
     pub fn new(task: Task, variant: usize, hard: bool, calibrated: bool) -> Self {
+        Self::build(task, variant, hard, calibrated, false)
+    }
+
+    pub fn trauma(variant: usize, hard: bool, calibrated: bool) -> Self {
+        Self::build(Task::Extract, variant, hard, calibrated, true)
+    }
+
+    fn build(task: Task, variant: usize, hard: bool, calibrated: bool, trauma: bool) -> Self {
         // Draw once per case. Clearance bands leave both sides of the puzzle open.
         let roll = |key: u32, n: u32| crate::shift::mix(variant as u32 ^ key) % n;
         let mut angle = [-0.48, 0.39, -0.33, 0.52][variant % 4];
@@ -354,7 +368,7 @@ impl Table {
             Task::Align | Task::Press => [center - axis(angle) * 34., center + axis(angle) * 34.],
         };
         let mut pieces = vec![];
-        let heavy = (task == Task::Extract && variant >= 12 && roll(124, 3) != 0)
+        let heavy = (trauma || (task == Task::Extract && variant >= 12 && roll(124, 3) != 0))
             .then(|| roll(125, 2) as usize);
         for (i, p) in targets.into_iter().enumerate() {
             if task == Task::Extract {
@@ -391,6 +405,12 @@ impl Table {
             stop_sites,
             priority: None,
             heavy,
+            chute: false,
+            feeding: None,
+            quick_probe: false,
+            demonstrate: false,
+            echo: None,
+            double_pack: false,
             impact: None,
             released: None,
             grip: None,
@@ -429,6 +449,27 @@ impl Table {
             missed: 0.,
             speed: 0.,
             previous: start,
+        }
+    }
+
+    // Keep the accepted pose, including small errors, for the press stage.
+    // A half-turn is equivalent, but the left and right goals must not swap.
+    pub fn seat_splint(&mut self, pos: Vec2, rotation: f32) {
+        debug_assert_eq!(self.task, Task::Press);
+        self.center = pos;
+        self.angle = wrap(
+            rotation
+                + if rotation.cos() < 0. {
+                    std::f32::consts::PI
+                } else {
+                    0.
+                },
+        );
+        let arm = axis(self.angle) * 34.;
+        self.targets = [pos - arm, pos + arm];
+        for (part, at) in self.pieces.iter().zip(self.targets) {
+            let body = &mut self.world.bodies[part.body];
+            body.set_translation(v(at - Vec2::Y * 12.), true);
         }
     }
 
@@ -488,7 +529,7 @@ impl Table {
         }
     }
     pub fn near(&self) -> Option<usize> {
-        if self.task != Task::Extract {
+        if self.task != Task::Extract || self.feeding.is_some() {
             return None;
         }
         let i = self.goal();
@@ -526,6 +567,7 @@ impl Table {
         self.flick = Vec2::ZERO;
     }
     pub fn rest(&mut self) {
+        self.feeding = None;
         self.hooked = false;
         self.broken = false;
         self.impact = None;
@@ -639,7 +681,11 @@ impl Table {
         self.pos().distance(if self.hooked { b } else { a }) < self.tolerance(16., 11.)
     }
     pub fn in_bin(&self) -> bool {
-        self.attached.is_some_and(|i| Self::in_tray(self.piece(i)))
+        self.attached
+            .is_some_and(|i| Self::in_tray(self.piece(i)) || self.in_chute(self.piece(i)))
+    }
+    fn in_chute(&self, p: Vec2) -> bool {
+        self.chute && (p.x - TRAY.x).abs() < 44. && (119. ..=164.).contains(&p.y)
     }
     fn drive(&mut self, h: Hand) {
         if h.clicked && self.can_grab(h.cursor) {
@@ -774,7 +820,10 @@ impl Table {
             }
             let b = &mut self.world.bodies[p.body];
             let mut force = Vector::ZERO;
-            if self.task == Task::Press {
+            if self.feeding == Some(i) {
+                let delta = (v(TRAY) - b.translation()) * Vector::new(1., 1., 0.);
+                force = delta * 76. - b.linvel() * 7.;
+            } else if self.task == Task::Press {
                 let rest = v(self.targets[i] - Vec2::Y * 12.);
                 force = (rest - b.translation()) * 148. - b.linvel() * 8.;
             } else {
@@ -802,6 +851,17 @@ impl Table {
 
     pub fn step(&mut self, h: Hand) -> Event {
         self.elapsed += DT;
+        if let Some(origin) = self.echo
+            && self.completed[0]
+        {
+            // The second echo wanders around its seeded centre. A completed
+            // survey freezes the measured location for the cooling stage.
+            self.targets[1] = origin
+                + vec2(
+                    (self.elapsed * 2.7).sin() * 9.,
+                    (self.elapsed * 1.35).cos() * 6.,
+                );
+        }
         if self.broken {
             return Event::None;
         }
@@ -955,7 +1015,7 @@ impl Table {
                         } else {
                             let i = self.goal();
                             self.completed[i] = true;
-                            self.needs_ice = true;
+                            self.needs_ice = !self.double_pack;
                             event = Event::Good;
                         }
                     }
@@ -998,6 +1058,12 @@ impl Table {
 
                 if self.held() && self.probe_in_range() && self.speed < self.tolerance(56., 29.) {
                     self.progress += DT / if self.hard { 0.81 } else { 0.56 };
+                    // A short reading trades the second sample and its
+                    // stabilising map for an immediate preliminary diagnosis.
+                    if self.quick_probe && i == 0 && h.pinch && self.progress >= 0.2 {
+                        self.completed[0] = true;
+                        return Event::Done;
+                    }
                     if self.progress >= 1. {
                         self.progress = 0.;
                         self.completed[i] = true;
@@ -1008,7 +1074,14 @@ impl Table {
                 }
             }
             Task::Extract => {
-                if let Some(i) = self.attached {
+                if let Some(i) = self.feeding {
+                    if Self::in_tray(self.piece(i)) {
+                        self.feeding = None;
+                        self.completed[i] = true;
+                        self.world.bodies[self.pieces[i].body].set_enabled(false);
+                        event = Event::Good;
+                    }
+                } else if let Some(i) = self.attached {
                     let p = self.piece(i);
                     let strain = p.distance(self.tip());
                     self.load = (strain / self.tolerance(35., 25.)).min(1.);
@@ -1022,6 +1095,10 @@ impl Table {
                             self.completed[i] = true;
                             self.world.bodies[self.pieces[i].body].set_enabled(false);
                             event = Event::Good;
+                        } else if self.in_chute(p) {
+                            self.feeding = Some(i);
+                            self.loose[i] = true;
+                            self.world.bodies[self.pieces[i].body].set_linvel(Vector::ZERO, true);
                         } else {
                             // A loose fragment coasts with its Rapier velocity after the jaws open.
                             if self.loose[i] {

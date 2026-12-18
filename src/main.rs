@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod career;
+mod clinic;
 mod coach;
 mod game;
 mod instruments;
@@ -70,7 +71,7 @@ fn main() -> AppExit {
                 .set(ImagePlugin::default_nearest())
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "St. Klemm   /   Nachtdienst".into(),
+                        title: "Complications   /   St. Klemm".into(),
                         resolution: WindowResolution::new(1280, 720)
                             .with_scale_factor_override(1.0),
                         present_mode: PresentMode::AutoVsync,
@@ -308,10 +309,17 @@ fn smoke_test(
             6 => state.game.choose(5),
             8 | 10 => state.game.choose(10),
             12 => state.game.tutorial(),
-            14 | 17 | 20 | 23 => state.game.choose(1),
+            14 => state.game.choose(6),
+            17 | 20 | 29 => state.game.choose(1),
+            23 => state.game.choose(3),
+            26 => {
+                if let Some(action) = view::hit(&state.game, Vec2::new(54., 70.)) {
+                    state.game.choose(action);
+                }
+            }
             _ => {}
         }
-        if state.frames == 30 {
+        if state.frames == 36 {
             // Read the exact texture submitted to Bevy without depending on GPU readback.
             let frame = images
                 .get(&state.image)
@@ -320,6 +328,8 @@ fn smoke_test(
                 .try_into_dynamic()
                 .unwrap();
             let ok = state.game.page == game::Page::Work
+                && state.game.c.story.is_some()
+                && state.game.table.as_ref().is_some_and(|b| b.quick_probe)
                 && std::fs::create_dir_all("target").is_ok()
                 && frame.save("target/window.png").is_ok();
             exit.write(if ok {

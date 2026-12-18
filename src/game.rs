@@ -44,7 +44,8 @@ pub struct Patient {
     pub sensitive: bool,
 }
 
-const QUEUE: [Patient; 14] = [
+pub const PATIENT_COUNT: usize = 14;
+const QUEUE: [Patient; PATIENT_COUNT] = [
     Patient {
         name: "Lotte Kern",
         age: 46,
@@ -118,7 +119,7 @@ const QUEUE: [Patient; 14] = [
     Patient {
         name: "Ari Herbst",
         age: 34,
-        complaint: "Die Naht am Schutzanzug ist offen.",
+        complaint: "Der Verband hat gekündigt.",
         shard: false,
         sensitive: false,
     },
@@ -132,14 +133,14 @@ const QUEUE: [Patient; 14] = [
     Patient {
         name: "Jule Mai",
         age: 36,
-        complaint: "Mein Wärmechip blinkt doppelt.",
+        complaint: "Mein Fieber tanzt Polka.",
         shard: false,
         sensitive: false,
     },
     Patient {
         name: "Enno Moos",
         age: 41,
-        complaint: "Der Pulssender flackert violett.",
+        complaint: "Mein Puls leuchtet violett.",
         shard: false,
         sensitive: false,
     },
@@ -159,7 +160,10 @@ pub struct Game {
     pub reward: i32,
     pub reward_time: f32,
     pub promotion: f32,
-    shield: bool,
+    pub shield: u8,
+    pub survey: Option<[bevy::math::Vec2; 2]>,
+    pub closure: Option<Task>,
+    learned: u16,
     pub rooms: [Option<Box<Scene>>; 3],
     pub office_choice: usize,
     pub overview: bool,
@@ -179,7 +183,7 @@ pub struct Game {
     first_right: Option<bool>,
     pub wrong: bool,
     retried_patch: bool,
-    dropped: bool,
+    pub drops: u8,
     pub seconds: f32,
     pub failed: bool,
     pub notice: String,
@@ -221,7 +225,10 @@ impl Game {
             reward: 0,
             reward_time: 0.,
             promotion: 0.,
-            shield: false,
+            shield: 0,
+            survey: None,
+            closure: None,
+            learned: 0,
             rooms: Default::default(),
             office_choice: 0,
             overview: false,
@@ -241,7 +248,7 @@ impl Game {
             first_right: None,
             wrong: false,
             retried_patch: false,
-            dropped: false,
+            drops: 0,
             seconds: 0.,
             failed: false,
             notice: String::new(),
@@ -448,6 +455,9 @@ impl Game {
             return;
         }
         match kind {
+            File if self.page == Desk && self.parked.is_none() && self.can_choose() => {
+                self.choose(3)
+            }
             File => self.choose(1),
             Books => self.tutorial(),
             Radio => self.announce("Nachtradio   /   Die kurze Pause für zwischendurch", 1210),
@@ -534,7 +544,7 @@ impl Game {
                 && !b.broken
                 && s.pos(b.task.kind()).is_none()
             {
-                self.dropped |= b.attached.is_some();
+                self.drops = self.drops.saturating_add(u8::from(b.attached.is_some()));
                 b.disable();
             }
             self.breakage(kind.label(), response.breaks);
@@ -593,7 +603,9 @@ impl Game {
             if table.task == Task::Inject {
                 self.flawless = false;
             }
-            self.dropped |= table.attached.is_some();
+            self.drops = self
+                .drops
+                .saturating_add(u8::from(table.attached.is_some()));
             table.rest();
             self.click = None;
             self.last_pointer = None;
@@ -604,7 +616,8 @@ impl Game {
         if self.c.seed == 0 {
             return ((self.c.day - 1) * 3 + self.c.cases) as usize;
         }
-        12 + crate::shift::draw(self.c.seed, self.c.day, 41 + self.c.cases as u32) % 60000
+        12 + crate::shift::draw(self.c.seed, self.c.day, 41 + self.file(self.c.cases) as u32)
+            % 60000
     }
     pub fn order(&self) -> Option<Task> {
         match self.queue_id(self.c.cases) {
@@ -633,13 +646,34 @@ impl Game {
     pub fn name(&self, slot: i32) -> &'static str {
         QUEUE[self.identity(slot)].name
     }
-    // Rotate identities together so distinct cases never share a waiting-room seat.
+    pub fn tomorrow(&self) -> Option<&'static str> {
+        self.c.tomorrow.map(|v| QUEUE[v.person].name)
+    }
+    // Swap portraits if the returning patient was already in tonight's draw.
     pub fn identity(&self, slot: i32) -> usize {
-        let id = self.queue_id(slot);
         if self.c.seed == 0 {
-            return id;
+            return self.queue_id(slot);
         }
-        (id + crate::shift::draw(self.c.seed, self.c.day, 301) % QUEUE.len()) % QUEUE.len()
+        let file = self.file(slot);
+        let scheduled = self.appointments();
+        let offset = crate::shift::draw(self.c.seed, self.c.day, 301) % QUEUE.len();
+        let portrait = |n: usize| {
+            let id = if n < 3 {
+                scheduled[n]
+            } else {
+                (0..QUEUE.len())
+                    .filter(|i| !scheduled.contains(i))
+                    .nth(n - 3)
+                    .unwrap()
+            };
+            (id + offset) % QUEUE.len()
+        };
+        let id = portrait(file);
+        match self.c.returning {
+            Some(visitor) if file == 3 => visitor.person,
+            Some(visitor) if id == visitor.person => portrait(3),
+            _ => id,
+        }
     }
     // One of the three slots contrasts with the other two. Keep the same
     // presentation across admission, examination and follow-up tasks.
@@ -648,7 +682,7 @@ impl Game {
             return self.c.cases == 1;
         }
         let pick = crate::shift::draw(self.c.seed, self.c.day, 303) % 6;
-        (self.c.cases as usize == pick % 3) ^ (pick >= 3)
+        (self.file(self.c.cases) % 3 == pick % 3) ^ (pick >= 3)
     }
     pub fn patient(&self) -> Patient {
         let id = self.queue_id(self.c.cases);
@@ -676,6 +710,12 @@ impl Game {
                 (_, true) => "Knacks beim Mondspaziergang.",
             };
         }
+        match self.file(self.c.cases) {
+            3 if let Some(visit) = self.c.returning => case.complaint = visit.case().1,
+            crate::clinic::ECHO => case.complaint = "Das Fieber hat ein Echo!",
+            crate::clinic::TRAUMA => case.complaint = "Glasregen im Spiegelkabinett.",
+            _ => {}
+        }
         let who = QUEUE[self.identity(self.c.cases)];
         Patient {
             name: who.name,
@@ -692,11 +732,17 @@ impl Game {
             }
         }
         if self.c.seed != 0 {
-            if self.c.story.is_some() && self.c.day == 1 {
-                // Teach one scan, one treatment order and the new operation.
-                return [10, 1, 6][slot.clamp(0, 2) as usize];
-            }
-            return crate::shift::queue(self.c.seed, self.c.day)[slot.clamp(0, 2) as usize];
+            let base = self.appointments();
+            return match self.file(slot) {
+                crate::clinic::ECHO => 12,
+                crate::clinic::TRAUMA => 4,
+                3 if let Some(visit) = self.c.returning => visit.case().0,
+                3 => [8, 6, 9, 7]
+                    .into_iter()
+                    .find(|id| !base.contains(id))
+                    .unwrap(),
+                i => base[i],
+            };
         }
         let order = [
             [0, 1, 2],
@@ -709,7 +755,7 @@ impl Game {
         order[(self.c.day as usize - 1) % order.len()][slot.clamp(0, 2) as usize]
     }
     pub fn vip(&self) -> bool {
-        self.c.cases == 2
+        self.file(self.c.cases) == 2
     }
     pub fn limit(&self) -> i32 {
         (if self.c.hard { 55 } else { 85 }) + if self.c.levels[0] >= 2 { 15 } else { 0 }
@@ -723,11 +769,22 @@ impl Game {
         if self.c.seed == 0 {
             0
         } else {
-            crate::shift::weighted(self.c.seed, self.c.day, self.c.cases, stream, weights)
+            let id = self.file(self.c.cases) as i32;
+            crate::shift::weighted(
+                self.c.seed,
+                self.c.day,
+                id % 3,
+                stream + 100 * (id / 3) as u32,
+                weights,
+            )
         }
     }
     fn program(&self) -> usize {
-        self.roll(2, &[50, 30, 20])
+        if self.closure == Some(Task::Seal) || self.file(self.c.cases) == crate::clinic::ECHO {
+            1
+        } else {
+            self.roll(2, &[50, 30, 20])
+        }
     }
     pub fn rehab(&self) -> (&'static str, i32, i32) {
         [("Gruppe", 60, 32), ("Musik", 45, 19), ("Bewegung", 75, 40)][self.program()]
@@ -827,9 +884,17 @@ impl Game {
             8 + self.c.admin.min(6)
         }
     }
-    pub fn charges(&self) -> [(&'static str, i32); 8] {
+    pub fn charges(&self) -> [(&'static str, i32); 9] {
         let mut lines = [
-            ("Behandlung", 92),
+            ("Behandlung", self.base_fee(self.c.cases)),
+            (
+                "Klammernaht",
+                if self.closure == Some(Task::Seal) && self.special() == Some(Task::Seal) {
+                    24
+                } else {
+                    0
+                },
+            ),
             ("Stabilität", self.hp / 4),
             ("Dienstbonus", self.role_pay()),
             ("Rangzulage", self.c.rank_pay()),
@@ -873,12 +938,36 @@ impl Game {
     }
     fn setup(&mut self, task: Task) {
         self.overview = false;
-        self.table = Some(Table::new(
-            task,
-            self.variant(),
-            self.c.hard || self.exam,
-            self.c.calibrated,
-        ));
+        let hard = self.c.hard || self.exam;
+        let id = self.file(self.c.cases);
+        let mut next = if task == Task::Extract && id == crate::clinic::TRAUMA {
+            Table::trauma(self.variant(), hard, self.c.calibrated)
+        } else {
+            Table::new(task, self.variant(), hard, self.c.calibrated)
+        };
+        if task == Task::Press
+            && let Some(previous) = self.table.as_ref().filter(|b| b.task == Task::Align)
+        {
+            next.seat_splint(previous.pos(), previous.rot());
+        }
+        if task == Task::Probe && self.c.seed != 0 && !self.training() {
+            next.quick_probe = true;
+            if id == crate::clinic::ECHO {
+                next.echo = Some(next.targets[1]);
+            }
+        }
+        if task == Task::Cool {
+            next.double_pack = self.c.assistant || self.survey.is_some();
+            if let Some(sites) = self.survey {
+                next.targets = sites;
+            }
+        }
+        next.chute = task == Task::Extract && self.c.levels[2] > 0;
+        next.demonstrate = self.learned & (1 << task as u16) == 0;
+        if matches!(task, Task::Seal | Task::Patch) {
+            self.closure = Some(task);
+        }
+        self.table = Some(next);
         let glass = self.patient().shard;
         let priority = self.priority(task);
         let scan = self.roll(1, &[50, 30, 20]);
@@ -941,8 +1030,10 @@ impl Game {
             self.announce(
                 if self.lesson == 6 {
                     "Röntgenbild fertig. Die ganze Platte ist belichtet."
-                } else if self.special() == Some(Task::Seal) {
+                } else if self.closure == Some(Task::Seal) {
                     "Alle drei Verschlüsse sitzen."
+                } else if self.closure == Some(Task::Patch) && !self.patient().shard {
+                    "Beide Wundstreifen sitzen. Zeit für die Station."
                 } else if self.order().or(self.special()) == Some(Task::Inject) {
                     "Serum verabreicht. Das Leuchten klingt ab."
                 } else if self.order().or(self.special()) == Some(Task::Cool) {
@@ -1014,9 +1105,9 @@ impl Game {
             11 | 13 => self.first_right != Some(true),
             12 | 14 => self.first_right != Some(false),
             7 | 9 => self.seconds <= 25.,
-            0 => !self.retried_patch,
+            0 => !self.retried_patch && self.closure != Some(Task::Seal),
             1 => self.hp == 100,
-            2 => !self.dropped,
+            2 => self.drops == 0,
             3 => self.seconds <= 40.,
             4 => self.scanned && self.hp == 100,
             _ => self.hp >= 90,
@@ -1046,6 +1137,9 @@ impl Game {
             }
         }
         let clean = self.clean();
+        if self.books_return(option) {
+            out.tomorrow = Some(self.visit());
+        }
         if clean {
             out.rep += if vip { 6 } else { 3 };
         } else {
@@ -1404,15 +1498,24 @@ impl Game {
                 self.page = Desk;
                 self.save();
             }
+            (Lobby, 11..=16) if self.available(n as i32 - 11) => {
+                let slot = n - 11;
+                self.c.roster[self.c.cases as usize..=slot].rotate_right(1);
+                self.save();
+                self.choose(1);
+                return;
+            }
             (Desk | Lobby, 1) => {
                 self.shadow = false;
                 self.from_lobby = self.page == Lobby;
-                self.shield = self.c.levels[2] >= 2;
+                self.shield = u8::from(self.c.levels[2] >= 2);
+                self.survey = None;
+                self.closure = None;
                 self.hp = 100;
                 self.seconds = 0.;
                 self.wrong = false;
                 self.retried_patch = false;
-                self.dropped = false;
+                self.drops = 0;
                 self.failed = false;
                 self.served = false;
                 self.exam = false;
@@ -1501,6 +1604,10 @@ impl Game {
                 self.announce(
                     if self.training() {
                         "Investition verbucht. In der Kasse die Nacht abschließen."
+                    } else if n == 2 && self.c.levels[1] == 1 {
+                        "Echoambulanz eröffnet. Neuer Fall in der Fallwahl."
+                    } else if n == 3 && self.c.levels[2] == 1 {
+                        "Splitter-OP eröffnet. Sogablage montiert."
                     } else {
                         &msg
                     },
@@ -1642,7 +1749,7 @@ impl Game {
                 self.announce("Kein Röntgenauftrag. Nutze das markierte Gerät.", 205)
             }
             (Admission, 2) if self.special().is_some() => {
-                self.announce("Die Sonde muss zuerst beide Signale prüfen.", 205)
+                self.announce("Zuerst mit der Sonde mindestens ein Signal prüfen.", 205)
             }
             (Admission, 1..=3) if self.order().is_some() => {
                 let task = self.order().unwrap();
@@ -1673,6 +1780,7 @@ impl Game {
                 self.setup(Task::Probe);
             }
             (Admission, 2) => self.page = Diagnosis,
+            (Diagnosis, 2) if self.special() == Some(Task::Seal) => self.setup(Task::Patch),
             (Diagnosis, 1 | 2) if self.special().is_some() => {
                 let task = self.special().unwrap();
                 if (n == 2) != (task == Task::Inject) {
@@ -1747,7 +1855,7 @@ impl Game {
                 self.page = if n == 3 { Duty } else { Desk };
                 self.save();
                 if n == 1 {
-                    self.choose(1);
+                    self.choose(if self.c.returning.is_some() { 3 } else { 1 });
                 }
             }
             _ => (),
@@ -1823,6 +1931,10 @@ impl Game {
             let held = t.held();
             let carried = t.attached.is_some();
             let event = t.step(input);
+            if matches!(event, Event::Good | Event::Done) {
+                self.learned |= 1 << task as u16;
+                t.demonstrate = false;
+            }
             if let Some((_, time, power)) = t.impact
                 && time == t.elapsed
                 && !matches!(event, Event::Hit | Event::Broken)
@@ -1846,7 +1958,7 @@ impl Game {
             let slipped = carried
                 && t.attached.is_none()
                 && matches!(event, Event::Hit | Event::Slip | Event::Dropped);
-            self.dropped |= slipped;
+            self.drops = self.drops.saturating_add(u8::from(slipped));
             if !held && t.held() {
                 self.sound = 490;
                 self.notice_secs = 0.;
@@ -1872,7 +1984,7 @@ impl Game {
                 }
                 Event::Sweep => self.sound = 1204 + (t.progress * 5.) as u16,
                 Event::Broken => {
-                    self.dropped |= carried;
+                    self.drops = self.drops.saturating_add(u8::from(carried));
                     if let Some(scene) = self.rooms[Room::Op as usize].as_mut() {
                         scene.break_tool(task.kind());
                     }
@@ -1909,11 +2021,17 @@ impl Game {
                     self.notice_secs = 0.;
                 }
                 Event::Dropped => self.announce(
-                    "Zu früh gelöst. Rechts erneut greifen oder mit R zurückholen.",
+                    if self.c.assistant && self.drops == 1 {
+                        "Mia schützt die Wunde. Glas erneut greifen."
+                    } else if self.c.seed != 0 {
+                        "Glas verloren. Erneut greifen, danach ist eine Naht nötig."
+                    } else {
+                        "Zu früh gelöst. Rechts erneut greifen oder mit R zurückholen."
+                    },
                     205,
                 ),
-                Event::Hit if self.shield => {
-                    self.shield = false;
+                Event::Hit if self.shield > 0 => {
+                    self.shield -= 1;
                     self.announce("Stoßschutz verbraucht. Keine Stabilität verloren.", 740);
                 }
                 Event::Hit => {
@@ -1947,6 +2065,14 @@ impl Game {
                 Event::Good => {
                     self.notice_secs = 0.;
                     self.sound = match task {
+                        Task::Seal => {
+                            if t.stitches == 1 {
+                                740
+                            } else {
+                                830
+                            }
+                        }
+                        Task::Probe => 1203,
                         Task::Inject => 1200,
                         Task::Cool => 1203,
                         Task::Press => 620,
@@ -1955,8 +2081,12 @@ impl Game {
                     };
                 }
                 Event::Done => match task {
-                    Task::Xray if self.training() => self.discharge(false),
+                    Task::Xray if training => self.discharge(false),
                     Task::Xray | Task::Probe => {
+                        if task == Task::Probe && t.quick_probe && t.count() == 2 {
+                            self.survey = Some(t.targets);
+                            self.shield += 1;
+                        }
                         self.rooms[Room::Op as usize] = None;
                         self.enter();
                         self.page = Diagnosis;
@@ -1964,6 +2094,10 @@ impl Game {
                         self.announce(
                             if self.xray {
                                 "Röntgenbild fertig. Jetzt den Befund zuordnen."
+                            } else if self.survey.is_some() {
+                                "Beide Signale erfasst. Ein Stoß ist jetzt abgesichert."
+                            } else if !training && self.c.seed != 0 {
+                                "Kurzbefund. Kein zusätzlicher Stoßschutz."
                             } else {
                                 "Beide Messungen fertig. Lies jetzt den Befund."
                             },
@@ -1971,12 +2105,26 @@ impl Game {
                         );
                     }
                     Task::Extract => {
-                        self.setup(Task::Patch);
-                        self.announce("Beide Splitter entfernt. Zwei Pflaster fehlen noch.", 860);
+                        if self.c.seed != 0 && self.drops > u8::from(self.c.assistant) {
+                            self.setup(Task::Seal);
+                            self.announce(
+                                "Komplikation nach Glasverlust. Drei Verschlüsse setzen.",
+                                620,
+                            );
+                        } else {
+                            self.setup(Task::Patch);
+                            self.announce(
+                                "Beide Splitter entfernt. Zwei Pflaster fehlen noch.",
+                                860,
+                            );
+                        }
                     }
                     Task::Align => {
                         self.setup(Task::Press);
-                        self.announce("Schiene sitzt. Jetzt beide Stifte eindrücken.", 730);
+                        self.announce(
+                            "Deine Schiene sitzt. Beide Stifte von oben eindrücken.",
+                            730,
+                        );
                     }
                     _ => self.discharge(false),
                 },

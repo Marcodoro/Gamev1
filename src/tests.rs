@@ -226,6 +226,7 @@ fn treat(g: &mut Game) {
         ..Default::default()
     };
     let (targets, task, angle) = (b.targets, b.task, b.angle);
+    let double_pack = b.double_pack;
     let center = b.center;
     g.tick(DT, h);
     h.clicked = false;
@@ -254,7 +255,10 @@ fn treat(g: &mut Game) {
             }
         }
         Task::Cool => {
-            for p in [targets[0], Table::ICE, targets[1]] {
+            for p in [targets[0], Table::ICE, targets[1]]
+                .into_iter()
+                .filter(|p| !double_pack || *p != Table::ICE)
+            {
                 move_hand(g, &mut h, p, 167);
             }
         }
@@ -380,6 +384,23 @@ fn render_and_check_click_targets() {
     };
     render("start", &g);
     {
+        let mut clinic = Game::new(None);
+        choices(&mut clinic, &[6, 1, 1]);
+        clinic.c.seed = 42;
+        clinic.c.levels[1..3].fill(1);
+        clinic.choose(3);
+        render("referrals", &clinic);
+        choices(&mut clinic, &[16, 3]);
+        treat(&mut clinic);
+        clinic.choose(1);
+        clinic.notice_secs = 0.;
+        render("chute", &clinic);
+        treat(&mut clinic);
+        treat(&mut clinic);
+        serve(&mut clinic);
+        render("followup", &clinic);
+    }
+    {
         let mut night = Game::launch(None);
         render("title", &night);
         assert_eq!(view::hit(&night, vec2(88., 217.)), Some(1));
@@ -394,6 +415,9 @@ fn render_and_check_click_targets() {
         choices(&mut night, &[1, 2, 3, 2]);
         night.notice_secs = 0.;
         render("career", &night);
+        night.choose(3);
+        render("admissions", &night);
+        night.choose(2);
         night.choose(6);
         render("projects", &night);
         night.escape();
@@ -1497,8 +1521,13 @@ fn three_case_campaign_and_contracts() {
     assert_eq!(loaded.c.story, g.c.story);
     assert_eq!(loaded.page, Page::Report);
     std::fs::remove_file(path).unwrap();
+    let booked = loaded.tomorrow().unwrap();
     loaded.choose(1);
+    assert_eq!(loaded.page, Page::Lobby);
+    assert_eq!(loaded.name(3), booked);
+    loaded.choose(14);
     assert_eq!(loaded.page, Page::Admission);
+    assert_eq!(loaded.patient().name, booked);
     assert_eq!(loaded.c.story.unwrap().accepted, 0);
 }
 #[test]
@@ -1515,6 +1544,9 @@ fn debt_reputation_and_heat_limits() {
     c.story.as_mut().unwrap().standing = [25, 30];
     c.finish_day();
     assert!(c.ending().is_none());
+    assert_eq!(c.story.as_ref().unwrap().standing, [25, 30]);
+    c.story.as_mut().unwrap().accepted = 1;
+    c.finish_day();
     c.finish_day();
     assert!(c.lost());
     c.story = Some(Default::default());
@@ -1663,7 +1695,7 @@ fn legacy_story_keeps_police_and_can_finish_with_a_final_payment() {
     let text = std::fs::read_to_string(&path).unwrap();
     let mut fields: Vec<_> = text.split_whitespace().collect();
     fields[0] = "KLEMM-5";
-    fields.drain(36..46);
+    fields.drain(36..54);
     std::fs::write(&path, fields.join(" ")).unwrap();
     let old = Career::load(&path).unwrap();
     assert_eq!(old, g.c);
@@ -1694,5 +1726,216 @@ fn office_shelf_items_open_their_actual_destinations() {
         assert_eq!(g.page, page);
         g.escape();
         assert_eq!(g.page, Page::Desk);
+    }
+}
+
+#[test]
+fn medical_roster_tracks_the_person_and_survives_reload() {
+    let path = std::env::temp_dir().join(format!(
+        "complications-admission-{}.sav",
+        std::process::id()
+    ));
+    let mut g = Game::new(None);
+    g.path = Some(path.clone());
+    choices(&mut g, &[6, 1, 1]);
+    let target = g.c.target(crate::story::FUNDS);
+    let patient = g.name(target);
+    let regular = g.name(0);
+    g.choose(3);
+    assert_eq!(view::hit(&g, vec2(350., 70.)), Some(14));
+    g.choose(16);
+    assert_eq!(g.page, Page::Lobby);
+    g.choose(14);
+    assert_eq!(g.page, Page::Admission);
+    assert_eq!(g.file(0), 3);
+    assert_eq!(g.name(1), regular);
+    assert_eq!(g.name(g.c.target(crate::story::FUNDS)), patient);
+    assert_ne!(g.name(0), regular);
+    let mut reloaded = Game::new(Some(path.clone()));
+    reloaded.choose(3);
+    assert_eq!(reloaded.c, g.c);
+    assert_eq!(reloaded.variant(), g.variant());
+    assert_eq!(reloaded.patient().name, g.patient().name);
+    reloaded.c.paid = 1;
+    choices(&mut reloaded, &[3, 12]);
+    assert_eq!(reloaded.page, Page::Lobby);
+    assert_eq!(reloaded.c.roster, g.c.roster);
+    let orig = std::fs::read_to_string(&path).unwrap();
+    let mut fields: Vec<_> = orig.split_whitespace().collect();
+    fields[47] = fields[46];
+    std::fs::write(&path, fields.join(" ")).unwrap();
+    assert!(Career::load(&path).is_none());
+    fields.drain(46..54);
+    fields[0] = "KLEMM-6";
+    std::fs::write(&path, fields.join(" ")).unwrap();
+    assert_eq!(Career::load(&path).unwrap().roster, crate::clinic::ROSTER);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn unaccepted_jobs_do_not_end_a_medical_career() {
+    let mut c = Career::new(false);
+    c.story = Some(Default::default());
+    c.heat = 0;
+    for _ in 0..10 {
+        c.cash += 460;
+        c.finish_day();
+        assert!(c.ending().is_none());
+        c.next_day();
+    }
+    let s = c.story.unwrap();
+    assert_eq!(s.standing, [50, 50]);
+    assert_eq!(s.debt, 9000);
+}
+
+#[test]
+fn echo_clinic_links_the_exam_ward_and_next_shift() {
+    for quick in [false, true] {
+        let mut g = Game::new(None);
+        choices(&mut g, &[6, 1, 1]);
+        g.c.seed = 42;
+        choices(&mut g, &[4, 2, 4, 3, 15, 1]);
+        let b = g.table.as_ref().unwrap();
+        assert_eq!(b.task, Task::Probe);
+        assert!(b.echo.is_some());
+        if quick {
+            let at = b.targets[0];
+            let mut h = Hand {
+                cursor: b.pos(),
+                clicked: true,
+                down: true,
+                pinch: true,
+                ..Default::default()
+            };
+            g.tick(DT, h);
+            h.clicked = false;
+            move_hand(&mut g, &mut h, at, 40);
+        } else {
+            treat(&mut g);
+        }
+        assert_eq!(g.page, Page::Diagnosis);
+        assert_eq!(g.shield, u8::from(!quick));
+        assert_eq!(g.survey.is_some(), !quick);
+        g.choose(1);
+        let b = g.table.as_ref().unwrap();
+        assert_eq!(b.double_pack, !quick);
+        if let Some(sites) = g.survey {
+            assert_eq!(b.targets, sites);
+        }
+        treat(&mut g);
+        serve(&mut g);
+        let patient = g.patient().name;
+        assert!(g.books_return(1));
+        assert!(!g.books_return(2));
+        assert!(g.invoice(1).tomorrow.is_some());
+        assert_eq!(g.tomorrow(), None);
+        g.choose(1);
+        assert_eq!(g.tomorrow(), Some(patient));
+        // Bring the VIP forward, then finish the original wound case.
+        choices(&mut g, &[3, 14, 1]);
+        assert!(g.vip());
+        treat(&mut g);
+        serve(&mut g);
+        assert!(!g.books_return(1));
+        choices(&mut g, &[1, 1, 1]);
+        treat(&mut g);
+        g.choose(2);
+        treat(&mut g);
+        serve(&mut g);
+        g.choose(1);
+        assert_eq!(g.page, Page::Report);
+        let path =
+            std::env::temp_dir().join(format!("complications-return-{}.sav", std::process::id()));
+        g.c.save(&path).unwrap();
+        g.c = Career::load(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        g.choose(1);
+        assert_eq!(g.page, Page::Lobby);
+        assert_eq!(g.name(3), patient);
+        assert_eq!(g.base_fee(3), 132);
+        for slot in 0..6 {
+            for other in 0..slot {
+                assert_ne!(g.identity(slot), g.identity(other));
+            }
+        }
+        g.choose(14);
+        assert_eq!(g.patient().name, patient);
+        assert!(g.patient().complaint.contains("Eis"));
+        assert!(!g.can_book());
+        assert_eq!(g.special(), Some(Task::Inject));
+    }
+}
+
+#[test]
+fn suction_and_mia_change_the_operation() {
+    for (drop, assistant) in [(false, false), (true, false), (true, true)] {
+        let mut g = Game::new(None);
+        choices(&mut g, &[6, 1, 1]);
+        g.c.seed = 42;
+        g.c.assistant = assistant;
+        choices(&mut g, &[4, 5, 3, 6, 4, 3, 16, 3]);
+        treat(&mut g);
+        g.choose(1);
+        let b = g.table.as_ref().unwrap();
+        assert!(b.chute && b.heavy.is_some());
+        let targets = b.targets;
+        let mut h = Hand {
+            cursor: b.pos(),
+            clicked: true,
+            down: true,
+            ..Default::default()
+        };
+        g.tick(DT, h);
+        h.clicked = false;
+        let tip = Vec2::from_angle(-0.5) * 35.;
+        move_hand(&mut g, &mut h, targets[0] - tip, 55);
+        h.pinch = true;
+        let dest = if drop {
+            targets[0] + Vec2::Y * 25.
+        } else {
+            vec2(TRAY.x, 148.)
+        };
+        move_hand(&mut g, &mut h, dest - tip, 65);
+        h.pinch = false;
+        g.tick(DT, h);
+        assert_eq!(g.drops, u8::from(drop));
+        if drop {
+            g.recover_tool();
+            treat(&mut g);
+        } else {
+            let b = g.table.as_ref().unwrap();
+            assert!(b.feeding.is_some() && b.count() == 0);
+            move_hand(&mut g, &mut h, dest - tip, 110);
+            assert_eq!(g.table.as_ref().unwrap().count(), 1);
+            move_hand(&mut g, &mut h, targets[1] - tip, 55);
+            h.pinch = true;
+            move_hand(&mut g, &mut h, TRAY - tip, 80);
+            h.pinch = false;
+            g.tick(DT, h);
+        }
+        let closure = if drop && !assistant {
+            Task::Seal
+        } else {
+            Task::Patch
+        };
+        assert_eq!(g.table.as_ref().unwrap().task, closure);
+        treat(&mut g);
+        assert_eq!(g.page, Page::Station);
+        assert_eq!(g.charges()[1].1, 0);
+    }
+}
+
+#[test]
+fn primary_wound_has_two_payable_treatments() {
+    for (choice, task, pay) in [(1, Task::Seal, 24), (2, Task::Patch, 0)] {
+        let mut g = Game::new(None);
+        choices(&mut g, &[6, 1, 1, 1, 1]);
+        treat(&mut g);
+        g.choose(choice);
+        assert_eq!(g.table.as_ref().unwrap().task, task);
+        treat(&mut g);
+        assert_eq!(g.page, Page::Station);
+        assert_eq!(g.charges()[1].1, pay);
+        assert_eq!(g.visit().case().0, if choice == 1 { 13 } else { 12 });
     }
 }

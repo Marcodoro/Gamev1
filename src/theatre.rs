@@ -266,6 +266,10 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32, game: &crate::gam
                     1,
                 );
                 if current {
+                    if b.echo.is_some() && i == 1 {
+                        c.ring(u, v, 23 + pulse, MINT);
+                        c.ring(u, v, 26 - pulse, MINT);
+                    }
                     bracket(c, target, 19 + pulse, INK);
                     c.frame(u - 7, v - 35, 15, 14, INK, GOLD);
                     c.center(u, v - 31, if i == 0 { "1" } else { "2" }, INK, 1);
@@ -302,6 +306,23 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32, game: &crate::gam
             }
         }
         Task::Extract => {
+            if b.chute {
+                let glow = if b.in_bin() || b.feeding.is_some() {
+                    MINT
+                } else {
+                    SILVER
+                };
+                c.frame(299, 115, 90, 50, NIGHT, SLATE);
+                c.frame(301, 116, 86, 47, glow, TEAL);
+                for i in 0..3 {
+                    let y = 127 + (i * 10 + (t * 22.) as i32).rem_euclid(30);
+                    for x in [313, 373] {
+                        c.line(x - 4, y, x, y - 4, glow);
+                        c.line(x + 4, y, x, y - 4, glow);
+                    }
+                }
+                c.center(344, 139, "Sog", WHITE, 1);
+            }
             c.frame(296, 60, 98, 63, NIGHT, STEEL);
             c.frame(
                 298,
@@ -505,6 +526,25 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32, game: &crate::gam
                 c.r(x - 3, y - 6, 6, 2, PAPER);
             }
         }
+    }
+    // Demonstrate the missing movement at the tool itself. The same coach
+    // target drives the dotted path and the contextual mouse prompt.
+    if b.guides
+        && !b.broken
+        && ((b.demonstrate && b.elapsed > 3.) || b.missed > 0.)
+        && matches!(hint.gesture, Gesture::Take | Gesture::Drag)
+    {
+        let (from, to) = if b.held() {
+            (b.tip(), hint.aim)
+        } else {
+            (p + vec2(-20., 25.), p)
+        };
+        let progress = ((b.elapsed / 1.65).fract() * 1.25).min(1.);
+        let (u, v) = coords(from.lerp(to, progress));
+        c.ring(u, v, 9, WHITE);
+        c.ring(u, v, 10, MINT);
+        c.line(u - 3, v, u + 3, v, WHITE);
+        c.line(u, v - 3, u, v + 3, WHITE);
     }
     if b.held() {
         let origin = b.tip();

@@ -12,6 +12,10 @@ pub struct Career {
     pub progress: crate::progress::Progress,
     pub story: Option<crate::story::Story>,
     pub seed: u32,
+    // Positions change at admission. Patient IDs travel with their original file.
+    pub roster: [usize; 6],
+    pub returning: Option<crate::clinic::Visit>,
+    pub tomorrow: Option<crate::clinic::Visit>,
     pub day: i32,
     pub cases: i32,
     pub cash: i32,
@@ -52,6 +56,9 @@ impl Career {
             progress: Default::default(),
             story: None,
             seed: 0,
+            roster: crate::clinic::ROSTER,
+            returning: None,
+            tomorrow: None,
             day: 1,
             cases: 0,
             cash: if hard { 110 } else { 165 },
@@ -159,7 +166,7 @@ impl Career {
             (
                 "Depot",
                 [
-                    (90, "Sonde und Röntgen je 6 $ günstiger"),
+                    (90, "Echoambulanz öffnen. Befunde 6 $ günstiger"),
                     (210, "Röntgen ohne Aufpreis"),
                     (435, "Erste Untersuchung der Nacht gratis"),
                 ],
@@ -167,7 +174,7 @@ impl Career {
             (
                 "Werkstatt",
                 [
-                    (125, "Bruch kostet nur noch 1 $ pro Stück"),
+                    (125, "Splitter-OP mit Sogablage. Bruch nur 1 $"),
                     (245, "Erster Stoß im Fall kostet keine Stabilität"),
                     (420, "Alle Reparaturen kostenlos"),
                 ],
@@ -302,6 +309,8 @@ impl Career {
         }
     }
     pub fn next_day(&mut self) {
+        self.roster = crate::clinic::ROSTER;
+        self.returning = self.tomorrow.take();
         self.progress.advance(self.net());
         if let Some(s) = &mut self.story {
             s.next_night();
@@ -367,12 +376,20 @@ impl Career {
             self.examined as i32,
         ];
         let mut line = format!(
-            "KLEMM-6 {} {}",
+            "KLEMM-7 {} {}",
             self.seed,
             data.map(|v| v.to_string()).join(" ")
         );
         line.push(' ');
         line.push_str(&self.progress.fields().map(|n| n.to_string()).join(" "));
+        line.push(' ');
+        line.push_str(&self.roster.map(|n| n.to_string()).join(" "));
+        for visit in [self.returning, self.tomorrow] {
+            line.push_str(&format!(
+                " {}",
+                visit.map_or(0, crate::clinic::Visit::field)
+            ));
+        }
         if let Some(story) = &self.story {
             line.push(' ');
             line.push_str(&story.fields().map(|n| n.to_string()).join(" "));
@@ -385,13 +402,13 @@ impl Career {
         let version = words.next()?;
         let seed = match version {
             "KLEMM-1" => 0,
-            "KLEMM-2" | "KLEMM-3" | "KLEMM-4" | "KLEMM-5" | "KLEMM-6" => {
+            "KLEMM-2" | "KLEMM-3" | "KLEMM-4" | "KLEMM-5" | "KLEMM-6" | "KLEMM-7" => {
                 words.next()?.parse().ok()?
             }
             _ => return None,
         };
         let mut v = [0; 34];
-        let count = if matches!(version, "KLEMM-4" | "KLEMM-5" | "KLEMM-6") {
+        let count = if matches!(version, "KLEMM-4" | "KLEMM-5" | "KLEMM-6" | "KLEMM-7") {
             34
         } else if version == "KLEMM-3" {
             27
@@ -404,12 +421,35 @@ impl Career {
         if count < 33 {
             v[32] = v[20].checked_mul(Self::REFUND)?;
         }
-        let progress = if version == "KLEMM-6" {
+        let progress = if matches!(version, "KLEMM-6" | "KLEMM-7") {
             crate::progress::Progress::parse(&mut words)?
         } else {
             Default::default()
         };
-        let story = if matches!(version, "KLEMM-5" | "KLEMM-6") && words.clone().next().is_some() {
+        let mut roster = crate::clinic::ROSTER;
+        let mut visits = [None; 2];
+        if version == "KLEMM-7" {
+            for slot in &mut roster {
+                *slot = words.next()?.parse().ok()?;
+            }
+            let mut sorted = roster;
+            sorted.sort_unstable();
+            if sorted != crate::clinic::ROSTER || (seed == 0 && roster != sorted) {
+                return None;
+            }
+            for visit in &mut visits {
+                let id = words.next()?.parse::<usize>().ok()?;
+                if seed == 0 && id != 0 {
+                    return None;
+                }
+                if id != 0 {
+                    *visit = Some(crate::clinic::Visit::parse(id)?);
+                }
+            }
+        }
+        let story = if matches!(version, "KLEMM-5" | "KLEMM-6" | "KLEMM-7")
+            && words.clone().next().is_some()
+        {
             let mut fields = [0; 8];
             for n in &mut fields {
                 *n = words.next()?.parse().ok()?;
@@ -443,6 +483,9 @@ impl Career {
             progress,
             story,
             seed,
+            roster,
+            returning: visits[0],
+            tomorrow: visits[1],
             day: v[1],
             cases: v[2],
             cash: v[3],

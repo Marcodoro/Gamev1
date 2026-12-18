@@ -1,4 +1,4 @@
-# St. Klemm code map
+# Complications – St. Klemm code map
 
 Single binary, flat modules. See [AGENTS.md](../AGENTS.md) for workflow and [README.md](../README.md) for play and packaging. Cargo.lock resolves Bevy 0.20.1, bevy_rapier3d 0.37.0 and rapier3d 0.36.1.
 
@@ -10,7 +10,9 @@ Single binary, flat modules. See [AGENTS.md](../AGENTS.md) for workflow and [REA
 
 ## Change a system
 
-- **Cases and money** — `src/shift.rs` provides `draw`, `weighted` and `queue`. In `src/game.rs` follow `identity`, `leg`, `variant`, `goal_id`, `room_seed` and `setup`. Keep layouts consistent across tasks for one patient. `charges` and `invoice` power preview and `settle`. `src/career.rs` handles ranks, `offer`, `premium` and `finish_day`. KLEMM-6 also reads versions 1–5. A paid bit persists in both the checkpoint and the running case to prevent paying twice. Seed zero preserves legacy and practice layouts. `src/options.rs` handles separate `Prefs`, settings and the animated help sheet.
+- **Admission** — `src/shift.rs` draws the core queue. `src/clinic.rs` owns eligibility, pricing, referral slots and return booking. `src/ward.rs` shares file hit regions with `view::hit`. Lobby choices 11–16 rotate one file into the current slot before admission. Use `Game::file` for clinical generation and VIP status, `identity` for the portrait, `c.cases` for capacity. Contract targets follow the file.
+- **Cases and money** — In `src/game.rs` follow `queue_id`, `leg`, `variant`, `goal_id`, `room_seed` and `setup`. `charges` and `invoice` power preview and `settle`. `src/career.rs` handles ranks, `offer`, `premium`, `finish_day` and `next_day`. KLEMM-7 adds the six-file permutation and two visit codes (person plus previous treatment) before the story fields, and reads versions 1–6. Paid bits lock reselection and prevent paying twice. Seed zero preserves legacy and practice layouts. `src/options.rs` handles separate `Prefs`, settings and the animated help sheet.
+- **Clinical handoffs** — `Game::tick` records survey sites, drops, protection and learned tools. `Game::setup` transfers sites into cooling and calls `Table::seat_splint` before replacing Align. Extraction resolves suction in `Table::resistance` and `step`. Keep `coach::current`, the moving pointer in `theatre`, H and the task rules in sync.
 - **Progression** — `src/progress.rs` owns the rotating two-case goals, stars, project gates, repayment cap and six previous net balances. `Game::invoice` credits the second qualifying case. Store the closed net in `next_day` after any extra payments. `Page::Projects` is available only at the desk.
 - **Career mode** — `src/story.rs` stores the optional debt and contracts. `target` and `identity` drive both portraits and the queue. `invoice` applies `fulfill` on a copy. Only `settle` commits, checks `ending` and closes the accounts once after three cases. `src/night.rs` draws the title, letter, PC and ending.
 - **Treatment** — `src/table.rs` owns `Task`, `Hand`, `Table::step`, `drive`, `resistance` and `Event`. `is_film` gates the X-ray and `special` routes probe results. `Task::Seal` uses `seam` for the elastic fasteners. Keep `center`, `stop_sites`, `priority` and hit tolerances shared with `src/coach.rs` (`current`, `lens`), `src/theatre.rs` and `src/instruments.rs` (syringe, cooling and X-ray).
@@ -21,4 +23,4 @@ Single binary, flat modules. See [AGENTS.md](../AGENTS.md) for workflow and [REA
 
 - `cargo fmt --all -- --check` and `cargo check --locked --quiet --message-format=short --color never`
 - `cargo test --locked` or append a test name. In `src/tests.rs`, `move_hand`, `treat` and `serve` exercise real steps. `render_and_check_click_targets` writes frames under `target/screens`.
-- For window or startup changes, `cargo run --locked -- --smoke-test` bypasses the player save and writes the submitted texture to `target/window.png`.
+- For window or startup changes, `cargo run --locked -- --smoke-test` bypasses the player save, visits settings and practice, starts a career, selects a file through `view::hit` and captures the probe texture at `target/window.png`.

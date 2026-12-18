@@ -50,6 +50,15 @@ pub fn current(b: &Table) -> Hint {
         i = first;
     }
     let site = b.targets[i];
+    if b.feeding.is_some() {
+        return hint(
+            Wait,
+            "Einzug läuft",
+            "Der Sog zieht das Glas",
+            "in die Ablage.",
+            TRAY,
+        );
+    }
     if !b.held() {
         let (tool, help) = match b.task {
             Task::Seal => ("Klammer greifen", "Zwei Ränder zusammenziehen."),
@@ -198,6 +207,13 @@ pub fn current(b: &Table) -> Hint {
             "ziehen. Links weiter halten.",
             b.scan_end(),
         ),
+        Task::Probe if b.quick_probe && i == 0 && b.probe_in_range() => hint(
+            Wait,
+            "Ruhig halten",
+            "Beide Punkte geben Stoßschutz.",
+            "Nur Kurzbefund? Rechts halten.",
+            site,
+        ),
         Task::Probe if b.probe_in_range() => hint(
             Wait,
             "Ruhig halten",
@@ -219,7 +235,11 @@ pub fn current(b: &Table) -> Hint {
         Task::Extract if b.in_bin() && b.auto_grip => hint(
             Release,
             "Links loslassen",
-            "Der Splitter liegt in der Schale.",
+            if b.chute {
+                "Der Sog übernimmt das Glas."
+            } else {
+                "Der Splitter liegt in der Schale."
+            },
             "Jetzt zum Ablegen loslassen.",
             TRAY,
         ),
@@ -242,7 +262,11 @@ pub fn current(b: &Table) -> Hint {
             } else {
                 "Griff geschlossen halten. Oben"
             },
-            "rechts in die Schale ziehen.",
+            if b.chute {
+                "rechts im Trichter loslassen."
+            } else {
+                "rechts in die Schale ziehen."
+            },
             TRAY,
         ),
         Task::Extract if b.released.is_some() => hint(

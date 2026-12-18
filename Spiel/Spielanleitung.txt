@@ -1,4 +1,4 @@
-ST. KLEMM    +    NACHTDIENST                         0.7
+COMPLICATIONS    +    NACHTDIENST IN ST. KLEMM
 ==========================================================
 
 Erst die ZIP vollständig entpacken. St-Klemm.exe im
@@ -40,8 +40,8 @@ Aufträge an. Esc führt über den Rechner ins Büro.
                  Sie ersetzt die normale Behandlung.
 
 Je erledigtem Auftrag erhältst du sofort 15 Ruf bis zum
-Maximum von 100. Jeder offene Auftrag kostet morgens 5,
-auch wenn du ihn nicht angenommen hast. Bei weniger als
+Maximum von 100. Nur angenommene und unerledigte
+Aufträge kosten morgens je 5 Ruf. Bei weniger als
 20 Ruf bei Kasse oder Mafia, 100 Verdacht, verlorenem
 Klinikruf oder unbezahlter Rate ist die Karriere vorbei.
 Mit Sekretariat I schaltest du die Revision am PC frei.
@@ -85,7 +85,7 @@ und danach Pflege wählen. Du sitzt im Arztbüro.
 
 IM ARZTBÜRO
 
-  Akte        Nächsten Fall in den OP bringen.
+  Akte        Fallwahl öffnen. 1 führt direkt in den OP.
   Handy       Einen Anruf vom Schwarzmarkt annehmen.
   Koffer      Werkzeuge einmalig kalibrieren.
   Ausweis     Mia nach dem ersten Aufstieg einstellen.
@@ -97,9 +97,28 @@ IM ARZTBÜRO
   Lampe       Leselicht umschalten.
   Radio       Einen kurzen Jingle abspielen.
 
-In der Lobby kannst du die aufgerufene Person
-anklicken. Die Bücher öffnen die Übungen.
-Über Ins Büro kommst du zurück.
+FALLWAHL
+
+Drei Plätze pro Nacht. Vergleiche die Karten in der
+Aufnahme. Die Maus zeigt, wie viel nach dem Befund
+übrig bleibt. Grün zeigt das Grundhonorar mit möglicher
+VIP-Zulage. Klicke auf eine freie Akte oder Person.
+Die Bücher öffnen Übungen. Ins Büro führt zurück.
+
+Kasse + Bau öffnet die Schichtkasse. Depot I für 90
+öffnet die Echoambulanz. Das zweite Signal wandert.
+Werkstatt I für 125 öffnet den Splitter-OP. Löse Glas
+im grünen Trichter. Erst in der Schale zählt es.
+
+Mia hält ein zweites Kühlpack bereit und fängt den
+ersten Glasfehler pro Fall ab. Sonst kann verlorenes
+Glas eine zusätzliche Klammernaht nötig machen.
+
+Bei richtiger Diagnose, mindestens 70 Stabilität und
+70 Zufriedenheit, selbst erledigter Station und
+regulärer Rechnung kommt eine Person morgen wieder.
+Die Nachsorgeakte bringt 132 Grundhonorar, kostet
+einen Platz und löst keinen weiteren Besuch aus.
 
 GEGENSTÄNDE UND WÜRFE
 
@@ -129,7 +148,8 @@ Röntgengerät markiert. Überspringen geht nur mit
 „Ohne Befund“. Nach dem Befund
 und bei Fallende räumt sich die Ablage von selbst auf.
 Bei Farbbefunden steht Blau für Kühlpack, Violett
-für Serum. Eine offene Naht braucht drei Verschlüsse.
+für Serum. Bei einer offenen Naht wählst du zwei
+Wundstreifen oder drei Verschlüsse für 24 extra.
 
 Tab wechselt zwischen OP und Nahansicht. Ein Klick auf
 das markierte Werkzeug bringt dich zurück zum Tisch.
@@ -157,6 +177,7 @@ so groß. Harte Stöße an roten Stoppern kosten Stabilität.
   Kühlpack    Flocke auf der 1 halten. Den warmen Pack
               oben rechts ins Eisfach legen und halten.
               Nach dem Ton zur 2 ziehen und dort halten.
+              Mit Doppelpack direkt weiter zur 2.
 
   Röntgen     Den gelben Griff mit links greifen und bis
               in Pfeilrichtung ziehen.     Dann auf dem
@@ -164,6 +185,9 @@ so groß. Harte Stöße an roten Stoppern kosten Stabilität.
 
   Sonde       Das Kreuz auf die 1 ziehen und ruhig halten,
               bis der Haken erscheint. Dann weiter zur 2.
+              Beide Signale sichern einen Stoß ab. Für
+              einen Kurzbefund auf der 1 zusätzlich die
+              rechte Taste oder Leertaste halten.
 
   Pinzette    Kleinen Ring an der Spitze auf Glas setzen.
               In Arcade kurz stillhalten, dann greift die
@@ -214,7 +238,7 @@ An der Station läuft keine Behandlungszeit.
 
 NACHTKASSE
 
-Pro Nacht warten drei Fälle. In der Pflege zählen gute
+Pro Nacht behandelst du drei Fälle. In der Pflege zählen gute
 Behandlungen, in der Verwaltung reguläre Rechnungen.
 Für jeden Fall gibt es ein freiwilliges Zusatzziel.
 Ein $ am Splitter oder Stift markiert, womit du für
@@ -249,9 +273,9 @@ Die Reihenfolge der Fälle, die Ziele und einige Geräte-
 plätze wechseln von Nacht zu Nacht. Nach dem Laden
 bleibt der Zufallsplan derselben Schicht erhalten.
 Spielstände aus 0.3 behalten bis zum Schichtwechsel die
-alte Reihenfolge. Spielstände aus 0.4 bis 0.6 werden
-übernommen. Für ältere Versionen brauchst du nach dem
-Speichern in 0.7 eine Kopie des alten Spielstands.
+alte Reihenfolge. Spielstände aus 0.4 bis 0.7 werden
+übernommen. Ältere Programme lesen KLEMM-7 nicht.
+Für eine Rückkehr vorher st-klemm.sav kopieren.
 
 Das Spiel legt st-klemm.sav neben der EXE ab. Der Ordner
 muss beschreibbar sein. Nach einer Unterbrechung beginnt

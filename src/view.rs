@@ -151,9 +151,9 @@ fn actions(g: &Game) -> Vec<Choice> {
             Choice::new(2, "Verwaltung").available(!g.training()),
         ],
         Desk if c.story.is_some() => vec![
-            Choice::new(1, "Zum OP"),
+            Choice::new(1, "Direkt zum OP"),
             Choice::new(2, "Personal"),
-            Choice::new(3, "Lobby"),
+            Choice::new(3, "Fallwahl"),
             Choice::new(
                 4,
                 if c.complaints > 0 {
@@ -167,7 +167,7 @@ fn actions(g: &Game) -> Vec<Choice> {
         Desk => vec![
             Choice::new(1, "Fall zum OP"),
             Choice::new(2, "Personal + Geräte"),
-            Choice::new(3, "Zur Lobby"),
+            Choice::new(3, "Fallwahl"),
             Choice::new(
                 4,
                 if c.complaints > 0 {
@@ -235,7 +235,10 @@ fn actions(g: &Game) -> Vec<Choice> {
             Choice::new(2, "Ohne Befund"),
             Choice::new(4, "Zum Büro"),
         ],
-        Diagnosis if g.special() == Some(Task::Seal) => vec![Choice::new(1, "Wunde schließen")],
+        Diagnosis if g.special() == Some(Task::Seal) => vec![
+            Choice::new(1, "Naht  +24 $"),
+            Choice::new(2, "Wundstreifen"),
+        ],
         Diagnosis if g.special().is_some() => {
             vec![Choice::new(1, "Kühlpack"), Choice::new(2, "Serum")]
         }
@@ -331,7 +334,14 @@ fn actions(g: &Game) -> Vec<Choice> {
         Report if c.lost() => vec![Choice::new(1, "Zum Hauptmenü")],
         Report => {
             let mut a = vec![
-                Choice::new(1, "Nächster Fall"),
+                Choice::new(
+                    1,
+                    if c.tomorrow.is_some() {
+                        "Fallwahl"
+                    } else {
+                        "Nächster Fall"
+                    },
+                ),
                 Choice::new(2, "Ins Büro"),
                 Choice::new(3, "Dienstwahl"),
             ];
@@ -368,6 +378,9 @@ fn actions(g: &Game) -> Vec<Choice> {
         }
     };
     if g.page == Desk && !g.training() && g.parked.is_none() {
+        if g.can_choose() {
+            list.swap(0, 2);
+        }
         list.push(Choice::new(
             6,
             format!("{}   {}/2   /   Projekte", c.objective().0, c.progress.hits),
@@ -487,6 +500,14 @@ pub fn hit(g: &Game, p: Vec2) -> Option<usize> {
     }
     if g.help {
         return Some(10);
+    }
+    if g.page == Lobby
+        && !g.paused
+        && g.can_choose()
+        && !g.scene().is_some_and(|s| s.dragging())
+        && let Some(slot) = ward::file_at(g, p)
+    {
+        return Some(11 + slot as usize);
     }
     if g.paused && Button(214, 278, 212, 22).contains(p) {
         return Some(9);
@@ -781,6 +802,7 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
                 menu(&mut c.offset(-205, 0), g);
             }
             Duty => duty(c, g, p),
+            Lobby if g.can_choose() => ward::files(c, g, p),
             Desk | Lobby | Admission => {}
             Office => office(c, g, t),
             Work => {}
@@ -803,11 +825,14 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
     }
     let s = g.scene();
     // Keep floor items visible and grabbable behind contextual hints.
-    let caption_y = if g.free_room()
+    let caption_y = if g.page == Lobby && g.can_choose() {
+        328
+    } else if g.free_room()
         && s.is_some_and(|s| {
             s.objects()
                 .any(|(_, _, at, _)| at.y > 300. && at.x > 98. && at.x < 542.)
-        }) {
+        })
+    {
         9
     } else if g.page == Work && !g.overview {
         336
@@ -874,12 +899,12 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
                     Some(2) => {
                         "Mia einstellen, Werkbank kalibrieren oder das Angebot am Telefon prüfen."
                     }
-                    Some(3) => "In der Lobby siehst du die wartenden Patienten.",
+                    Some(3) => "Patienten vergleichen und einen Fall auswählen.",
                     Some(5) => {
                         "PC   /   Aufträge vor der Behandlung annehmen. Ruf und Rate prüfen."
                     }
-                    _ if g.c.story.is_some() && hit(g, p).is_none() => {
-                        "Am PC Aufträge prüfen oder die nächste Akte öffnen"
+                    _ if g.can_choose() && hit(g, p).is_none() => {
+                        "Akte öffnen und drei Fälle für die Nacht auswählen."
                     }
                     Some(4) => "Einnahmen prüfen, Beschwerden klären oder dauerhaft ausbauen.",
                     _ if g.c.complaints > 0 => {
@@ -924,7 +949,11 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
             caption(
                 c,
                 caption_y,
-                "Patient anklicken oder die Akte öffnen",
+                if g.can_choose() {
+                    "Akte wählen    /    Grundhonorar und Befundkosten    /    Maximal drei Fälle"
+                } else {
+                    "Patient anklicken oder die Akte öffnen"
+                },
                 PAPER,
             );
         }
@@ -1344,7 +1373,7 @@ fn office(c: &mut Canvas, g: &Game, t: f32) {
             TEAL,
         );
         c.dash(271, 154, 182, STEEL);
-        c.text(271, 166, "5 weniger Schaden je Stoß.", SLATE);
+        c.text(271, 164, "Eis bereit. Fängt 1 Glasfehler ab.", SLATE);
         c.text(271, 182, wage, WOOD);
         c.text(271, 198, &format!("Kasse {} $", s.cash), TEAL);
         return;
@@ -1366,7 +1395,7 @@ fn office(c: &mut Canvas, g: &Game, t: f32) {
         s.risk_limit()
     );
     c.text(185, 98, &status, GOLD);
-    let rows = [trade.as_str(), kit, "Mia mindert jeden Schaden um 5."];
+    let rows = [trade.as_str(), kit, "Mia schützt die Wunde und reicht Eis."];
     for (i, str) in rows.iter().enumerate() {
         c.text(
             185,
@@ -1379,7 +1408,11 @@ fn office(c: &mut Canvas, g: &Game, t: f32) {
 fn diagnosis(c: &mut Canvas, g: &Game) {
     if let Some(task) = g.special() {
         let (label, hint, color) = match task {
-            Task::Seal => ("Offene Naht", "Ziehe drei Klammern über die Lücke.", GOLD),
+            Task::Seal => (
+                "Offene Naht",
+                "Drei Klammern oder zwei schnelle Pflaster?",
+                GOLD,
+            ),
             Task::Cool => (
                 "Wärmesignal",
                 "Blaues Signal   /   Kühlpack wählen",
@@ -1393,7 +1426,18 @@ fn diagnosis(c: &mut Canvas, g: &Game) {
         };
         c.frame(139, 65, 363, 215, SILVER, INK);
         c.text(163, 84, g.patient().name, MINT);
-        c.right(475, 84, "Sondenbefund", GOLD);
+        c.right(
+            475,
+            84,
+            if g.express {
+                "Eillabor"
+            } else if g.survey.is_some() {
+                "Vollbefund"
+            } else {
+                "Kurzbefund"
+            },
+            GOLD,
+        );
         c.center(320, 114, label, color, 2);
         for j in 0..3 {
             let x = 280 + j * 40;
@@ -1406,6 +1450,14 @@ fn diagnosis(c: &mut Canvas, g: &Game) {
             }
         }
         c.center(320, 196, hint, PAPER, 1);
+        let detail = if task == Task::Cool && (g.survey.is_some() || g.c.assistant) {
+            "Doppelpack bereit. Beide Stellen direkt kühlen."
+        } else if g.survey.is_some() {
+            "Zweite Messung sichert einen Stoß ab."
+        } else {
+            "Kein zusätzlicher Stoßschutz."
+        };
+        c.center(320, 212, detail, MINT, 1);
         return;
     }
     let h = g.patient();
@@ -1525,7 +1577,7 @@ fn bill(c: &mut Canvas, g: &Game, p: Vec2) {
         ("Nachtziel", grant),
         ("Zusatzhonorar", next.cash - g.c.cash - g.fee() - grant),
     ]);
-    let mut y = 94;
+    let mut y = 92;
     if g.failed {
         c.text(80, y, "Übergabe ohne Honorar", RUST);
     } else {
@@ -1590,6 +1642,8 @@ fn bill(c: &mut Canvas, g: &Game, p: Vec2) {
             } else {
                 "Unter 70   /   Beschwerde"
             }
+        } else if g.books_return(n) {
+            "Morgen zur Nachsorge   +132 $ Basis"
         } else if g.delegated {
             "Botendienst bezahlt   -18 $"
         } else if g.served {
@@ -1692,7 +1746,17 @@ fn bill(c: &mut Canvas, g: &Game, p: Vec2) {
         caption(
             c,
             324,
-            "Zufriedenheit steigt durch fehlerfreie Arbeit, Zielprämie und Stationsdienst.",
+            if g.closure == Some(Task::Seal) && g.drops > 0 {
+                "Glasverlust führte zur Naht. Die Wunde ist jetzt versorgt."
+            } else if g.drops == 1 && g.c.assistant {
+                "Mia hat die Wunde geschützt. Zwei Pflaster haben gereicht."
+            } else if g.books_return(n) {
+                "Saubere OP, eigene Nachsorge und regulärer Beleg bringen morgen einen Wiederbesuch."
+            } else if g.survey.is_some() {
+                "Der Vollbefund hat die Behandlung gegen einen Stoß abgesichert."
+            } else {
+                "Zufriedenheit steigt durch fehlerfreie Arbeit, Zielprämie und Stationsdienst."
+            },
             MINT,
         );
     }
@@ -1900,7 +1964,13 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
                         "{}  {}  {}",
                         if i == 0 { "Kasse" } else { "Mafia" },
                         story.standing[i],
-                        if ok { "+15" } else { "-5" }
+                        if ok {
+                            "+15"
+                        } else if story.accepted & (1 << i) != 0 {
+                            "-5"
+                        } else {
+                            "0"
+                        }
                     ),
                     if ok { TEAL } else { RUST },
                 );
@@ -1938,15 +2008,15 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
                 RULE,
             );
         }
-        c.text(
-            341,
-            209,
-            &format!(
+        let next = if let Some(patient) = g.tomorrow() {
+            format!("Nachsorge   /   {patient}")
+        } else {
+            format!(
                 "Morgen   /   {}",
                 if s.care { "Pflege" } else { "Verwaltung" }
-            ),
-            INK,
-        );
+            )
+        };
+        c.text(341, 209, &next, INK);
         c.right(576, 209, &format!("{} Sterne", s.progress.stars), WOOD);
     } else if done {
         c.dash(340, 92, 233, STEEL);
@@ -1979,7 +2049,13 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
                     161 + i as i32 * 23,
                     &format!(
                         "{label}   {}   /   Ruf {}",
-                        if ok { "erfüllt +15" } else { "offen -5" },
+                        if ok {
+                            "erfüllt +15"
+                        } else if v.accepted & (1 << i) != 0 {
+                            "offen -5"
+                        } else {
+                            "frei"
+                        },
                         v.standing[i]
                     ),
                     if ok { TEAL } else { RUST },
@@ -2189,6 +2265,9 @@ fn work(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
         );
     }
     if !g.training() && !g.shadow {
+        if g.shield > 0 {
+            c.center(55, 212, &format!("Schutz x{}", g.shield), MINT, 1);
+        }
         let lines = rooms::wrap(g.goal_text(), 14);
         c.frame(5, 242, 101, 48 + lines.len() as i32 * 12, STEEL, INK);
         c.center(55, 250, "Bonus +12 $", GOLD, 1);
@@ -2295,6 +2374,29 @@ fn work(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
 
     if b.task != Task::Xray {
         c.bar(548, 95, 74, value, MINT, INK);
+    }
+    if b.task == Task::Extract && g.c.seed != 0 {
+        let msg = if g.c.assistant && g.drops == 0 {
+            "Mia bereit"
+        } else if g.drops > u8::from(g.c.assistant) {
+            "Naht nötig"
+        } else {
+            "Glas sichern"
+        };
+        c.center(585, 326, msg, GOLD, 1);
+    }
+    if b.task == Task::Cool && b.double_pack {
+        c.center(
+            585,
+            326,
+            if g.survey.is_some() {
+                "Vollbefund"
+            } else {
+                "Mia kühlt"
+            },
+            MINT,
+            1,
+        );
     }
     if b.broken {
         let pos = b.pos() + SHIFT;
@@ -2524,6 +2626,26 @@ fn action_tip(g: &Game, focus: Option<usize>) -> Option<String> {
     }
     let s = &g.c;
     match (g.page, focus) {
+        (Lobby, Some(n @ 11..=16)) => {
+            let slot = n as i32 - 11;
+            let (_, cost) = g.workup(slot);
+            let note = match g.file(slot) {
+                crate::clinic::TRAUMA => "Schweres Glas. Bei Verlust droht eine Naht.",
+                crate::clinic::ECHO => "Beide Signale messen spart den Weg zum Eis.",
+                3 if let Some(visit) = g.returning(slot) => visit.case().1,
+                _ if g.is_film(slot) => "Röntgen und zwei OP-Schritte.",
+                _ if matches!(g.queue_id(slot), 6..=9) => {
+                    "Direkt behandeln. Keine Untersuchungskosten."
+                }
+                _ => "Sonde führen und Befund deuten.",
+            };
+            Some(format!(
+                "{}    /    {}    /    Kasse nach Befund {} $",
+                g.name(slot),
+                note,
+                s.cash - cost
+            ))
+        }
         (Desk, Some(6) | None)
             if g.parked.is_none()
                 && (focus.is_some()
@@ -2548,6 +2670,23 @@ fn action_tip(g: &Game, focus: Option<usize>) -> Option<String> {
             "Prüfung   /   Korrekt, 90% stabil in 45 s für +65 $. Erneut klicken zum Abwählen."
                 .into(),
         ),
+        (Work, _)
+            if !g.overview
+                && g.table
+                    .as_ref()
+                    .is_some_and(|b| b.quick_probe && !b.completed[0]) =>
+        {
+            Some(
+                "Beide Punkte messen für Stoßschutz. Rechts an Punkt 1 halten für den Kurzbefund."
+                    .into(),
+            )
+        }
+        (Work, _) if !g.overview && g.table.as_ref().is_some_and(|b| b.chute && b.count() == 0) => {
+            Some(
+                "Früher ablegen? Im grünen Trichter lösen. Der Sog zieht das Glas in die Schale."
+                    .into(),
+            )
+        }
         (Work, _) if g.exam && !g.shadow => {
             let label = if g.exam_won() {
                 "+65 $ möglich"
@@ -2563,6 +2702,10 @@ fn action_tip(g: &Game, focus: Option<usize>) -> Option<String> {
             "Der Bote übernimmt. Zufriedenheit und Dienstvorteil bleiben, keine Stationsprämie."
                 .into(),
         ),
+        (Station, _) if g.can_book() => Some(
+            "Wiederbesuch ab 70 Zufriedenheit. Station selbst erledigen und regulär abrechnen."
+                .into(),
+        ),
         (Report, _) if !s.lost() => Some(match focus {
             Some(4) if s.story.as_ref().is_some_and(|v| v.debt == s.repayment()) => {
                 "Letzte Zahlung. Damit bist du schuldenfrei und gewinnst die Karriere.".into()
@@ -2571,11 +2714,18 @@ fn action_tip(g: &Game, focus: Option<usize>) -> Option<String> {
                 "Sondertilgung jetzt. Danach noch {} € verfügbar. Die nächste Rate bleibt fällig.",
                 s.cash - s.repayment()
             ),
+            Some(1) if s.tomorrow.is_some() => {
+                "Nachsorge oder neue Fälle? Im gleichen Dienst die Akten vergleichen.".into()
+            }
             Some(1) => {
                 "Gleicher Dienst. Direkt zum ersten Fall. Vom OP kommst du zurück ins Büro.".into()
             }
             Some(2) => "Gleicher Dienst. Erst Aufträge prüfen oder investieren.".into(),
             Some(3) => "Vor dem ersten Fall zwischen Pflege und Verwaltung wählen.".into(),
+            _ if g.tomorrow().is_some() => format!(
+                "{} kommt zur Nachsorge. Morgen in der Fallwahl für 132 $ aufnehmen.",
+                g.tomorrow().unwrap()
+            ),
             _ => s.next_project(),
         }),
         _ => None,

@@ -77,7 +77,7 @@ impl Story {
     }
     pub fn close(&mut self, cash: &mut i32) {
         for (i, score) in self.standing.iter_mut().enumerate() {
-            if self.done & (1 << i) == 0 {
+            if self.accepted & (1 << i) != 0 && self.done & (1 << i) == 0 {
                 *score = (*score - 5).max(1);
             }
         }
@@ -119,7 +119,8 @@ impl Career {
     pub fn target(&self, i: usize) -> i32 {
         let first = shift::draw(self.seed, self.day, 771) % 3;
         let other = (first + 1 + shift::draw(self.seed, self.day, 772) % 2) % 3;
-        [first, other][i] as i32
+        let id = [first, other][i];
+        self.roster.iter().position(|&n| n == id).unwrap() as i32
     }
     pub fn active(&self, i: usize) -> bool {
         self.target(i) == self.cases

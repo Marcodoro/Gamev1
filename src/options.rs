@@ -288,6 +288,13 @@ pub fn help(c: &mut Canvas, g: &Game) {
             "Taste lösen. Spitze auf das markierte Kreuz.",
             "Wieder Leertaste oder rechts halten.",
         ],
+        Task::Cool if b.double_pack => [
+            "Das blaue Kühlpack mit links greifen.",
+            "Über der 1 halten, bis der Ring voll ist.",
+            "Die zweite Ladung ist schon bereit.",
+            "Direkt zur 2 ziehen.",
+            "Ruhig halten, bis auch sie blau wird.",
+        ],
         Task::Cool => [
             "Das blaue Kühlpack mit links greifen.",
             "Über der 1 halten, bis der Ring voll ist.",
@@ -311,7 +318,11 @@ pub fn help(c: &mut Canvas, g: &Game) {
             "Kreuz im Kreis 1 ruhig halten.",
             "Nach dem Haken zur 2 weiterziehen.",
             "Wieder ruhig halten, bis der Ring voll ist.",
-            "Danach den Befund lesen.",
+            if b.quick_probe {
+                "Kurzbefund ohne Schutz mit rechts an 1."
+            } else {
+                "Danach den Befund lesen."
+            },
         ],
         Task::Patch => [
             "Das Pflaster im Spender links greifen.",
@@ -324,7 +335,11 @@ pub fn help(c: &mut Canvas, g: &Game) {
             "Links halten. Spitzenring auf Glas ziehen.",
             "Zusätzlich rechts oder Leertaste halten.",
             "Beide Tasten halten. Langsam zur Ablage.",
-            "Über der Schale die rechte Taste lösen.",
+            if b.chute {
+                "Über dem Trichter rechts öffnen."
+            } else {
+                "Über der Schale die rechte Taste lösen."
+            },
             "Dasselbe beim zweiten Splitter wiederholen.",
         ],
         Task::Align => [
@@ -441,15 +456,19 @@ fn demo(c: &mut Canvas, b: &crate::table::Table, t: f32) {
         }
         Task::Cool => {
             c.frame(530, 124, 53, 30, NIGHT, 0x5ca6bf);
-            c.center(556, 136, "Eis", WHITE, 1);
+            c.center(556, 136, if b.double_pack { "2x" } else { "Eis" }, WHITE, 1);
             dot(c, first, t > 1.8);
             dot(c, second, t > 4.5);
             at = from
                 .lerp(first, ease(0.7, 1.35))
-                .lerp(tray, ease(2., 2.47))
+                .lerp(if b.double_pack { first } else { tray }, ease(2., 2.47))
                 .lerp(second, ease(3., 3.7));
             if step == 2 {
-                label = "Im Eisfach halten";
+                label = if b.double_pack {
+                    "Ladung bereit"
+                } else {
+                    "Im Eisfach halten"
+                };
             }
         }
         Task::Xray => {

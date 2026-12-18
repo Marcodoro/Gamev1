@@ -13,6 +13,130 @@ pub fn on_patient(g: &Game, p: Vec2) -> bool {
         && (139. ..235.).contains(&p.y)
 }
 
+pub fn file_at(g: &Game, p: Vec2) -> Option<i32> {
+    (g.c.cases..6).find(|&slot| {
+        let left = 9. + slot as f32 * 104.;
+        let card = (left..left + 100.).contains(&p.x) && (39. ..137.).contains(&p.y);
+        let seat =
+            slot < 3 && (p.x - 50. - 51. * slot as f32).abs() < 23. && (139. ..235.).contains(&p.y);
+        g.available(slot) && (card || seat)
+    })
+}
+
+pub fn files(c: &mut Canvas, g: &Game, p: Vec2) {
+    let hover = file_at(g, p);
+    c.frame(202, 6, 429, 25, NIGHT, INK);
+    c.text(
+        212,
+        15,
+        &format!("Aufnahme   /   Noch {} Plätze", 3 - g.c.cases),
+        MINT,
+    );
+    c.right(
+        620,
+        15,
+        &format!("Kasse {} $    Ruf {}", g.c.cash, g.c.rep),
+        PAPER,
+    );
+    for slot in 0..6 {
+        let x = 9 + 104 * slot;
+        let id = g.file(slot);
+        let selected = hover == Some(slot);
+        let open = g.available(slot);
+        c.r(x + 2, 42, 100, 98, NIGHT);
+        c.frame(
+            x,
+            39,
+            100,
+            98,
+            if selected { GOLD } else { NIGHT },
+            if open { PAPER } else { INK },
+        );
+        if !open {
+            if slot < g.c.cases {
+                c.center(x + 50, 62, g.name(slot), SILVER, 1);
+                c.center(x + 50, 85, "Erledigt", MINT, 1);
+                c.dash(x + 12, 109, 76, TEAL);
+            } else {
+                let echo = id == crate::clinic::ECHO;
+                c.cross(x + 50, 57, 3, STEEL);
+                c.center(
+                    x + 50,
+                    78,
+                    if echo { "Echoambulanz" } else { "Splitter-OP" },
+                    WHITE,
+                    1,
+                );
+                c.center(
+                    x + 50,
+                    96,
+                    if echo { "Depot I" } else { "Werkstatt I" },
+                    GOLD,
+                    1,
+                );
+                c.center(x + 50, 114, if echo { "90 $" } else { "125 $" }, LIGHT, 1);
+            }
+            continue;
+        }
+        let (tool, cost) = g.workup(slot);
+        let (level, accent) = match id {
+            3 if g.c.returning.is_some() => ("Nachsorge", 0x634884),
+            crate::clinic::ECHO => ("Echoambulanz", 0x634884),
+            crate::clinic::TRAUMA => ("Splitter-OP", RUST),
+            _ if g.is_film(slot) => ("Komplex", RUST),
+            _ if matches!(g.queue_id(slot), 6..=9) => ("Routine", TEAL),
+            _ => ("Diagnostik", SLATE),
+        };
+        c.r(x + 2, 41, 96, 17, if selected { GOLD } else { accent });
+        c.center(x + 50, 46, level, if selected { INK } else { WHITE }, 1);
+        c.center(x + 50, 65, g.name(slot), INK, 1);
+        let price = if cost == 0 {
+            format!("{tool} gratis")
+        } else {
+            format!("{tool} -{cost} $")
+        };
+        c.center(x + 50, 79, &price, WOOD, 1);
+        c.dash(x + 8, 92, 84, RULE);
+        c.center(
+            x + 50,
+            99,
+            &format!("+{} $", g.base_fee(slot) + if id == 2 { 52 } else { 0 }),
+            TEAL,
+            1,
+        );
+        let job = (0..2).any(|i| {
+            g.c.target(i) == slot
+                && g.c
+                    .story
+                    .as_ref()
+                    .is_some_and(|s| s.accepted & (1 << i) != 0)
+        });
+        c.frame(
+            x + 5,
+            113,
+            90,
+            19,
+            INK,
+            if selected { GOLD } else { accent },
+        );
+        c.center(
+            x + 50,
+            119,
+            if selected {
+                "Aufnehmen >"
+            } else if job {
+                "Auftrag"
+            } else if id == 2 {
+                "VIP inkl."
+            } else {
+                "Wählen >"
+            },
+            if selected { NIGHT } else { WHITE },
+            1,
+        );
+    }
+}
+
 pub fn ward(c: &mut Canvas, g: &Game, t: f32, mouse: Vec2) {
     let title = matches!(g.page, Page::Start | Page::Replace | Page::Tutorial);
     let slot = if title { 0 } else { g.c.cases };
@@ -252,7 +376,12 @@ pub fn ward(c: &mut Canvas, g: &Game, t: f32, mouse: Vec2) {
         let x = 50 + i * 51;
         let id = if title { i as usize } else { g.identity(i) };
         patient(c, x, 201, id, t);
-        if i == slot && g.page == Page::Lobby && !g.paused {
+        if g.page == Page::Lobby && g.can_choose() && !g.paused {
+            if file_at(g, mouse) == Some(i) {
+                c.frame(x - 24, 139, 49, 12, NIGHT, GOLD);
+                c.center(x, 142, "Zum OP", INK, 1);
+            }
+        } else if i == slot && g.page == Page::Lobby && !g.paused {
             let y = 125 + (t * 3.).sin().round() as i32 * 2;
             let col = if on_patient(g, mouse) { MINT } else { GOLD };
             let text = if on_patient(g, mouse) {

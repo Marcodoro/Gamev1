@@ -1,0 +1,2504 @@
+diff --git a/DEVELOPMENT_PROGRESS.md b/DEVELOPMENT_PROGRESS.md
+new file mode 100644
+index 0000000..514db3c
+--- /dev/null
++++ b/DEVELOPMENT_PROGRESS.md
+@@ -0,0 +1,67 @@
++# St. Klemm V2 development log
++
++## 2026-12-18 · Night cart prototype
++
++Read [GAME_DESIGN_V2.md](GAME_DESIGN_V2.md) first, especially §§3–4, 6–7. The design is unchanged.
++
++### P0 observation and paper layout
++
++I traced the 0.7 first case through the existing desk, intake, overview, probe and seal frames and their input handlers. This is a developer walkthrough. An unaided player recording is still needed. The first ambiguity I see is at intake. Clicking the probe on its shelf and dragging it to the patient both open the close-up, where the probe must be picked up again. At the seal, a player who starts on the gold ring instead of the tool can miss the first grip entirely. Keep one view and show the actual pickup point, then the ring, then the release.
++
++```text
++  Lotte      1   2   3     bellows
++             o   o   o       A  ----------------> [ felt tray ]
++             |   |   |       B  ------  mount 1
++             =   =   =       C  ----------  mount 2  ------> gutter
++         tethered clamp      test pull               < mug ]
++```
++
++Predict A will reach the tray unassisted. B and the lower silver C should overshoot below it. Compare tilting the rail upwards on either mount with setting the mug mouth across the path. A rail in the wrong place can spoil an easy catch. Ask for a prediction before the test pull, then observe whether a player voluntarily changes the rig.
++
++### Milestone status
++
++| Gate | Implementation and evidence | Still open |
++| --- | --- | --- |
++| P0 | The developer trace and layout above informed the puzzle. A second-person prediction was requested. | No independent prediction or unaided 0.7 recording was obtained this session. The pickup issue is a hypothesis. |
++| P1 | The isolated playable loop is implemented. Lotte, three elastic closures, a shared bellows pulse, two mounts, a loose cup, a padded tray, a striped test pull, a landing trace, recovery and replay all work together. Two distinct silver catches have automated coverage. | The voluntary replay criterion needs a real player. Treat this as a playable candidate, not a passed human gate. |
++| P2 | The toy includes live aim markers, jaws, elastic recoil, a mouse icon, short German cues, help, a practice copy, missed-grip feedback, reactions and cancellation on focus loss. | No four-of-five comprehension result yet. Check the first grip and the transition from the second latch to rig adjustment before extending it. |
++| P3 | The test and live shot already share transforms, the receipt accepts partial success and an immediate encore keeps the rig. | No office docking, disk persistence or changed rebooking. |
++| P4 and P5 | Deferred per §7. | No new campaign, wages, shop, rental, promise payments, night generation, clinic restoration, hardware benchmark or 3D conversion. |
++
++No milestone with a human acceptance criterion has been signed off. Keep the focus on the same patient until the gates above have evidence.
++
++### How to play and reproduce
++
++Open `Spiel\St-Klemm.exe` and choose **Nachtwagen V2** (3). **Spielen 0.7** (1) keeps the existing modes. The cart has no money, timer or career writes. Ring the bell. Hold left on the tethered clamp, drag to the active ring, hold right or Space as well, pull down to the striped slot and release right or Space. A note closes the latch. A missed throw does not reopen it.
++
++The striped lever tests the current outlet. Drag down and release. A cross marks the dummy. Before and between live shots, move the rail between screws or drag the mug. Hold Q/E or scroll while dragging to rotate. The last shot leaves a stencil. Drag a missed button from the gutter to its own outlet to fire it again. The silver button is optional. Hand over with **Übergabe**, then **Nochmal** for the same setup. Esc pauses. Returning to the title discards the cart.
++
++For developer verification only, keep these solutions out of the unaided playtest.
++
++- The stock setup catches red. For gold, move the rail to the upper mount and rotate to −15°. For silver, set the lower mount to −30°. The shortened felt lips give the glancing shot room. The original paper suspicion that a rail can spoil red was not borne out by the final five-degree sweep.
++- Alternatively leave the rail horizontal and drag the left-facing mug into the silver lane. The test uses centre (350, 174) in local art pixels, before the (109, 10) screen offset. Turning the mug around blocks that catch. Each test can be repeated before a live attempt. On a miss, the gutter allows a different rig without restarting the repair.
++
++### Changes and design tradeoffs
++
++- `src/game.rs` adds title choice 3 and `Page::Cart`, an optional boxed cart, input cancellation, help and practice dispatch, and routes through the existing 120 Hz pointer accumulator. `src/view.rs` shares the treatment offset for drawing and hit tests. `src/night.rs` introduces the prototype on the title screen.
++- `src/table.rs` provides the cart variant of the existing seal table. The tether boundary replaces treatment stops, keeping the instrument reachable. `src/theatre.rs` shares the board and pixel primitives. `src/table/cart.rs` owns the deliberate rig poses, drag validation, closure count, three outcomes, practice snapshot and immediate replay. A rejected placement returns to the previous pose.
++- `src/table/cart/pulse.rs` builds a bounded, gravity-free Rapier shot on demand at 32 art pixels per unit. It starts with the same impulse, rail, cup and lips each time. The seal table is idle during flight. The short-lived world prevents old contact impulses from biasing rehearsal. Only the pulse or the clamp steps. The mug is a three-wall moving body, with capture on inner back-wall contact. A gutter or timeout ends an escaped or wedged shot. The trace and recent contact flash are bounded to one shot.
++- `src/table/cart/paint.rs` draws the patient, accordion, cart, visible results, shared button geometry and handover. `guide.rs` queries `coach::current` for the active latch. `src/sound.rs` adds the three pitched buckle sounds. `src/main.rs` exercises both V2 and the legacy tutorial in the window smoke test. `src/tests.rs` shares the render helper with `src/table/cart/tests.rs`. Updated `docs/CODE_MAP.md`, `README.md` and `Spiel/Spielanleitung.txt`. No dependency, lockfile, design document or career format changes.
++- The P1 toy starts directly on the cart. It uses three heights of one impulse to make the repeated buckle gestures change the physical problem. The lever remains usable between latches. This keeps the player experimenting before introducing the office. The clamp returns to its tether after each success so the hand is free for setup.
++- A catch is recorded and taken out of collision simulation. The cup can move on impact, then returns to the last deliberate placement. This keeps the next trial reproducible. The player cannot move fixtures mid-flight. There is no separate prop pin, stacking simulation or hand-steered catch. The receipt and patient response replace billing for this gate.
++- R stops a dummy and retrieves the tool. A committed shot finishes normally. Esc, focus loss and leaving help cancel an unfinished grip safely. H freezes the live state and illustrates the current gesture. F1 parks the original cart and copies the rig and completed work. If a button is in flight, practice replays that shot from its starting pose and the live shot resumes where parked. No save contains physics handles.
++
++### Validation and known limitations
++
++- Passed `cargo fmt --all -- --check`, `cargo check --locked --quiet --message-format=short --color never`, `cargo test --locked --quiet` (45 passed, 0 failed), `cargo build --release --locked` and `git diff --check`. Reviewed the focused changes. Resolved Bevy 0.20.1, bevy_rapier3d 0.37.0, Rapier 0.36.1.
++- The four cart tests cover actual fixed-step pointer input, pickup from the handle edge, both release errors, tested vs live landing positions, both sockets, Q/E and scroll, glancing contacts, a narrow gap, a reversed mug, invalid placement, dummy cancellation, commitment through reset, pause/help/focus release, practice isolation mid-flight, all three closures, gutter retries, partial and successful handovers, free replay and unchanged cash. Existing 0.7 tests also pass.
++- Inspected the rendered title, cart, live grip, help, bank shot, recovery, mug and receipt frames in `target/screens`. Launched the extracted Windows release with `--smoke-test` and got exit 0. Inspected both submitted textures in `target/cart-window.png` and `target/window.png`. Full repairs were driven by automated input. There was no human play session or UHD 620 frame-time measurement.
++- Updated the locally ignored `Spiel/St-Klemm.exe` after confirming its previous copy matched the archived 0.7 binary. The new `St-Klemm-Nachtwagen-V2-Windows-x64.zip` contains only the release executable, runtime DLL, instructions and licenses. Verified extracted binary hash against the build. The original 0.7 archive and personal save remain untouched.
++- No known blocking bug after validation. The first shot is deliberately easy. The mug can solve the silver shot without the rail, and the same setup works every replay. The handover is a chord and a reaction on the chart. The two-second pre-bell closure demonstration, richer patient animation, failure tracking per gesture and physical return to the office remain open. No human evidence yet that the cues are sufficient, the shot timing feels right or players choose to retry.
++
++### Exact next steps
++
++1. Read the full design and this log. Record a first-time 0.7 case with consent, noting the first ambiguous action. Get an independent prediction for the paper layout before showing the prototype.
++2. Run the §7 single-sentence Lotte test with five new players. Record first click, grip, first latch, first error, help use, shot prediction and spontaneous free replay. Observe whether a player can explain the wish and the result. Do not give them the solution angles above.
++3. Revisit P1 if nobody voluntarily changes the rig. If fewer than four finish the first latch unaided, adjust pickup, latency and the missing movement in `guide.rs` first. Retest. Check whether the lower shot needs more tolerance with a real mouse wheel. Capture representative median and slowest 1% frame times on the target laptop before making performance claims.
++4. After the toy and comprehension gates pass, start P3. Dock from the office into this same local coordinate system. Persist one validated rig using stable socket, angle and mug pose in a separate opt-in V2 file. Add a repeat booking with one changed impulse property and verify known solutions, reset, resume and absence of duplicate buttons through reload. Leave 0.7 saves alone. Hold the economy until continuity passes.
+diff --git a/README.md b/README.md
+index 0287d4b..8837df7 100644
+--- a/README.md
++++ b/README.md
+@@ -2,6 +2,14 @@
+ 
+ Ein spielbarer Krankenhaus-Prototyp mit Bevy 0.20.1 und bevy_rapier3d 0.37. Pro Nacht kommen drei Fälle. Der letzte hat eine Privatversicherung und eine sehr gut erreichbare Beschwerdestelle.
+ 
++## Nachtwagen V2 ausprobieren
++
++Starte `Spiel\St-Klemm.exe` und wähle **Nachtwagen V2** (Taste **3**). Zum Weitergeben gibt es `St-Klemm-Nachtwagen-V2-Windows-x64.zip`. Die folgenden Abschnitte zu Karriere und freiem Spiel gelten für **Spielen 0.7**. Lottes Proberunde läuft ohne Geld und ohne eigenen Spielstand.
++
++Lottes Akkordeon hat Schluckauf. Schließe drei Verschlüsse und versuche, ihren Glücksknopf zu retten. Am gestreiften Griff kannst du den nächsten Stoß testen. Ziehe die Schiene auf eine der beiden Schrauben oder stelle die Tasse um. Beim Ziehen drehen **Q/E** und das Mausrad den Gegenstand. Die Glocke startet die Behandlung.
++
++**H** zeigt den nächsten Handgriff. **F1** wechselt in eine Übungskopie und wieder zurück. **R** holt die Klammer zurück und beendet einen Teststoß. Geschlossene Verschlüsse und der Aufbau bleiben erhalten. Einen verfehlten Knopf kannst du aus der Rinne zurück zum Auslass ziehen. **Nochmal** behält den Aufbau für eine Zugabe. **Esc** öffnet die Pause.
++
+ ## Version 0.7.0 für Windows
+ 
+ Zum Weitergeben ist `St-Klemm-0.7.0-Windows-x64.zip` vorgesehen. Die ZIP enthält das Spiel, die x64-Laufzeitdatei, eine [Kurzanleitung](Spiel/Spielanleitung.txt) und Lizenzhinweise. Die mitgelieferten Spieldaten sind vom persönlichen Speicherstand getrennt. Zur Installation die ZIP vollständig entpacken.
+@@ -113,7 +121,7 @@ Der lokale Build verwendet den vorhandenen Cargo-Cache. Ohne Cache beim ersten S
+ - `src/shift.rs` bestimmt die Fälle und die Zufallsvarianten. `src/instruments.rs` zeichnet Spritze, Röntgenschlitten und Kühlpack, `src/options.rs` die Einstellungen und animierten Anleitungen.
+ - `src/coach.rs` wählt den nächsten Hinweis anhand der aktuellen Werkzeugposition und derselben Toleranzen wie die Physik. `src/sound.rs` erzeugt die kurzen Klangsignale.
+ - `src/pixel.rs`, `src/ward.rs`, `src/theatre.rs` und `src/view.rs` zeichnen die Klinik auf ein Raster mit 640 × 360 Pixeln. Bevy skaliert das Bild und die Mauskoordinaten gemeinsam.
+-- `src/tests.rs` führt unter anderem ganze Schichten mit simulierten Zeigerbewegungen aus und legt Ansichten in `target/screens` ab. Der Fenstertest öffnet kurz die Anwendung, die Einstellungen, das Spritzentraining und die Hilfe, wechselt dann zur Sonde und schreibt die an Bevy übergebene Bildtextur nach `target/window.png`. Er verändert den Spielstand nicht.
++- `src/tests.rs` und `src/table/cart/tests.rs` führen Schichten und Wagenversuche mit simulierten Zeigerbewegungen aus und legen Ansichten in `target/screens` ab. Der Fenstertest öffnet zuerst den Wagen, dann Einstellungen, Training und Hilfe. Er schreibt die an Bevy übergebenen Bildtexturen nach `target/cart-window.png` und `target/window.png`. Er verändert den Spielstand nicht.
+ 
+ Der Prototyp konzentriert sich auf drei Räume, 14 Patientenprofile, fünf Behandlungsarten, zwei Laufbahnen und eine Mitarbeiterin. Alle medizinischen Abläufe sind fiktive Spielregeln.
+ 
+diff --git a/Spiel/Spielanleitung.txt b/Spiel/Spielanleitung.txt
+index 71c35b7..71964c7 100644
+--- a/Spiel/Spielanleitung.txt
++++ b/Spiel/Spielanleitung.txt
+@@ -6,7 +6,26 @@ entpackten Ordner starten. Die DLL neben der EXE lassen.
+ Windows 10/11, 64 Bit, DirectX 12. Kein Konto, kein Rust,
+ kein Internet nötig.
+ 
+-SCHNELLSTART
++NACHTWAGEN V2   /   PROBERUNDE
++
++Nachtwagen V2 oder Taste 3 startet Lottes Behandlung.
++Bring ihr Akkordeon zum Spielen und rette den Silberknopf.
++Den gestreiften Testgriff nach unten ziehen und lösen.
++Mit links Schiene oder Tasse bewegen, dabei mit Q/E oder
++Mausrad drehen. Die Schiene rastet an den Schrauben ein.
++
++Klingeln. Die Klammer mit links zum goldenen Ring ziehen.
++Zusätzlich rechts oder Leertaste halten. Am Schloss nur
++rechts lösen. Ein Knopf daneben? Aus der Rinne zurück zum
++Auslass ziehen. Du kannst auch ohne Silberknopf übergeben.
++
++H zeigt den nächsten Griff. F1 öffnet und schließt eine
++Übungskopie. R holt die Klammer zurück und stoppt die
++Probe. Der Aufbau bleibt beim erneuten Spielen erhalten.
++Esc öffnet die Pause. Diese Runde hat keine Abrechnung
++und schreibt keinen Spielstand.
++
++SCHNELLSTART   /   SPIELEN 0.7
+ 
+ Spielen öffnet die Aufnahme. Alle Einträge sind direkt
+ anklickbar. Neue Karriere führt zum Brief. Für das freie
+diff --git a/docs/CODE_MAP.md b/docs/CODE_MAP.md
+index 23236af..b6a7a9f 100644
+--- a/docs/CODE_MAP.md
++++ b/docs/CODE_MAP.md
+@@ -5,11 +5,12 @@ Single binary, flat modules. See [AGENTS.md](../AGENTS.md) for workflow and [REA
+ ## Follow a frame
+ 
+ - `src/main.rs` creates the texture in `setup`. The save and preferences load through `Game::launch` on a worker while `view::loading` renders. Update runs `play → beeps → smoke_test` in order. Windows defaults to DX12 for the UHD 620. `src/sound.rs` turns `Cue` into a finite `Voice`.
+-- `src/view.rs` shares `actions` and `layout` between drawing and `hit`. `play` maps window input into the 640×360 `src/pixel.rs` Canvas. Only the close-up uses `world_cursor` to undo the drawing offset `SHIFT`. Table tests already use local coordinates.
++- `src/view.rs` shares `actions` and `layout` between drawing and `hit`. `play` maps window input into the 640×360 `src/pixel.rs` Canvas. The close-up and cart use `world_cursor` to undo the drawing offset `SHIFT`. Their tests already use local coordinates.
+ - `src/game.rs` owns `Game` and `Page`. Buttons and keys dispatch through `choose`. `escape` closes one layer, parks in-flight cases and pauses only at Desk. `tick` routes `Hand` to `play_room`, the current table or `Counter::update` and consumes events. Tutorial suspends the live game. Pause, settings and help stop treatment time.
+ 
+ ## Change a system
+ 
++- **V2 night cart** — Title choice 3 opens `Page::Cart` without changing the career. Read `GAME_DESIGN_V2.md` and `DEVELOPMENT_PROGRESS.md`. `src/table/cart.rs` owns the setup, seal table, replay and practice copy. `Game::tick` feeds the same 120 Hz input loop as Work. Only one simulation steps at a time. `src/table/cart/pulse.rs` builds the same shot from poses for tests and live buttons. `paint.rs` shares hit regions with drawing. `guide.rs` uses `coach::current` for the grip and release cues.
+ - **Cases and money** — `src/shift.rs` provides `draw`, `weighted` and `queue`. In `src/game.rs` follow `identity`, `leg`, `variant`, `goal_id`, `room_seed` and `setup`. Keep layouts consistent across tasks for one patient. `charges` and `invoice` power preview and `settle`. `src/career.rs` handles ranks, `offer`, `premium` and `finish_day`. KLEMM-6 also reads versions 1–5. A paid bit persists in both the checkpoint and the running case to prevent paying twice. Seed zero preserves legacy and practice layouts. `src/options.rs` handles separate `Prefs`, settings and the animated help sheet.
+ - **Progression** — `src/progress.rs` owns the rotating two-case goals, stars, project gates, repayment cap and six previous net balances. `Game::invoice` credits the second qualifying case. Store the closed net in `next_day` after any extra payments. `Page::Projects` is available only at the desk.
+ - **Career mode** — `src/story.rs` stores the optional debt and contracts. `target` and `identity` drive both portraits and the queue. `invoice` applies `fulfill` on a copy. Only `settle` commits, checks `ending` and closes the accounts once after three cases. `src/night.rs` draws the title, letter, PC and ending.
+@@ -21,4 +22,4 @@ Single binary, flat modules. See [AGENTS.md](../AGENTS.md) for workflow and [REA
+ 
+ - `cargo fmt --all -- --check` and `cargo check --locked --quiet --message-format=short --color never`
+ - `cargo test --locked` or append a test name. In `src/tests.rs`, `move_hand`, `treat` and `serve` exercise real steps. `render_and_check_click_targets` writes frames under `target/screens`.
+-- For window or startup changes, `cargo run --locked -- --smoke-test` bypasses the player save and writes the submitted texture to `target/window.png`.
++- `cargo test --locked cart` exercises the cart in `src/table/cart/tests.rs`. For window or startup changes, `cargo run --locked -- --smoke-test` bypasses the player save and writes the submitted cart and treatment textures to `target/cart-window.png` and `target/window.png`.
+diff --git a/src/game.rs b/src/game.rs
+index 2a7c872..8332972 100644
+--- a/src/game.rs
++++ b/src/game.rs
+@@ -10,6 +10,7 @@ use std::path::PathBuf;
+ #[derive(Clone, Copy, PartialEq, Debug)]
+ pub enum Page {
+     Title,
++    Cart,
+     Letter,
+     Computer,
+     Market,
+@@ -149,6 +150,7 @@ pub struct Game {
+     pub c: Career,
+     pub page: Page,
+     pub table: Option<Table>,
++    pub cart: Option<Box<crate::table::cart::Cart>>,
+     pub counter: Option<Box<crate::station::Counter>>,
+     pub served: bool,
+     pub exam: bool,
+@@ -211,6 +213,7 @@ impl Game {
+             c: Career::new(false),
+             page: Start,
+             table: None,
++            cart: None,
+             counter: None,
+             served: false,
+             exam: false,
+@@ -276,6 +279,14 @@ impl Game {
+         self.suspended.is_some()
+     }
+     pub fn tutorial(&mut self) {
++        if self.page == Cart {
++            if !self.paused && !self.settings && !self.help {
++                self.release_input();
++                self.cart.as_mut().unwrap().practice();
++                self.sound = 402;
++            }
++            return;
++        }
+         if let Some(game) = self.suspended.take() {
+             let prefs = self.prefs;
+             *self = *game;
+@@ -364,7 +375,9 @@ impl Game {
+         if self.paused || self.parked.is_some() {
+             return;
+         }
+-        if let Some(counter) = self.counter.as_mut() {
++        if let Some(cart) = self.cart.as_mut() {
++            cart.rotate(amount);
++        } else if let Some(counter) = self.counter.as_mut() {
+             counter.scene.turn(amount);
+         } else if self.free_room() {
+             if let Some(scene) = self
+@@ -386,6 +399,11 @@ impl Game {
+         }
+     }
+     fn stop_drag(&mut self) {
++        if let Some(cart) = self.cart.as_mut() {
++            cart.release();
++            self.click = None;
++            self.last_pointer = None;
++        }
+         if let Some(counter) = self.counter.as_mut() {
+             counter.scene.cancel();
+             counter.closed = false;
+@@ -556,6 +574,12 @@ impl Game {
+         if self.paused || self.parked.is_some() {
+             return;
+         }
++        if self.page == Cart {
++            self.release_input();
++            self.cart.as_mut().unwrap().reset();
++            self.sound = 620;
++            return;
++        }
+         if self.page == Station {
+             if self.served {
+                 return;
+@@ -1199,7 +1223,7 @@ impl Game {
+             return;
+         }
+         match self.page {
+-            Desk => self.paused = true,
++            Desk | Cart => self.paused = true,
+             Build => self.page = Ledger,
+             Market => self.page = Computer,
+             Computer => self.page = Desk,
+@@ -1246,6 +1270,35 @@ impl Game {
+             self.sound = 1013;
+             return;
+         }
++        if self.page == Cart {
++            match n {
++                10 if !self.paused => {
++                    // Keep the live grip visible for the demonstration. Never
++                    // turn a release during help into a successful buckle.
++                    if self.help {
++                        self.release_input();
++                    }
++                    self.help = !self.help;
++                    self.demo_time = 0.;
++                    self.sound = 420;
++                }
++                _ if self.help => {}
++                1 if self.paused => self.escape(),
++                2 if self.paused => {
++                    self.release_input();
++                    self.cart = None;
++                    self.paused = false;
++                    self.page = Title;
++                }
++                _ if self.paused => {}
++                1 => self.sound = self.cart.as_mut().unwrap().action(),
++                4 => self.tutorial(),
++                6 => self.escape(),
++                8 => self.recover_tool(),
++                _ => {}
++            }
++            return;
++        }
+         if n == 10 && !self.paused && matches!(self.page, Work | Station) {
+             self.stop_drag();
+             self.help = !self.help;
+@@ -1360,6 +1413,13 @@ impl Game {
+         match (self.page, n) {
+             (Title, 1) => self.page = Start,
+             (Title, 2) => self.choose(9),
++            (Title, 3) => {
++                self.page = Cart;
++                self.cart = Some(Box::new(crate::table::cart::Cart::new()));
++                self.accumulated = 0.;
++                self.click = None;
++                self.last_pointer = None;
++            }
+             (Start, 6) => {
+                 self.pending_story = true;
+                 self.pending_hard = false;
+@@ -1789,14 +1849,14 @@ impl Game {
+             self.play_room(dt, hand);
+             return;
+         }
+-        if self.page != Work {
++        if !matches!(self.page, Work | Cart) {
+             return;
+         }
+         if hand.clicked {
+             self.click = Some(hand.cursor);
+         }
+         self.accumulated += dt.min(0.10);
+-        while self.accumulated >= DT && self.page == Work {
++        while self.accumulated >= DT && matches!(self.page, Work | Cart) {
+             self.accumulated -= DT;
+             let mut input = hand;
+             if let Some(p) = self.click.take() {
+@@ -1814,6 +1874,10 @@ impl Game {
+                 }
+                 self.last_pointer = hand.down.then_some(input.cursor);
+             }
++            if let Some(cart) = self.cart.as_mut() {
++                cart.step(input, &mut self.effects);
++                continue;
++            }
+             let training = self.training();
+             let t = self.table.as_mut().unwrap();
+             if t.started && !t.broken && !training {
+diff --git a/src/main.rs b/src/main.rs
+index 7fd1841..5a1c58c 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -303,15 +303,24 @@ fn smoke_test(
+     if state.smoke && state.loading.is_none() {
+         state.frames += 1;
+         match state.frames {
+-            2 | 4 => state.game.choose(9),
+-            5 => state.game.choose(1),
+-            6 => state.game.choose(5),
+-            8 | 10 => state.game.choose(10),
+-            12 => state.game.tutorial(),
+-            14 | 17 | 20 | 23 => state.game.choose(1),
++            1 => state.game.choose(3),
++            3 => state.game.choose(1),
++            5 => state.game.escape(),
++            6 => state.game.choose(2),
++            8 | 10 => state.game.choose(9),
++            11 => state.game.choose(1),
++            12 => state.game.choose(5),
++            14 | 16 => state.game.choose(10),
++            18 => state.game.tutorial(),
++            20 | 23 | 26 | 29 => state.game.choose(1),
+             _ => {}
+         }
+-        if state.frames == 30 {
++        if matches!(state.frames, 4 | 36) {
++            let (page, path) = if state.frames == 4 {
++                (game::Page::Cart, "target/cart-window.png")
++            } else {
++                (game::Page::Work, "target/window.png")
++            };
+             // Read the exact texture submitted to Bevy without depending on GPU readback.
+             let frame = images
+                 .get(&state.image)
+@@ -319,14 +328,14 @@ fn smoke_test(
+                 .clone()
+                 .try_into_dynamic()
+                 .unwrap();
+-            let ok = state.game.page == game::Page::Work
++            let ok = state.game.page == page
+                 && std::fs::create_dir_all("target").is_ok()
+-                && frame.save("target/window.png").is_ok();
+-            exit.write(if ok {
+-                AppExit::Success
+-            } else {
+-                AppExit::error()
+-            });
++                && frame.save(path).is_ok();
++            if !ok {
++                exit.write(AppExit::error());
++            } else if state.frames == 36 {
++                exit.write(AppExit::Success);
++            }
+         }
+     }
+ }
+diff --git a/src/night.rs b/src/night.rs
+index 08711ab..4c1eac8 100644
+--- a/src/night.rs
++++ b/src/night.rs
+@@ -112,7 +112,7 @@ pub fn title(c: &mut Canvas, t: f32) {
+     c.print(46, 66, "ST. KLEMM", PAPER, 4);
+     c.print(48, 108, "Nachtdienst", MINT, 2);
+     c.dash(46, 152, 214, STEEL);
+-    c.text(47, 166, "Drei Patienten bis zum Morgen.", SILVER);
++    c.text(47, 137, "NEU   /   Lottes Schluckauf", GOLD);
+     c.text(46, 327, "F1   Einarbeitung", SILVER);
+     c.right(260, 327, "0.7", STEEL);
+ }
+diff --git a/src/sound.rs b/src/sound.rs
+index 3046e37..d58f1fc 100644
+--- a/src/sound.rs
++++ b/src/sound.rs
+@@ -40,6 +40,7 @@ impl Decodable for Cue {
+             1210 => 1260,
+             1220 => 110,
+             1221 | 1222 => 520,
++            1230..=1232 => 460,
+             860.. => 320,
+             _ => 200,
+         };
+@@ -167,6 +168,13 @@ impl Iterator for Voice {
+                     + 0.25 * rustle(0., 42.)
+             }
+             1220 => note(0., 280., 65.) + 0.52 * note(0.025, 760., 48.),
++            1230..=1232 => {
++                let pitch = [392., 494., 587.][(self.tone - 1230) as usize];
++                0.4 * rustle(0., 70.)
++                    + note(0., 1060., 65.)
++                    + 0.64 * note(0.03, pitch, 7.)
++                    + 0.36 * note(0.03, pitch * 1.012, 8.)
++            }
+             1221 => note(0., 523., 13.) + note(0.083, 659., 13.) + 0.8 * note(0.17, 784., 11.),
+             1222 => {
+                 0.55 * note(0., 880., 17.)
+diff --git a/src/table.rs b/src/table.rs
+index 73600c7..2966d5b 100644
+--- a/src/table.rs
++++ b/src/table.rs
+@@ -4,6 +4,8 @@ use crate::room::Kind;
+ use bevy::math::{Vec2, vec2};
+ use bevy_rapier3d::rapier::prelude::*;
+ 
++pub mod cart;
++
+ pub const DT: f32 = 1. / 120.;
+ const SCALE: f32 = 32.;
+ pub const LO: Vec2 = Vec2::new(16., 55.);
+@@ -165,6 +167,10 @@ impl Table {
+     pub const ICE: Vec2 = Vec2::new(339., 91.);
+     pub const PORTS: [Vec2; 2] = [Vec2::new(171., 94.), Vec2::new(283., 94.)];
+     pub fn new(task: Task, variant: usize, hard: bool, calibrated: bool) -> Self {
++        Self::build(task, variant, hard, calibrated, false)
++    }
++
++    fn build(task: Task, variant: usize, hard: bool, calibrated: bool, cart: bool) -> Self {
+         // Draw once per case. Clearance bands leave both sides of the puzzle open.
+         let roll = |key: u32, n: u32| crate::shift::mix(variant as u32 ^ key) % n;
+         let mut angle = [-0.48, 0.39, -0.33, 0.52][variant % 4];
+@@ -196,7 +202,13 @@ impl Table {
+                 None,
+             );
+         }
+-        if !matches!(task, Task::Press | Task::Xray | Task::Inject | Task::Cool) {
++        if cart {
++            // The tether stops at the bellows. Keep the tool out of the launch lane.
++            world.insert_collider(
++                ColliderBuilder::cuboid(4. / SCALE, 5., 2.).translation(v(vec2(174., 170.))),
++                None,
++            );
++        } else if !matches!(task, Task::Press | Task::Xray | Task::Inject | Task::Cool) {
+             for p in stop_sites {
+                 stops.push(
+                     world.insert_collider(
+diff --git a/src/table/cart.rs b/src/table/cart.rs
+new file mode 100644
+index 0000000..6d07288
+--- /dev/null
++++ b/src/table/cart.rs
+@@ -0,0 +1,449 @@
++//! Lotte's cart. Only deliberate releases change the rig. The dummy, live
++//! buckles and recovered buttons all dispatch to the same pulse.
++use super::{DT, Event, Hand, Table, Task, axis, wrap};
++use crate::coach::{self, Gesture};
++use bevy::math::{Vec2, vec2};
++
++mod guide;
++mod paint;
++mod pulse;
++#[cfg(test)]
++mod tests;
++use pulse::{PAD, PAD_HALF, Pulse, RAIL_HALF};
++
++const MOUNTS: [Vec2; 2] = [Vec2::new(241., 150.), Vec2::new(264., 188.)];
++const HANDLE: Vec2 = Vec2::new(204., 232.);
++const CHUTE: Vec2 = Vec2::new(280., 259.);
++fn pocket(index: usize) -> Vec2 {
++    CHUTE + Vec2::X * (index as f32 - 1.) * 20.
++}
++fn nozzle(index: usize) -> Vec2 {
++    vec2(181., [103., 140., 174.][index])
++}
++
++#[derive(Clone, Copy, PartialEq, Debug)]
++struct Pose {
++    p: Vec2,
++    angle: f32,
++}
++
++impl Pose {
++    fn local(self, p: Vec2) -> Vec2 {
++        axis(-self.angle).rotate(p - self.p)
++    }
++
++    fn distance(self, p: Vec2, half: Vec2) -> f32 {
++        (self.local(p).abs() - half).max(Vec2::ZERO).length()
++    }
++}
++
++#[derive(Clone, Copy, PartialEq, Debug)]
++struct Rig {
++    socket: usize,
++    angle: f32,
++    mug: Pose,
++}
++
++impl Default for Rig {
++    fn default() -> Self {
++        Self {
++            socket: 1,
++            angle: 0.,
++            mug: Pose {
++                p: vec2(355., 236.),
++                angle: 0.,
++            },
++        }
++    }
++}
++
++impl Rig {
++    fn rail(self) -> Pose {
++        Pose {
++            p: MOUNTS[self.socket],
++            angle: self.angle,
++        }
++    }
++
++    fn clear(self) -> bool {
++        // Reserve the entire mug footprint, even during rotation. A puck
++        // must always have a clear start and the lever must stay reachable.
++        let p = self.mug.p;
++        let clearance = |center, half| {
++            Pose {
++                p: center,
++                angle: 0.,
++            }
++            .distance(p, half)
++        };
++        p.x >= 216.
++            && p.x <= 377.
++            && p.y >= 82.
++            && p.y <= 265.
++            && self.rail().distance(p, RAIL_HALF) >= 27.
++            && clearance(PAD, PAD_HALF) >= 29.
++            && clearance(CHUTE, vec2(34., 17.)) > 27.
++            && clearance(HANDLE + Vec2::Y * 16., vec2(17., 21.)) > 27.
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Landing {
++    Tray,
++    Mug,
++    Gutter,
++}
++
++#[derive(Clone, Copy, PartialEq)]
++enum Item {
++    Rail,
++    Mug,
++    Lever,
++    Return(usize),
++}
++
++#[derive(Clone, Copy)]
++struct Drag {
++    item: Item,
++    pose: Pose,
++    grab: Vec2,
++}
++
++impl Drag {
++    fn placed(self, mut rig: Rig) -> Option<Rig> {
++        match self.item {
++            Item::Rail => {
++                rig.socket = MOUNTS.iter().position(|p| p.distance(self.pose.p) < 27.)?;
++                rig.angle = self.pose.angle;
++            }
++            Item::Mug => rig.mug = self.pose,
++            _ => return None,
++        }
++        rig.clear().then_some(rig)
++    }
++
++    fn pull(self) -> f32 {
++        (self.pose.p.y - HANDLE.y).clamp(0., 34.)
++    }
++}
++
++#[derive(Clone, Copy)]
++struct Mark {
++    p: Vec2,
++    landing: Landing,
++    index: usize,
++    dummy: bool,
++}
++
++pub struct Cart {
++    table: Table,
++    rig: Rig,
++    live: bool,
++    receipt: bool,
++    drag: Option<Drag>,
++    pulse: Option<Pulse>,
++    results: [Option<Landing>; 3],
++    last: Option<Mark>,
++    stencil: Vec<Vec2>,
++    recoil: Option<(Vec2, f32)>,
++    time: f32,
++    since_landing: f32,
++    idle: f32,
++    mistakes: u8,
++    correction: Option<(&'static str, f32)>,
++    practice: Option<Box<Cart>>,
++}
++
++impl Cart {
++    pub fn new() -> Self {
++        let mut table = Table::build(Task::Seal, 0, false, true, true);
++        table.center = vec2(90., 139.);
++        table.angle = 0.;
++        Self {
++            table,
++            rig: Rig::default(),
++            live: false,
++            receipt: false,
++            drag: None,
++            pulse: None,
++            results: [None; 3],
++            last: None,
++            stencil: Vec::new(),
++            recoil: None,
++            time: 0.,
++            since_landing: 10.,
++            idle: 0.,
++            mistakes: 0,
++            correction: None,
++            practice: None,
++        }
++    }
++
++    fn index(&self) -> usize {
++        if self.table.stitches == 3 {
++            self.results
++                .iter()
++                .rposition(|r| *r == Some(Landing::Gutter))
++                .unwrap_or(2)
++        } else {
++            self.table.stitches
++        }
++    }
++
++    fn recoverable(&self) -> bool {
++        self.results[2] == Some(Landing::Gutter) && !self.receipt && self.pulse.is_none()
++    }
++
++    pub fn release(&mut self) {
++        self.drag = None;
++        self.table.release_input();
++    }
++
++    pub fn reset(&mut self) {
++        if self.receipt {
++            return;
++        }
++        self.release();
++        self.table.rest();
++        if self.pulse.as_ref().is_some_and(|p| p.dummy) {
++            self.pulse = None;
++        }
++        self.idle = 0.;
++        self.correction = Some(("Griff zurück. Schlösser und Aufbau bleiben.", self.time));
++    }
++
++    pub fn practice(&mut self) {
++        self.release();
++        if let Some(saved) = self.practice.take() {
++            *self = *saved;
++        } else {
++            let mut copy = Self::new();
++            copy.rig = self.rig;
++            if !self.receipt {
++                copy.live = self.live;
++                copy.table.stitches = self.table.stitches;
++                copy.results = self.results;
++                copy.last = self.last;
++                copy.stencil.clone_from(&self.stencil);
++                if let Some(p) = &self.pulse {
++                    copy.pulse = Some(Pulse::new(copy.rig, p.index, p.dummy));
++                }
++            }
++            let saved = std::mem::replace(self, copy);
++            self.practice = Some(Box::new(saved));
++        }
++    }
++
++    pub fn action(&mut self) -> u16 {
++        if self.pulse.is_some() || self.drag.is_some() || self.table.held() {
++            return 0;
++        }
++        self.idle = 0.;
++        self.correction = None;
++        if !self.live {
++            self.live = true;
++            return 1000;
++        }
++        if self.receipt {
++            let mut fresh = Self::new();
++            fresh.rig = self.rig;
++            fresh.practice = self.practice.take();
++            *self = fresh;
++            return 402;
++        }
++        if self.table.stitches == 3 {
++            self.receipt = true;
++            return 1221;
++        }
++        0
++    }
++
++    pub fn rotate(&mut self, step: f32) {
++        if let Some(d) = &mut self.drag
++            && matches!(d.item, Item::Rail | Item::Mug)
++        {
++            d.pose.angle = wrap(d.pose.angle + step);
++        }
++    }
++
++    fn item(&self, p: Vec2) -> Option<(Item, Pose)> {
++        if self.receipt || self.pulse.is_some() {
++            return None;
++        }
++        let fixed = |p| Pose { p, angle: 0. };
++        if let Some(i) = (0..3)
++            .find(|&i| self.results[i] == Some(Landing::Gutter) && p.distance(pocket(i)) <= 10.)
++        {
++            Some((Item::Return(i), fixed(pocket(i))))
++        } else if (p - HANDLE).abs().cmple(vec2(21., 13.)).all() {
++            Some((Item::Lever, fixed(HANDLE)))
++        } else if self.rig.mug.local(p).abs().cmple(vec2(22., 22.)).all() {
++            Some((Item::Mug, self.rig.mug))
++        } else if self.rig.rail().distance(p, RAIL_HALF) < 9. {
++            Some((Item::Rail, self.rig.rail()))
++        } else {
++            None
++        }
++    }
++
++    fn launch(&mut self, index: usize, dummy: bool, effects: &mut Vec<(u16, f32)>) {
++        self.pulse = Some(Pulse::new(self.rig, index, dummy));
++        if !dummy {
++            self.results[index] = None;
++        }
++        self.correction = None;
++        self.since_landing = 10.;
++        self.idle = 0.;
++        effects.push((if dummy { 620 } else { 1230 + index as u16 }, 1.));
++    }
++
++    fn drop_item(&mut self, d: Drag, effects: &mut Vec<(u16, f32)>) {
++        let reason = match d.item {
++            Item::Rail | Item::Mug => {
++                if let Some(rig) = d.placed(self.rig) {
++                    self.rig = rig;
++                    effects.push((if d.item == Item::Rail { 620 } else { 1000 }, 0.8));
++                    return;
++                }
++                if d.item == Item::Rail {
++                    "Nur auf einer freien Schraube einrasten."
++                } else {
++                    "Die Tasse braucht eine freie Fläche."
++                }
++            }
++            Item::Lever if d.pull() >= 22. => {
++                self.launch(self.index(), true, effects);
++                return;
++            }
++            Item::Return(i) if d.pose.p.distance(nozzle(i)) < 22. => {
++                self.launch(i, false, effects);
++                return;
++            }
++            Item::Lever => "Testgriff ganz nach unten ziehen.",
++            Item::Return(_) => "Knopf zum markierten Auslass ziehen.",
++        };
++        self.correction = Some((reason, self.time));
++        effects.push((205, 0.6));
++    }
++
++    fn gesture(&self) -> Gesture {
++        coach::current(&self.table).gesture
++    }
++
++    pub fn step(&mut self, h: Hand, effects: &mut Vec<(u16, f32)>) {
++        self.time += DT;
++        self.since_landing += DT;
++        self.idle += DT;
++        if self.receipt {
++            return;
++        }
++        if let Some(pulse) = &mut self.pulse {
++            if let Some(landing) = pulse.step(effects) {
++                let (index, dummy) = (pulse.index, pulse.dummy);
++                self.last = Some(Mark {
++                    p: pulse.pos(),
++                    landing,
++                    index,
++                    dummy,
++                });
++                self.stencil = std::mem::take(&mut pulse.path);
++                self.since_landing = 0.;
++                if !dummy {
++                    self.results[index] = Some(landing);
++                }
++                self.pulse = None;
++                self.idle = 0.;
++                effects.push((
++                    match landing {
++                        Landing::Tray => 1222,
++                        Landing::Mug => 1000,
++                        Landing::Gutter => 1002,
++                    },
++                    0.85,
++                ));
++            }
++            return;
++        }
++        if h.clicked
++            && let Some((item, pose)) = self.item(h.cursor)
++        {
++            self.release();
++            self.drag = Some(Drag {
++                item,
++                pose,
++                grab: pose.local(h.cursor),
++            });
++            self.correction = None;
++            effects.push((490, 0.65));
++        }
++        if self.drag.is_some() {
++            self.idle = 0.;
++            self.rotate(h.turn * DT * 1.8);
++            let d = self.drag.as_mut().unwrap();
++            d.pose.p = h.cursor - axis(d.pose.angle).rotate(d.grab);
++            if !h.down {
++                let d = self.drag.take().unwrap();
++                self.drop_item(d, effects);
++            }
++            return;
++        }
++        if !self.live || self.table.stitches == 3 {
++            if h.clicked && !self.live {
++                self.correction = Some(("Erst klingeln, dann die Klammer greifen.", self.time));
++            }
++            return;
++        }
++        if !h.clicked && !self.table.held() {
++            return;
++        }
++        let before = self.gesture();
++        // The cart clamp is tethered. Releasing the handle never throws it
++        // or silently closes a buckle while the jaws are still held shut.
++        let event = if !h.down && h.pinch && self.table.hooked {
++            self.table.release_input();
++            Event::OffTarget
++        } else {
++            if !h.down {
++                self.table.cancel_flick();
++            }
++            self.table.step(h)
++        };
++        if h.clicked
++            && let Some(offset) = &mut self.table.grip
++        {
++            // Keep the head within the ring even on edge grabs.
++            *offset = offset.clamp_length_max(8.);
++        }
++        if self.gesture() != before {
++            self.idle = 0.;
++            self.correction = None;
++        }
++        match event {
++            Event::Good | Event::Done => {
++                self.mistakes = 0;
++                self.table.rest();
++                self.launch(self.table.stitches - 1, false, effects);
++            }
++            Event::OffTarget | Event::MissedGrip => {
++                if event == Event::OffTarget {
++                    self.recoil = Some((self.table.pos(), self.time));
++                }
++                self.mistakes = self.mistakes.saturating_add(1);
++                self.correction = Some((
++                    if event == Event::OffTarget && h.pinch {
++                        "Links halten. Nur rechts am Schloss lösen."
++                    } else if event == Event::OffTarget {
++                        "Zu früh gelöst. Ring noch einmal greifen."
++                    } else {
++                        "Zuerst die Klammer am Kabel greifen."
++                    },
++                    self.time,
++                ));
++                effects.push((205, 0.65));
++            }
++            Event::Caught => effects.push((570, 0.8)),
++            _ if h.clicked && self.table.held() => effects.push((490, 0.8)),
++            _ => {}
++        }
++    }
++}
+diff --git a/src/table/cart/guide.rs b/src/table/cart/guide.rs
+new file mode 100644
+index 0000000..88d70a4
+--- /dev/null
++++ b/src/table/cart/guide.rs
+@@ -0,0 +1,250 @@
++//! The coach owns the seal thresholds. Draw its next movement in place
++//! instead of asking the player to translate from a second diagram.
++use super::*;
++use crate::{
++    game::Game,
++    pixel::*,
++    theatre::{bracket, coords},
++};
++
++impl Cart {
++    pub(super) fn guide(&self, c: &mut Canvas, g: &Game, mouse: Vec2) {
++        use Gesture::*;
++        let b = &self.table;
++        let t = if g.help { g.demo_time } else { self.time };
++        let ghost =
++            g.help || (g.prefs.guides && self.idle > 4. && (b.stitches == 0 || self.mistakes >= 2));
++        let phase = (t / 2.).fract();
++        let travel = ((phase - 0.18) * 1.8).clamp(0., 1.);
++        let blink = (t * 5.).sin().round() as i32;
++        let mut gesture = Wait;
++        let mut focus = None;
++        let mut movement = None;
++        let mut sub = "Schiene oder Tasse halten und mit Q/E oder Rad drehen.";
++        let title = if self.receipt {
++            sub = "Dein Aufbau bleibt für den nächsten Versuch stehen.";
++            "Noch eine Zugabe?"
++        } else if let Some(p) = &self.pulse {
++            sub = "Die Spur zeigt dir nach dem Stoß den Weg des Knopfes.";
++            if p.dummy {
++                "Testknopf unterwegs"
++            } else {
++                "Hicks!"
++            }
++        } else if let Some(d) = self.drag {
++            match d.item {
++                Item::Rail => {
++                    if d.placed(self.rig).is_some() {
++                        gesture = Release;
++                        "Loslassen zum Einrasten"
++                    } else {
++                        gesture = Drag;
++                        "Schiene zur Schraube"
++                    }
++                }
++                Item::Mug => {
++                    sub = "Die offene Seite fängt. Der Rand lenkt ab.";
++                    if d.placed(self.rig).is_some() {
++                        gesture = Release;
++                        "Tasse abstellen"
++                    } else {
++                        gesture = Drag;
++                        "Mehr Platz für die Tasse"
++                    }
++                }
++                Item::Lever => {
++                    sub = "Gleicher Stoß wie beim nächsten Schloss. Der Aufbau bleibt.";
++                    if d.pull() < 22. {
++                        gesture = Drag;
++                        "Weiter runterziehen"
++                    } else {
++                        gesture = Release;
++                        "Für Test loslassen"
++                    }
++                }
++                Item::Return(i) => {
++                    focus = Some((nozzle(i), 18));
++                    if d.pose.p.distance(nozzle(i)) < 22. {
++                        gesture = Release;
++                        "Loslassen zum Abschuss"
++                    } else {
++                        gesture = Drag;
++                        "Zurück zum Blasebalg"
++                    }
++                }
++            }
++        } else if !b.held()
++            && !g.help
++            && self.since_landing < 1.35
++            && let Some(m) = self.last
++        {
++            sub = if m.dummy {
++                "Probe ohne Wertung. Die Markierung zeigt die letzte Landung."
++            } else if b.stitches == 3 {
++                "Der Verschluss hält. Du entscheidest über die Übergabe."
++            } else {
++                "Nächstes Schloss, neue Flughöhe. Am gestreiften Griff testen."
++            };
++            match m.landing {
++                Landing::Tray => "Weich gelandet!",
++                Landing::Mug => "Direkt in die Tasse!",
++                Landing::Gutter => "In der Rinne!",
++            }
++        } else if !g.help
++            && !b.held()
++            && let Some((item, _)) = self.item(mouse)
++        {
++            gesture = Take;
++            match item {
++                Item::Return(i) => {
++                    movement = Some((pocket(i), nozzle(i)));
++                    sub = "Zum Auslass ziehen und lösen. Die Schlösser bleiben zu.";
++                    "Knopf erneut abschießen"
++                }
++                Item::Rail => "Greifen und drehen",
++                Item::Mug => {
++                    sub = "Die offene Seite fängt. Der Rand lenkt ab.";
++                    "Tasse verschieben"
++                }
++                _ => {
++                    movement = Some((HANDLE, HANDLE + Vec2::Y * 34.));
++                    sub = "Links halten, bis unten ziehen und loslassen.";
++                    "Probe ziehen"
++                }
++            }
++        } else if !self.live {
++            gesture = Take;
++            focus = Some((paint::BELL, 21));
++            sub = "Drei Schlösser schließen. Am Streifengriff frei testen.";
++            if g.help {
++                movement = Some((HANDLE, HANDLE + Vec2::Y * 34.));
++                focus = None;
++                sub = "Griff runterziehen. Die Glocke startet die Behandlung.";
++                "Erst ausprobieren"
++            } else {
++                "Für Lotte klingeln"
++            }
++        } else if self.recoverable() {
++            gesture = Take;
++            focus = Some((pocket(2), 12));
++            movement = Some((pocket(2), nozzle(2)));
++            sub = "Erneut versuchen oder ohne Knopf übergeben. Die Reparatur hält.";
++            "Silber zum Auslass ziehen"
++        } else if b.stitches == 3 {
++            gesture = Take;
++            focus = Some((paint::BELL, 21));
++            sub = "Alle drei Schlösser halten. Der Silberknopf ist sicher.";
++            "Lotte spielen lassen"
++        } else {
++            let cue = coach::current(b);
++            gesture = cue.gesture;
++            focus = Some((cue.aim, if gesture == Take { 21 } else { 14 }));
++            let (ring, slot) = b.seam(self.index());
++            match gesture {
++                Take => {
++                    movement = Some((b.pos(), ring));
++                    sub = if b.stitches == 0 {
++                        "Links auf der Klammer halten. Den Kopf zum goldenen Ring ziehen."
++                    } else {
++                        "Für den nächsten Stoß kannst du Schiene und Tasse neu setzen."
++                    };
++                    "Klammer links greifen"
++                }
++                Pinch => {
++                    sub = "Links bleibt gedrückt. Rechts oder Leertaste dazuhalten.";
++                    "Jetzt rechts dazuhalten"
++                }
++                Open => {
++                    sub = "Die Klammer bleibt in deiner linken Hand, bis das Schloss klickt.";
++                    "Nur rechts loslassen"
++                }
++                _ if b.hooked => {
++                    gesture = Pinch;
++                    movement = Some((b.pos(), slot));
++                    sub = "Beide Tasten halten. Das Band bis in den Schlitz spannen.";
++                    "Zum Schloss ziehen"
++                }
++                _ => {
++                    movement = Some((b.pos(), ring));
++                    sub = "Links halten. Die Mitte der Klammer muss im Ring liegen.";
++                    "Zum goldenen Ring"
++                }
++            }
++        };
++        if let Some((p, r)) = focus {
++            bracket(c, p, r + blink, if gesture == Open { MINT } else { GOLD });
++        }
++        if let Some((a, z)) = movement
++            && (ghost || self.recoverable())
++        {
++            let n = (a.distance(z) / 7.).ceil() as i32;
++            for k in 1..n {
++                let (x, y) = coords(a.lerp(z, k as f32 / n as f32));
++                c.dot(x, y, 1, SILVER);
++            }
++            if ghost {
++                let (x, y) = coords(a.lerp(z, travel));
++                c.ring(x, y, 10, MINT);
++                c.ring(x, y, 9, WHITE);
++                c.r(x - 2, y, 5, 1, WHITE);
++            }
++        }
++        c.frame(5, -5, 412, 42, NIGHT, if g.help { MINT } else { PAPER });
++        if gesture != Wait {
++            coach::icon(c, 10, 0, gesture, t);
++        } else {
++            c.cross(27, 16, 3, TEAL);
++        }
++        c.print(52, 1, title, INK, 2);
++        if !g.help
++            && let Some((why, at)) = self.correction
++            && self.time - at < 2.4
++        {
++            sub = why;
++        }
++        c.text(
++            52,
++            23,
++            sub,
++            if self.correction.is_some_and(|(_, at)| self.time - at < 2.4) {
++                RUST
++            } else {
++                INK
++            },
++        );
++        c.frame(-102, 313, 624, 28, STEEL, INK);
++        let angle;
++        let line = if g.help {
++            "Hilfe pausiert den Wagen. Klick oder H zurück zum Spiel."
++        } else if let Some(d) = self.drag
++            && matches!(d.item, Item::Rail | Item::Mug)
++        {
++            angle = format!(
++                "{} Grad    /    Q und E oder Mausrad drehen    /    Links lösen zum Absetzen",
++                d.pose.angle.to_degrees().round() as i32
++            );
++            &angle
++        } else if self.receipt {
++            "Nochmal spielt denselben Fall mit deinem Aufbau. Esc öffnet die Pause."
++        } else if self.hit(mouse, false) == Some(8) {
++            "R holt die Klammer zurück und stoppt die Probe. Aufbau und Schlösser bleiben."
++        } else if self.practice.is_some() {
++            "Übungskopie   /   F1 bringt dich zurück zu Lotte."
++        } else if self.mistakes >= 2 {
++            "H zeigt den Handgriff noch einmal. Mit F1 an einer Kopie üben."
++        } else {
++            "Schiene und Tasse ziehen   /   Q E oder Rad drehen   /   Am gestreiften Griff testen"
++        };
++        c.center(
++            210,
++            323,
++            line,
++            if g.help || self.practice.is_some() {
++                GOLD
++            } else {
++                LIGHT
++            },
++            1,
++        );
++    }
++}
+diff --git a/src/table/cart/paint.rs b/src/table/cart/paint.rs
+new file mode 100644
+index 0000000..71de498
+--- /dev/null
++++ b/src/table/cart/paint.rs
+@@ -0,0 +1,633 @@
++//! All positions, including the side panels, are local to the theatre table.
++use super::*;
++use crate::{
++    game::Game,
++    pixel::*,
++    theatre::{board, bracket, check, coords, stroke},
++    ward,
++};
++
++pub(super) const BELL: Vec2 = Vec2::new(474., 143.);
++
++struct Button(usize, i32, i32, i32, i32, &'static str);
++
++impl Button {
++    fn contains(&self, p: Vec2) -> bool {
++        let Self(_, x, y, w, h, _) = *self;
++        p.x >= x as f32 && p.x < (x + w) as f32 && p.y >= y as f32 && p.y < (y + h) as f32
++    }
++
++    fn draw(&self, c: &mut Canvas, p: Vec2) {
++        let Self(n, x, y, w, h, label) = *self;
++        let over = n != 0 && self.contains(p);
++        let edge = if over {
++            WHITE
++        } else if n == 1 {
++            GOLD
++        } else {
++            STEEL
++        };
++        c.r(x + 2, y + 2, w, h, NIGHT);
++        c.frame(
++            x,
++            y,
++            w,
++            h,
++            edge,
++            if over {
++                GOLD
++            } else if n == 1 {
++                TEAL
++            } else {
++                INK
++            },
++        );
++        let shade = if over {
++            NIGHT
++        } else if n == 0 {
++            SILVER
++        } else {
++            PAPER
++        };
++        if h > 32 {
++            let (a, b) = coords(BELL);
++            c.dot(a, b - 10, 4, NIGHT);
++            c.dot(a, b - 10, 2, GOLD);
++            c.oval(a, b + 3, 17, 12, NIGHT);
++            c.oval(a, b + 3, 15, 11, GOLD);
++            c.r(
++                a - 19,
++                b + 4,
++                39,
++                13,
++                if over {
++                    GOLD
++                } else if n == 1 {
++                    TEAL
++                } else {
++                    INK
++                },
++            );
++            c.frame(a - 19, b + 3, 39, 6, NIGHT, WOOD);
++            c.line(a - 9, b, a - 5, b - 4, WHITE);
++        }
++        c.center(
++            x + w / 2,
++            if h > 32 { y + h - 15 } else { y + h / 2 - 3 },
++            label,
++            shade,
++            1,
++        );
++    }
++}
++
++impl Cart {
++    fn buttons(&self, paused: bool) -> [Button; 5] {
++        if paused {
++            return [
++                Button(1, 120, 139, 182, 25, "Weiter"),
++                Button(9, 120, 171, 182, 25, "F2   Einstellungen"),
++                Button(2, 120, 203, 182, 25, "Zum Titel"),
++                Button(0, 0, 0, 0, 0, ""),
++                Button(0, 0, 0, 0, 0, ""),
++            ];
++        }
++        let (action, label) = if self.pulse.is_some() {
++            (0, "Hicks!")
++        } else if !self.live {
++            (1, "Klingeln")
++        } else if self.receipt {
++            (1, "Nochmal")
++        } else if self.table.stitches == 3 {
++            (1, "Übergabe")
++        } else {
++            (0, "Im Dienst")
++        };
++        [
++            Button(action, 426, 120, 96, 59, label),
++            Button(
++                10,
++                426,
++                193,
++                96,
++                24,
++                if self.mistakes >= 2 {
++                    "H  Vormachen"
++                } else {
++                    "H   Zeigen"
++                },
++            ),
++            Button(
++                4,
++                426,
++                222,
++                96,
++                24,
++                if self.practice.is_some() {
++                    "F1  Zurück"
++                } else {
++                    "F1   Üben"
++                },
++            ),
++            Button(
++                if self.receipt { 0 } else { 8 },
++                426,
++                251,
++                96,
++                24,
++                "R   Reset",
++            ),
++            Button(6, 426, 280, 96, 24, "Esc   Pause"),
++        ]
++    }
++
++    pub fn hit(&self, p: Vec2, paused: bool) -> Option<usize> {
++        self.buttons(paused)
++            .into_iter()
++            .find(|b| b.0 != 0 && b.contains(p))
++            .map(|b| b.0)
++    }
++
++    pub fn draw(&self, c: &mut Canvas, g: &Game, mouse: Vec2) {
++        c.r(-109, -10, 640, 360, 0x203d49);
++        for x in (-109..530).step_by(36) {
++            c.r(x, -10, 1, 360, SLATE);
++        }
++        for y in (-10..350).step_by(36) {
++            c.r(-109, y, 640, 1, SLATE);
++        }
++        self.chart(c);
++        board(c);
++        self.deck(c, mouse);
++        self.accordion(c);
++        self.equipment(c, mouse);
++        if self.receipt {
++            self.slip(c);
++        }
++        for b in self.buttons(false) {
++            b.draw(c, mouse);
++        }
++        self.guide(c, g, mouse);
++        if g.paused {
++            c.r(94, 77, 242, 172, NIGHT);
++            c.frame(90, 73, 242, 172, SILVER, INK);
++            c.center(211, 89, "Pause", MINT, 2);
++            c.center(211, 116, "Zum Titel verwirft den Versuch.", LIGHT, 1);
++            for b in self.buttons(true).iter().take(3) {
++                b.draw(c, mouse);
++            }
++        }
++    }
++
++    fn chart(&self, c: &mut Canvas) {
++        let done = self.results[2].is_some() && self.pulse.is_none();
++        let silver = done && self.results[2] != Some(Landing::Gutter);
++        let hiccup = self.pulse.as_ref().is_some_and(|p| p.time < 0.26);
++        c.frame(-102, 0, 99, 302, NIGHT, STEEL);
++        c.frame(-99, 3, 93, 296, NIGHT, INK);
++        c.cross(-85, 17, 2, CORAL);
++        c.text(-73, 14, "Bucht 03", PAPER);
++        c.frame(-94, 32, 83, 91, NIGHT, SLATE);
++        c.oval(-52, 113, 31, 5, INK);
++        let y = if hiccup { 79 } else { 86 };
++        ward::patient(c, -54, y, 0, self.time);
++        let stretch = if hiccup {
++            5
++        } else {
++            (self.time * 4.).sin().round() as i32
++        };
++        c.frame(-71 - stretch, y - 11, 40 + stretch * 2, 17, NIGHT, RUST);
++        for x in (-64 - stretch..-38 + stretch).step_by(4) {
++            c.r(x, y - 10, 2, 15, BROWN);
++            c.r(x, y - 10, 1, 14, GOLD);
++        }
++        for i in 0..4 {
++            c.r(-69 - stretch, y - 9 + i * 4, 5, 2, PAPER);
++        }
++        if silver {
++            c.line(-53, y - 23, -50, y - 20, BROWN);
++            c.line(-50, y - 20, -47, y - 23, BROWN);
++        } else if hiccup {
++            c.dot(-50, y - 22, 3, BROWN);
++        }
++        c.center(-52, 132, "Lotte Kern", WHITE, 1);
++        c.center(-52, 147, "Akkordeon", SILVER, 1);
++        c.dash(-91, 164, 78, STEEL);
++        let say = if hiccup {
++            ["HICKS!", "Pardon."]
++        } else if silver {
++            ["Mein Glücks-", "knopf!"]
++        } else if done {
++            ["Solo ohne", "Silber?"]
++        } else if self.since_landing < 1.6 && self.last.is_some_and(|m| m.landing == Landing::Mug) {
++            ["Kaffee mit", "Knopf!"]
++        } else if self.table.stitches > 0 {
++            ["Die Band", "wartet!"]
++        } else {
++            ["Hicks statt", "Musik!"]
++        };
++        c.frame(-94, 177, 83, 40, RULE, PAPER);
++        c.center(-52, 186, say[0], INK, 1);
++        c.center(-52, 199, say[1], INK, 1);
++        c.center(-52, 232, "Mein Wunsch", GOLD, 1);
++        c.center(-52, 248, "Silberknopf", LIGHT, 1);
++        c.center(-52, 260, "zurück!", LIGHT, 1);
++        if silver {
++            check(c, -52, 282);
++        } else {
++            token(c, vec2(-52., 282.), 2, false);
++        }
++
++        c.frame(426, 0, 96, 111, STEEL, INK);
++        c.center(
++            474,
++            10,
++            if self.practice.is_some() {
++                "Übung"
++            } else {
++                "Nachtwagen"
++            },
++            MINT,
++            1,
++        );
++        c.dash(434, 25, 80, STEEL);
++        for (i, outcome) in self.results.iter().enumerate() {
++            let y = 41 + i as i32 * 25;
++            token(c, vec2(441., y as f32), i, false);
++            let name = match outcome {
++                Some(Landing::Tray) => "Kissen",
++                Some(Landing::Mug) => "Tasse",
++                Some(Landing::Gutter) => "Rinne",
++                None if i < self.table.stitches => "...",
++                None => "Offen",
++            };
++            c.text(
++                457,
++                y - 3,
++                name,
++                if outcome.is_some() { WHITE } else { SILVER },
++            );
++        }
++    }
++
++    fn deck(&self, c: &mut Canvas, mouse: Vec2) {
++        let (x, y) = coords(PAD);
++        let (w, h) = coords(PAD_HALF);
++        c.frame(x - w, y - h, w * 2 + 1, 2 * h + 1, NIGHT, TEAL);
++        c.frame(x - w + 2, y - h + 3, w * 2 - 3, 2 * h - 5, SEA, 0x164849);
++        for j in -2..=2 {
++            for i in -3..=3 {
++                c.r(x + i * 10, y + j * 8, 2, 1, SEA);
++            }
++        }
++        for sign in [-1, 1] {
++            let inset = pulse::LIP_INSET as i32;
++            c.frame(
++                x - w + inset,
++                y + sign * h - 2,
++                w * 2 + 1 - inset,
++                5,
++                NIGHT,
++                MINT,
++            );
++        }
++        c.center(x - 5, y - 4, "Kissen", LIGHT, 1);
++        c.r(399, 56, 6, 235, INK);
++        for y in (58..290).step_by(8) {
++            c.line(400, y, 403, y + 3, STEEL);
++        }
++        c.frame(246, 242, 69, 35, INK, STEEL);
++        c.frame(249, 245, 63, 28, NIGHT, SLATE);
++        c.center(280, 230, "Rinne", LIGHT, 1);
++        for (i, outcome) in self.results.iter().enumerate() {
++            if *outcome == Some(Landing::Gutter)
++                && !self.drag.is_some_and(|d| d.item == Item::Return(i))
++            {
++                token(c, pocket(i), i, false);
++            }
++            if *outcome == Some(Landing::Tray) && !self.receipt {
++                token(c, PAD + vec2(26., (i as f32 - 1.) * 15.), i, false);
++            }
++        }
++        if let Some(mark) = self.last
++            && !self.receipt
++        {
++            if mark.index == self.index() {
++                for pt in &self.stencil {
++                    let (u, v) = coords(*pt);
++                    c.dot(u, v, 1, SILVER);
++                }
++            }
++            let (x, y) = coords(mark.p);
++            let col = if mark.landing == Landing::Gutter {
++                CORAL
++            } else {
++                MINT
++            };
++            bracket(c, mark.p, 12, col);
++            c.ring(x, y, 7, col);
++        }
++        let (x, y) = coords(HANDLE);
++        c.center(x, y - 25, "Test", PAPER, 1);
++        c.frame(x - 6, y - 6, 13, 49, NIGHT, STEEL);
++        c.r(x - 3, y - 2, 7, 40, INK);
++        let pull = self
++            .drag
++            .filter(|d| d.item == Item::Lever)
++            .map_or(0., Drag::pull);
++        let end = y + pull.round() as i32;
++        c.frame(x - 18, end - 7, 37, 15, NIGHT, GOLD);
++        for i in 0..4 {
++            for j in 0..4 {
++                c.line(
++                    x - 16 + i * 8 + j,
++                    end + 5,
++                    x - 12 + i * 8 + j,
++                    end - 5,
++                    BROWN,
++                );
++            }
++        }
++        if pull < 18. {
++            c.line(x, y + 21, x, y + 31, GOLD);
++            c.line(x - 4, y + 27, x, y + 31, GOLD);
++            c.line(x + 4, y + 27, x, y + 31, GOLD);
++        }
++        if self.item(mouse).is_some_and(|(i, _)| i == Item::Lever) {
++            bracket(c, HANDLE, 21, GOLD);
++        }
++    }
++
++    fn accordion(&self, c: &mut Canvas) {
++        let b = &self.table;
++        let squeeze = self.pulse.as_ref().map_or_else(
++            || (self.time * 4.).sin().round() as i32,
++            |p| (6. * (1. - p.time * 4.).max(0.)) as i32,
++        );
++        c.oval(95, 190, 75, 12, 0x185155);
++        c.frame(25, 81, 138, 113, NIGHT, BROWN);
++        c.frame(28, 84, 132, 107, WOOD, RUST);
++        for i in 0..17 {
++            let x = 33 + i * 7;
++            c.r(x, 87, 5, 100, BROWN);
++            c.r(x, 88, 2, 98, 0xe59a50);
++            c.r(x + 3, 90, 1, 94, CORAL);
++        }
++        for x in [24, 145 - squeeze] {
++            c.frame(x, 78, 20, 118, NIGHT, WOOD);
++            c.frame(x + 2, 81, 16, 110, RUST, CORAL);
++            for y in [84, 188] {
++                c.dot(x + 10, y, 2, PAPER);
++            }
++        }
++        c.center(92, 63, "Schluckauf  /  Opus 3", PAPER, 1);
++        for i in 0..3 {
++            let y = nozzle(i).y as i32;
++            c.frame(157 - squeeze, y - 7, 16 + squeeze, 15, NIGHT, STEEL);
++            c.r(166, y - 4, 6, 8, INK);
++            let (a, z) = b.seam(i);
++            let (ax, ay) = coords(a);
++            let (zx, zy) = coords(z);
++            let active = i == b.stitches && self.pulse.is_none();
++            let closed = i < b.stitches;
++            c.frame(ax - 10, 88, 21, 100, BROWN, WOOD);
++            c.frame(ax - 7, 91, 15, 15, INK, PAPER);
++            c.center(ax, 95, ["1", "2", "3"][i], INK, 1);
++            c.frame(
++                zx - 12,
++                zy - 10,
++                25,
++                21,
++                NIGHT,
++                if active || closed { MINT } else { STEEL },
++            );
++            for k in 0..4 {
++                c.line(zx - 10 + 5 * k, zy + 6, zx - 5 + 5 * k, zy - 6, TEAL);
++            }
++            c.r(zx - 7, zy - 2, 15, 5, NIGHT);
++            let tip = if closed {
++                z
++            } else if active && b.hooked {
++                b.pos()
++            } else if active
++                && let Some((from, at)) = self.recoil
++                && self.time - at < 0.26
++            {
++                let f = (self.time - at) / 0.26;
++                a + (from - a) * (1. - f).powi(2) * (f * 7.).cos()
++            } else {
++                a
++            };
++            if tip != a {
++                stroke(c, a, tip, 4, INK);
++                stroke(c, a, tip, 2, if closed { MINT } else { GOLD });
++            }
++            c.dot(ax, ay, 9, NIGHT);
++            if closed {
++                check(c, zx, zy);
++            } else {
++                let (u, v) = coords(tip);
++                c.dot(u, v, 9, NIGHT);
++                c.dot(u, v, 7, if active { GOLD } else { SILVER });
++                c.dot(u, v, 4, INK);
++                if active && b.hooked && b.seam_ready() {
++                    bracket(c, z, 15, WHITE);
++                }
++            }
++        }
++        if !self.receipt && self.pulse.is_none() {
++            let i = match self.drag.map(|d| d.item) {
++                Some(Item::Return(i)) => i,
++                _ => self.index(),
++            };
++            let (x, y) = coords(nozzle(i));
++            if i == b.stitches {
++                token(c, nozzle(i), i, false);
++            } else {
++                c.ring(x, y, 8, SILVER);
++            }
++            if self
++                .drag
++                .is_some_and(|d| matches!(d.item, Item::Mug | Item::Rail))
++            {
++                c.dash(x + 12, y, 197, SEA);
++            }
++            let dx = x + 13 + ((self.time * 2.).fract() * 9.) as i32;
++            c.line(dx, y, dx + 11, y, GOLD);
++            c.line(dx + 6, y - 4, dx + 11, y, GOLD);
++            c.line(dx + 6, y + 4, dx + 11, y, GOLD);
++        }
++        if b.stitches < 3 {
++            let (x, y) = coords(b.pos());
++            c.line(26, 277, 49, 277, NIGHT);
++            c.line(49, 277, x - 12, y, NIGHT);
++            c.frame(x - 15, y - 10, 30, 21, NIGHT, STEEL);
++            c.frame(x - 19, y - 7, 13, 15, INK, PAPER);
++            c.cross(x - 13, y, 1, RUST);
++            c.dot(x, y, 10, INK);
++            c.ring(x, y, 8, if b.seam_ready() { MINT } else { GOLD });
++            c.dot(x, y, 2, WHITE);
++            let gap = if b.hooked {
++                4
++            } else if b.seam_ready() {
++                6
++            } else {
++                9
++            };
++            for s in [-1, 1] {
++                c.r(
++                    x + s * gap - 1,
++                    y - 5,
++                    3,
++                    11,
++                    if b.hooked { MINT } else { SILVER },
++                );
++            }
++        }
++    }
++
++    fn equipment(&self, c: &mut Canvas, mouse: Vec2) {
++        let held = self.drag.map(|d| d.item);
++        for mount in MOUNTS {
++            let (x, y) = coords(mount);
++            c.dot(x, y, 10, INK);
++            c.dot(x, y, 8, STEEL);
++            c.dot(x, y, 5, NIGHT);
++            c.cross(x, y, 1, SILVER);
++            if held == Some(Item::Rail) {
++                bracket(c, mount, 14, GOLD);
++            }
++        }
++        if held != Some(Item::Rail) {
++            rail(c, self.rig.rail(), SILVER);
++        }
++        let cup = self.pulse.as_ref().map_or(self.rig.mug, Pulse::cup);
++        if held != Some(Item::Mug) {
++            mug(c, cup, PAPER);
++        }
++        if let Some(d) = self.drag {
++            let placed = d.placed(self.rig);
++            let col = if placed.is_some() { MINT } else { CORAL };
++            match d.item {
++                Item::Rail => {
++                    if let Some(rig) = placed {
++                        rail(c, rig.rail(), MINT);
++                    }
++                    rail(c, d.pose, col);
++                }
++                Item::Mug => mug(c, d.pose, col),
++                Item::Return(i) => token(c, d.pose.p, i, false),
++                Item::Lever => {}
++            }
++        } else if let Some((item, pose)) = self.item(mouse) {
++            match item {
++                Item::Mug => bracket(c, pose.p, 23, GOLD),
++                Item::Rail => bracket(c, pose.p, 14, GOLD),
++                _ => {}
++            }
++        }
++        if !self.receipt
++            && let Some(i) = self.results.iter().rposition(|r| *r == Some(Landing::Mug))
++        {
++            let pos = self
++                .drag
++                .filter(|d| d.item == Item::Mug)
++                .map_or(cup.p, |d| d.pose.p);
++            token(c, pos, i, false);
++        }
++        if let Some(p) = &self.pulse {
++            for (i, pt) in p.trail.iter().enumerate().rev().step_by(2) {
++                let (x, y) = coords(*pt);
++                c.dot(x, y, 5 - i as i32 / 2, if p.dummy { SEA } else { RULE });
++            }
++            if let Some((point, at)) = p.impact
++                && p.time - at < 0.17
++            {
++                bracket(c, point, 7 + ((p.time - at) * 57.) as i32, GOLD);
++            }
++            token(c, p.pos(), p.index, p.dummy);
++        }
++    }
++
++    fn slip(&self, c: &mut Canvas) {
++        c.r(37, 90, 257, 167, NIGHT);
++        c.frame(33, 86, 257, 167, RULE, PAPER);
++        c.cross(51, 104, 2, RUST);
++        c.text(67, 101, "St. Klemm   /   Nachtambulanz", INK);
++        c.dash(47, 119, 227, RULE);
++        c.center(161, 132, "Dreiklang!", TEAL, 2);
++        c.center(161, 159, "3 Schlösser zu. Konzert gerettet.", INK, 1);
++        let line = match self.results[2] {
++            Some(Landing::Mug) => "Silber im Kaffee. Gut, dass ich umrühre!",
++            Some(Landing::Tray) => "Auf Samt gebettet. Mein Glücksknopf!",
++            _ => "Knopf in der Rinne. Ich nehme Klett.",
++        };
++        c.center(161, 183, line, RUST, 1);
++        c.right(273, 198, "Lotte Kern", WOOD);
++        c.dash(47, 217, 227, RULE);
++        c.center(161, 230, "Probelauf  /  Keine Abrechnung", INK, 1);
++    }
++}
++
++fn token(c: &mut Canvas, p: Vec2, i: usize, dummy: bool) {
++    let (x, y) = coords(p);
++    c.dot(x, y, 8, NIGHT);
++    c.dot(
++        x,
++        y,
++        7,
++        if dummy {
++            MINT
++        } else {
++            [CORAL, GOLD, SILVER][i]
++        },
++    );
++    c.ring(x, y, 5, if dummy { TEAL } else { WHITE });
++    if dummy {
++        c.cross(x, y, 1, INK);
++    } else {
++        for u in [-2, 2] {
++            for v in [-2, 2] {
++                c.r(x + u - 1, y + v - 1, 2, 2, INK);
++            }
++        }
++    }
++}
++
++fn rail(c: &mut Canvas, pose: Pose, col: Ink) {
++    let a = axis(pose.angle);
++    let half = a * (RAIL_HALF.x - 3.);
++    stroke(c, pose.p - half, pose.p + half, 5, NIGHT);
++    stroke(c, pose.p - half, pose.p + half, 4, col);
++    stroke(c, pose.p - half, pose.p + half, 2, STEEL);
++    for s in [-1., 1.] {
++        let (x, y) = coords(pose.p + a * 35. * s);
++        c.dot(x, y, 3, GOLD);
++    }
++    let (x, y) = coords(pose.p);
++    c.dot(x, y, 8, NIGHT);
++    c.dot(x, y, 6, col);
++    stroke(c, pose.p - a * 3., pose.p + a * 3., 1, INK);
++}
++
++fn mug(c: &mut Canvas, pose: Pose, col: Ink) {
++    let a = axis(pose.angle);
++    let (x, y) = coords(pose.p + a * 20.);
++    c.dot(x, y, 9, NIGHT);
++    c.dot(x, y, 8, col);
++    c.dot(x, y, 5, TEAL);
++    let side = a.perp();
++    stroke(c, pose.p - a * 5., pose.p + a * 5., 13, WOOD);
++    for (p, half) in pulse::CUP {
++        let mid = pose.p + a.rotate(p);
++        let extent = if half.x > half.y {
++            a * (half.x - 2.)
++        } else {
++            side * (half.y - 2.)
++        };
++        stroke(c, mid - extent, mid + extent, 4, NIGHT);
++        stroke(c, mid - extent, mid + extent, 3, col);
++    }
++    let (x, y) = coords(pose.p);
++    c.cross(x, y, 2, CORAL);
++}
+diff --git a/src/table/cart/pulse.rs b/src/table/cart/pulse.rs
+new file mode 100644
+index 0000000..8130ae3
+--- /dev/null
++++ b/src/table/cart/pulse.rs
+@@ -0,0 +1,170 @@
++//! A pulse starts from poses only. Never reuse warm contacts or carry momentum
++//! from a test into the real shot. The seal table is idle until the puck lands.
++use super::{Landing, Pose, Rig, Vec2, nozzle, vec2};
++use crate::table::{DT, HI, LO, SCALE, v, xy};
++use bevy_rapier3d::rapier::prelude::*;
++
++pub(super) const RADIUS: f32 = 7.;
++pub(super) const PAD: Vec2 = Vec2::new(357., 100.);
++pub(super) const PAD_HALF: Vec2 = Vec2::new(38., 26.);
++pub(super) const LIP_INSET: f32 = 14.;
++pub(super) const RAIL_HALF: Vec2 = Vec2::new(39., 4.);
++// Local centre and half extents. The opening faces left at zero rotation.
++pub(super) const CUP: [(Vec2, Vec2); 3] = [
++    (Vec2::new(14., 0.), Vec2::new(3., 19.)),
++    (Vec2::new(-2., -16.), Vec2::new(15., 3.)),
++    (Vec2::new(-2., 16.), Vec2::new(15., 3.)),
++];
++
++pub(super) struct Pulse {
++    world: PhysicsWorld,
++    puck: RigidBodyHandle,
++    collider: ColliderHandle,
++    mug: RigidBodyHandle,
++    back: ColliderHandle,
++    pub dummy: bool,
++    pub index: usize,
++    pub time: f32,
++    pub trail: [Vec2; 10],
++    pub path: Vec<Vec2>,
++    pub impact: Option<(Vec2, f32)>,
++}
++
++fn slab(half: Vec2) -> ColliderBuilder {
++    ColliderBuilder::cuboid(half.x / SCALE, half.y / SCALE, 0.4).friction(0.13)
++}
++
++impl Pulse {
++    pub fn new(rig: Rig, index: usize, dummy: bool) -> Self {
++        let mut world = PhysicsWorld {
++            gravity: Vector::ZERO,
++            ..Default::default()
++        };
++        world.integration_parameters.dt = DT;
++        world.integration_parameters.max_ccd_substeps = 3;
++        let rail = rig.rail();
++        world.insert_collider(
++            slab(RAIL_HALF)
++                .translation(v(rail.p))
++                .rotation(Vector::Z * rail.angle)
++                .restitution(0.82),
++            None,
++        );
++        // Raised felt lips stop oblique shots. The open left side leads onto the pad.
++        for sign in [-1., 1.] {
++            world.insert_collider(
++                slab(vec2(PAD_HALF.x - LIP_INSET / 2., 2.))
++                    .translation(v(PAD + vec2(LIP_INSET / 2., sign * PAD_HALF.y)))
++                    .restitution(0.28),
++                None,
++            );
++        }
++        let wall = |i: usize| {
++            let (p, half) = CUP[i];
++            slab(half).translation(v(p)).mass(0.65).restitution(0.22)
++        };
++        let (mug, back) = world.insert(
++            RigidBodyBuilder::dynamic()
++                .translation(v(rig.mug.p))
++                .rotation(Vector::Z * rig.mug.angle)
++                .enabled_translations(true, true, false)
++                .enabled_rotations(false, false, true)
++                .linear_damping(9.)
++                .angular_damping(10.),
++            wall(0),
++        );
++        for i in [1, 2] {
++            world.insert_collider(wall(i), Some(mug));
++        }
++        let origin = nozzle(index);
++        let (puck, collider) = world.insert(
++            RigidBodyBuilder::dynamic()
++                .translation(v(origin))
++                .enabled_translations(true, true, false)
++                .enabled_rotations(false, false, true)
++                .linear_damping(0.94)
++                .angular_damping(2.)
++                .ccd_enabled(true),
++            ColliderBuilder::ball(RADIUS / SCALE)
++                .mass(0.32)
++                .friction(0.12)
++                .restitution(0.55),
++        );
++        // Impulse in art units, identical for the dummy and the live felt button.
++        world.bodies[puck].apply_impulse(v(Vec2::X * 330. * 0.32), true);
++        Self {
++            world,
++            puck,
++            collider,
++            mug,
++            back,
++            dummy,
++            index,
++            time: 0.,
++            trail: [origin; 10],
++            impact: None,
++            path: vec![origin],
++        }
++    }
++
++    pub fn pos(&self) -> Vec2 {
++        xy(self.world.bodies[self.puck].translation())
++    }
++
++    pub fn cup(&self) -> Pose {
++        let body = &self.world.bodies[self.mug];
++        let q = body.rotation();
++        Pose {
++            p: xy(body.translation()),
++            angle: 2. * q.z.atan2(q.w),
++        }
++    }
++
++    pub fn step(&mut self, effects: &mut Vec<(u16, f32)>) -> Option<Landing> {
++        self.time += DT;
++        self.trail.rotate_right(1);
++        self.trail[0] = self.pos();
++        self.world.step();
++        let p = self.pos();
++        if p.distance_squared(*self.path.last().unwrap()) >= 64. {
++            self.path.push(p);
++        }
++        let inside = self.cup().local(p);
++        if inside.x < 10.
++            && inside.y.abs() < 12.
++            && self
++                .world
++                .contact_pair(self.collider, self.back)
++                .is_some_and(|pair| pair.total_impulse_magnitude() > 0.)
++        {
++            return Some(Landing::Mug);
++        }
++        if self.impact.is_none_or(|(_, at)| self.time - at > 0.10)
++            && self
++                .world
++                .contact_pairs_with(self.collider)
++                .any(|c| c.total_impulse_magnitude() > 0.09)
++        {
++            self.impact = Some((p, self.time));
++            effects.push((1003, 0.7));
++        }
++        let pad = (p - PAD).abs();
++        if pad.x <= PAD_HALF.x - 6. && pad.y <= PAD_HALF.y - 5. {
++            return Some(Landing::Tray);
++        }
++        let body = &mut self.world.bodies[self.puck];
++        if p.x > HI.x - RADIUS
++            || p.x < 168.
++            || p.y < LO.y + RADIUS
++            || p.y > HI.y - RADIUS
++            || body.linvel().length() < 0.24
++            || self.time > 2.2
++        {
++            return Some(Landing::Gutter);
++        }
++        if body.linvel().length() > 11. {
++            body.set_linvel(body.linvel().clamp_length_max(11.), true);
++        }
++        None
++    }
++}
+diff --git a/src/table/cart/tests.rs b/src/table/cart/tests.rs
+new file mode 100644
+index 0000000..d438e99
+--- /dev/null
++++ b/src/table/cart/tests.rs
+@@ -0,0 +1,291 @@
++use super::*;
++use crate::{
++    game::{Game, Page},
++    tests::render,
++    view,
++};
++
++fn shoot(rig: Rig, index: usize, dummy: bool) -> (Landing, Vec2) {
++    assert!(rig.clear());
++    let mut pulse = Pulse::new(rig, index, dummy);
++    let mut sounds = Vec::new();
++    for _ in 0..280 {
++        let landing = pulse.step(&mut sounds);
++        assert!(pulse.pos().is_finite() && pulse.cup().p.is_finite());
++        if let Some(place) = landing {
++            return (place, pulse.pos());
++        }
++    }
++    panic!("Puck did not return");
++}
++
++#[test]
++fn cart_glancing_shots_are_bounded_and_repeatable() {
++    // Both mounts earn their keep, with a window wider than one wheel detent.
++    for (index, socket, angles) in [(1, 0, -20..=-10), (2, 1, -30..=-25)] {
++        for deg in (-90..90).step_by(5) {
++            let rig = Rig {
++                angle: (deg as f32).to_radians(),
++                socket,
++                ..Rig::default()
++            };
++            let dummy = shoot(rig, index, true);
++            assert_eq!(dummy, shoot(rig, index, false));
++            if angles.contains(&deg) {
++                assert_eq!(dummy.0, Landing::Tray, "button {index}, angle {deg}");
++            }
++        }
++    }
++    let mut rig = Rig::default();
++    for y in [170., 174., 178.] {
++        rig.mug.p = vec2(350., y);
++        assert_eq!(shoot(rig, 2, false).0, Landing::Mug);
++    }
++    rig.mug.angle = std::f32::consts::PI;
++    assert_ne!(shoot(rig, 2, false).0, Landing::Mug);
++    // Near the rail tip, the gap can be narrower than the puck.
++    rig.mug.p = vec2(331., 180.);
++    for deg in (0..360).step_by(15) {
++        rig.mug.angle = (deg as f32).to_radians();
++        assert_eq!(shoot(rig, 2, true), shoot(rig, 2, false));
++    }
++}
++
++fn cart(g: &Game) -> &Cart {
++    g.cart.as_ref().unwrap()
++}
++
++fn press(g: &mut Game, cursor: Vec2) -> Hand {
++    let mut hand = Hand {
++        down: true,
++        clicked: true,
++        cursor,
++        ..Default::default()
++    };
++    g.tick(DT, hand);
++    hand.clicked = false;
++    hand
++}
++
++fn drag(g: &mut Game, from: Vec2, to: Vec2) {
++    let mut h = press(g, from);
++    h.cursor = to;
++    g.tick(1. / 30., h);
++    h.down = false;
++    g.tick(DT, h);
++}
++
++fn wait(g: &mut Game) {
++    for _ in 0..30 {
++        if cart(g).pulse.is_none() {
++            return;
++        }
++        g.tick(0.1, Hand::default());
++    }
++    panic!("Pulse never settled");
++}
++
++fn grip(g: &mut Game) -> Hand {
++    let t = &cart(g).table;
++    let (a, _) = t.seam(t.stitches);
++    let mut h = press(g, t.pos() + vec2(-18., 1.));
++    h.cursor = a;
++    for _ in 0..8 {
++        g.tick(1. / 30., h);
++    }
++    assert_eq!(cart(g).gesture(), Gesture::Pinch);
++    h.pinch = true;
++    g.tick(DT, h);
++    assert!(cart(g).table.hooked);
++    h
++}
++
++fn latch(g: &mut Game) {
++    let mut h = grip(g);
++    let n = cart(g).table.stitches;
++    h.cursor = cart(g).table.seam(n).1;
++    for _ in 0..7 {
++        g.tick(1. / 30., h);
++    }
++    assert_eq!(cart(g).gesture(), Gesture::Open);
++    h.pinch = false;
++    g.tick(DT, h);
++    assert_eq!(cart(g).table.stitches, n + 1);
++    assert!(cart(g).pulse.is_some());
++}
++
++#[test]
++fn cart_recovery_and_free_replay() {
++    let mut g = Game::launch(None);
++    let cash = g.c.cash;
++    g.choose(3);
++    let bell = vec2(583., 153.);
++    assert_eq!(view::world_cursor(&g, bell), paint::BELL);
++    assert_eq!(view::hit(&g, bell), Some(1));
++    drag(&mut g, HANDLE, HANDLE + Vec2::Y * 32.);
++    assert!(cart(&g).pulse.as_ref().unwrap().dummy);
++    wait(&mut g);
++    let first = cart(&g).last.unwrap();
++    assert_eq!(first.landing, Landing::Tray);
++    assert_eq!(cart(&g).results, [None; 3]);
++    g.choose(1);
++    latch(&mut g);
++    wait(&mut g);
++    assert_eq!(first.p, cart(&g).last.unwrap().p);
++    for _ in 1..3 {
++        latch(&mut g);
++        g.recover_tool();
++        wait(&mut g);
++    }
++    assert_eq!(
++        cart(&g).results,
++        [
++            Some(Landing::Tray),
++            Some(Landing::Gutter),
++            Some(Landing::Gutter)
++        ]
++    );
++    assert!(cart(&g).recoverable());
++    for _ in 0..15 {
++        g.tick(0.1, Hand::default());
++    }
++    render("cart-return", &g);
++    let start = cart(&g).rig.mug.p;
++    drag(&mut g, start, MOUNTS[1]);
++    assert_eq!(cart(&g).rig.mug.p, start);
++    drag(&mut g, start, vec2(350., 174.));
++    let rig = cart(&g).rig;
++    assert_ne!(rig.mug.p, start);
++    drag(&mut g, HANDLE, HANDLE + Vec2::Y * 32.);
++    wait(&mut g);
++    let trial = cart(&g).last.unwrap();
++    render("cart-mug", &g);
++    assert_eq!(trial.landing, Landing::Mug);
++    assert!(cart(&g).recoverable());
++    drag(&mut g, pocket(2), nozzle(2));
++    wait(&mut g);
++    assert_eq!(cart(&g).last.unwrap().p, trial.p);
++    assert_eq!(cart(&g).results[2], Some(Landing::Mug));
++    assert!(!cart(&g).recoverable());
++    drag(&mut g, pocket(1), nozzle(1));
++    assert_eq!(cart(&g).pulse.as_ref().unwrap().index, 1);
++    wait(&mut g);
++    assert_eq!(cart(&g).results[2], Some(Landing::Mug));
++    g.choose(1);
++    assert!(cart(&g).receipt);
++    render("cart-receipt", &g);
++    g.choose(1);
++    assert_eq!(cart(&g).rig, rig);
++    assert_eq!(cart(&g).table.stitches, 0);
++    g.escape();
++    g.choose(2);
++    assert_eq!(g.page, Page::Title);
++    assert!(g.cart.is_none() && g.checkpoint.is_none());
++    assert_eq!(g.c.cash, cash);
++}
++
++#[test]
++fn cart_pause_help_practice_and_mount() {
++    let mut g = Game::launch(None);
++    g.choose(3);
++    g.choose(1);
++    let mut h = grip(&mut g);
++    h.pinch = false;
++    g.tick(DT, h);
++    assert_eq!(cart(&g).table.stitches, 0);
++    assert_eq!(cart(&g).mistakes, 1);
++    g.recover_tool();
++    let mut wrong = grip(&mut g);
++    wrong.cursor = cart(&g).table.seam(0).1;
++    for _ in 0..8 {
++        g.tick(1. / 30., wrong);
++    }
++    assert_eq!(cart(&g).gesture(), Gesture::Open);
++    wrong.down = false;
++    g.tick(DT, wrong);
++    assert_eq!(cart(&g).table.stitches, 0);
++    assert_eq!(cart(&g).mistakes, 2);
++    g.recover_tool();
++    let mut h = grip(&mut g);
++    g.choose(10);
++    render("cart-help", &g);
++    let now = cart(&g).time;
++    h.pinch = false;
++    g.tick(0.1, h);
++    assert_eq!(cart(&g).time, now);
++    g.escape();
++    assert!(!cart(&g).table.held() && !cart(&g).table.hooked);
++    latch(&mut g);
++    g.escape();
++    g.tick(0.1, Hand::default());
++    assert_eq!(cart(&g).pulse.as_ref().unwrap().time, 0.);
++    g.escape();
++    g.tick(0.1, Hand::default());
++    let paused = cart(&g).pulse.as_ref().unwrap().pos();
++    g.tutorial();
++    wait(&mut g);
++    drag(&mut g, MOUNTS[1], MOUNTS[0]);
++    assert_eq!(cart(&g).rig.socket, 0);
++    g.tutorial();
++    assert_eq!(cart(&g).rig.socket, 1);
++    assert_eq!(cart(&g).pulse.as_ref().unwrap().pos(), paused);
++    wait(&mut g);
++    let mut h = press(&mut g, MOUNTS[1]);
++    h.cursor = MOUNTS[0];
++    g.scroll(-15_f32.to_radians());
++    h.down = false;
++    g.tick(DT, h);
++    assert_eq!(cart(&g).rig.socket, 0);
++    drag(&mut g, HANDLE, HANDLE + Vec2::Y * 30.);
++    g.recover_tool();
++    assert!(cart(&g).pulse.is_none());
++    assert_eq!(cart(&g).table.stitches, 1);
++    latch(&mut g);
++    wait(&mut g);
++    assert_eq!(cart(&g).results[1], Some(Landing::Tray));
++    grip(&mut g);
++    g.release_input();
++    assert!(!cart(&g).table.hooked);
++    assert_eq!(cart(&g).table.stitches, 2);
++}
++
++#[test]
++fn cart_silver_bank_shot_and_partial_handover() {
++    let mut g = Game::launch(None);
++    g.choose(3);
++    g.choose(1);
++    for _ in 0..2 {
++        latch(&mut g);
++        wait(&mut g);
++    }
++    let mut h = press(&mut g, MOUNTS[1]);
++    h.turn = -1.;
++    for _ in 0..35 {
++        g.tick(DT, h);
++    }
++    h.down = false;
++    h.turn = 0.;
++    g.tick(DT, h);
++    assert!((cart(&g).rig.angle + 0.525).abs() < 0.001);
++    drag(&mut g, HANDLE, HANDLE + Vec2::Y * 30.);
++    wait(&mut g);
++    let expected = cart(&g).last.unwrap();
++    render("cart-bank", &g);
++    assert_eq!(expected.landing, Landing::Tray);
++    latch(&mut g);
++    wait(&mut g);
++    assert_eq!(cart(&g).last.unwrap().p, expected.p);
++    g.choose(1);
++    assert!(cart(&g).receipt);
++
++    let mut g = Game::launch(None);
++    g.choose(3);
++    g.choose(1);
++    for _ in 0..3 {
++        latch(&mut g);
++        wait(&mut g);
++    }
++    g.choose(1);
++    assert!(cart(&g).receipt);
++    assert_eq!(cart(&g).results[2], Some(Landing::Gutter));
++}
+diff --git a/src/tests.rs b/src/tests.rs
+index 87acccc..5b82795 100644
+--- a/src/tests.rs
++++ b/src/tests.rs
+@@ -5,7 +5,12 @@ use crate::{
+     pixel::*,
+     view,
+ };
+-use bevy::math::{Vec2, vec2};
++use bevy::{
++    asset::RenderAssetUsages,
++    math::{Vec2, vec2},
++    prelude::Image,
++    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
++};
+ 
+ struct Operator {
+     table: Table,
+@@ -348,40 +353,43 @@ fn play_shift_with_real_mouse_trajectories() {
+     }
+ }
+ 
++pub(crate) fn render(name: &str, g: &Game) {
++    let mut pixels = vec![0; W * H * 4];
++    view::draw(&mut Canvas::new(&mut pixels), g, Vec2::ZERO, 0.65, false);
++    assert!(pixels.chunks_exact(4).all(|p| p[3] == 255));
++    let img = Image::new(
++        Extent3d {
++            width: W as u32,
++            height: H as u32,
++            depth_or_array_layers: 1,
++        },
++        TextureDimension::D2,
++        pixels,
++        TextureFormat::Rgba8UnormSrgb,
++        RenderAssetUsages::MAIN_WORLD,
++    );
++    let out = std::path::Path::new("target").join("screens");
++    std::fs::create_dir_all(&out).unwrap();
++    img.try_into_dynamic()
++        .unwrap()
++        .save(out.join(format!("{name}.png")))
++        .unwrap();
++}
++
+ #[test]
+ fn render_and_check_click_targets() {
+-    use bevy::{
+-        asset::RenderAssetUsages,
+-        prelude::Image,
+-        render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+-    };
+     let mut g = Game::new(None);
+-    let render = |name: &str, g: &Game| {
+-        let mut pixels = vec![0; W * H * 4];
+-        view::draw(&mut Canvas::new(&mut pixels), g, Vec2::ZERO, 0.65, false);
+-        assert!(pixels.chunks_exact(4).all(|p| p[3] == 255));
+-        let img = Image::new(
+-            Extent3d {
+-                width: W as u32,
+-                height: H as u32,
+-                depth_or_array_layers: 1,
+-            },
+-            TextureDimension::D2,
+-            pixels,
+-            TextureFormat::Rgba8UnormSrgb,
+-            RenderAssetUsages::MAIN_WORLD,
+-        );
+-        let out = std::path::Path::new("target").join("screens");
+-        std::fs::create_dir_all(&out).unwrap();
+-        img.try_into_dynamic()
+-            .unwrap()
+-            .save(out.join(format!("{name}.png")))
+-            .unwrap();
+-    };
+     render("start", &g);
+     {
+         let mut night = Game::launch(None);
+         render("title", &night);
++        assert_eq!(view::hit(&night, vec2(88., 184.)), Some(3));
++        let mut cart = Game::launch(None);
++        cart.choose(3);
++        render("cart", &cart);
++        cart.choose(1);
++        cart.tick(0.1, Hand::default());
++        render("cart-live", &cart);
+         assert_eq!(view::hit(&night, vec2(88., 217.)), Some(1));
+         night.choose(1);
+         assert_eq!(view::hit(&night, vec2(460., 212.)), Some(6));
+diff --git a/src/theatre.rs b/src/theatre.rs
+index 5dd48f6..3582161 100644
+--- a/src/theatre.rs
++++ b/src/theatre.rs
+@@ -5,17 +5,17 @@ use crate::{
+ };
+ use bevy::math::{Vec2, vec2};
+ 
+-fn coords(p: Vec2) -> (i32, i32) {
++pub(crate) fn coords(p: Vec2) -> (i32, i32) {
+     (p.x.round() as i32, p.y.round() as i32)
+ }
+-fn stroke(c: &mut Canvas, from: Vec2, to: Vec2, w: i32, col: Ink) {
++pub(crate) fn stroke(c: &mut Canvas, from: Vec2, to: Vec2, w: i32, col: Ink) {
+     let n = from.distance(to).ceil().max(1.) as i32;
+     for i in 0..=n {
+         let (x, y) = coords(from.lerp(to, i as f32 / n as f32));
+         c.dot(x, y, w, col);
+     }
+ }
+-fn bracket(c: &mut Canvas, p: Vec2, r: i32, col: Ink) {
++pub(crate) fn bracket(c: &mut Canvas, p: Vec2, r: i32, col: Ink) {
+     let (x, y) = coords(p);
+     for a in [-1, 1] {
+         for b in [-1, 1] {
+@@ -25,7 +25,7 @@ fn bracket(c: &mut Canvas, p: Vec2, r: i32, col: Ink) {
+     }
+ }
+ 
+-pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32, game: &crate::game::Game) {
++pub(crate) fn board(c: &mut Canvas) {
+     c.frame(5, 44, 412, 264, NIGHT, SLATE);
+     c.frame(7, 45, 408, 258, STEEL, SILVER);
+     c.frame(11, 50, 399, 248, SLATE, INK);
+@@ -47,6 +47,10 @@ pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32, game: &crate::gam
+     c.r(148, 39, 127, 11, STEEL);
+     c.r(150, 40, 123, 6, LIGHT);
+     c.r(169, 41, 85, 2, SILVER);
++}
++
++pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32, game: &crate::game::Game) {
++    board(c);
+     let id = game.identity(game.c.cases);
+     let [deep, shade, skin] = crate::ward::skin(id);
+     let fabric = [0x487da0, TEAL, 0x865071, 0x9f4f35][id % 4];
+@@ -713,7 +717,7 @@ fn patch(c: &mut Canvas, x: i32, y: i32, stuck: bool) {
+     c.frame(x - 7, y - 8, 15, 16, WOOD, WHITE);
+     c.cross(x, y, 1, if stuck { TEAL } else { RUST });
+ }
+-fn check(c: &mut Canvas, x: i32, y: i32) {
++pub(crate) fn check(c: &mut Canvas, x: i32, y: i32) {
+     c.dot(x, y, 8, NIGHT);
+     c.dot(x, y, 7, MINT);
+     for dy in [-1, 0] {
+diff --git a/src/view.rs b/src/view.rs
+index 5ed2678..40d38d9 100644
+--- a/src/view.rs
++++ b/src/view.rs
+@@ -62,7 +62,12 @@ fn actions(g: &Game) -> Vec<Choice> {
+         return a;
+     }
+     let mut list = match g.page {
+-        Title => vec![Choice::new(1, "Spielen"), Choice::new(2, "Einstellungen")],
++        Title => vec![
++            Choice::new(3, "Nachtwagen V2"),
++            Choice::new(1, "Spielen 0.7"),
++            Choice::new(2, "Einstellungen"),
++        ],
++        Cart => vec![],
+         Letter => vec![Choice::new(1, "Dienst antreten"), Choice::new(2, "Zurück")],
+         Computer => {
+             let ready = c.levels[4] > 0
+@@ -400,7 +405,7 @@ fn actions(g: &Game) -> Vec<Choice> {
+ 
+ const SHIFT: Vec2 = Vec2::new(109., 10.);
+ pub fn world_cursor(g: &Game, p: Vec2) -> Vec2 {
+-    if g.page == Work && !g.overview {
++    if g.page == Cart || (g.page == Work && !g.overview) {
+         p - SHIFT
+     } else {
+         p
+@@ -421,7 +426,8 @@ fn layout(g: &Game, i: usize, total: usize, n: usize) -> Button {
+         return Button(214, 157 + 30 * j, 212, 25);
+     }
+     match g.page {
+-        Title => Button(46, 205 + 45 * j, 213, 32),
++        Title => Button(46, 167 + 41 * j, 213, 32),
++        Cart => unreachable!("the cart has its own controls"),
+         Letter => Button(141 + 193 * j, 278, 175, 27),
+         Computer => match n {
+             1 => Button(56, 255, 155, 27),
+@@ -488,6 +494,9 @@ pub fn hit(g: &Game, p: Vec2) -> Option<usize> {
+     if g.help {
+         return Some(10);
+     }
++    if let Some(cart) = &g.cart {
++        return cart.hit(p - SHIFT, g.paused);
++    }
+     if g.paused && Button(214, 278, 212, 22).contains(p) {
+         return Some(9);
+     }
+@@ -592,7 +601,7 @@ fn controls(c: &mut Canvas, g: &Game, p: Vec2, t: f32) -> Option<usize> {
+         } else {
+             match (g.page, b.n) {
+                 (Title, 2) => "settings",
+-                (Title, 1) | (Start, 1 | 2 | 3) => "play",
++                (Title, 1 | 3) | (Start, 1 | 2 | 3) => "play",
+                 (Desk, 6) | (Start, 6) | (Admission, 7) => "star",
+                 (Desk, 1) | (Duty, 1) | (Admission, 1) | (Report, 1) => "case",
+                 (Desk, 2 | 3) | (Office, 3) => "person",
+@@ -705,6 +714,13 @@ fn caption(c: &mut Canvas, y: i32, label: &str, ink: Ink) {
+ 
+ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
+     c.euros(g.c.story.is_some() && !matches!(g.page, Title | Start | Replace));
++    if let Some(cart) = &g.cart {
++        cart.draw(&mut c.offset(SHIFT.x as i32, SHIFT.y as i32), g, p - SHIFT);
++        if g.settings {
++            crate::options::settings(c, g, p, muted, t);
++        }
++        return;
++    }
+     match g.location() {
+         _ if g.page == Title => night::title(c, t),
+         _ if g.page == Station => crate::station::draw(c, g, p, t),
+@@ -750,7 +766,7 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
+         plate(c, p, 214, 278, 212, 22, "F2   Einstellungen");
+     } else {
+         match g.page {
+-            Title => {}
++            Title | Cart => {}
+             Letter => night::letter(c),
+             Computer | Market => night::computer(c, g, t),
+             Shadow => night::confirm(c, g),

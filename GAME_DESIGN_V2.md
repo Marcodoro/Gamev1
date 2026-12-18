@@ -1,217 +1,106 @@
-# St. Klemm V2 — The night cart
+# Complications | Medical game design V2
 
-**Design proposal for the next playable slice · Baseline 0.7.0 · No V2 systems implemented**
+**Current direction · December 2026**
+Complications is a physics-based doctor and hospital management game set in St. Klemm. You run a slightly absurd night clinic. People remember how you treated them. What you can do tomorrow depends on whom you accepted, what you learned with your hands and how you spent the proceeds.
 
-> Run a shabby night clinic where the patients have impossible problems. Rig a cart, make a promise, then see if your contraption works when the patient sneezes.
+Use this document for design intent. [Development progress](DEVELOPMENT_PROGRESS.md) records what ships, what remains an idea and how to verify the build. The [superseded proposal](archive/night-cart/original-design.md) is retained for historical context only. Its implementation and roadmap are retired.
 
-The moment to build toward is a player watching a loose capsule roll straight into a mug they put there and saying, **“Wait. I can do that on purpose tomorrow.”** The next morning they can afford a proper catcher. They might keep the mug.
+## 1. What should keep the player coming back?
 
-Build one excellent shift before adding cases, rooms or an engine-wide camera change. The test of this direction is whether someone willingly replays **the same patient** with a different setup, even when the second run pays nothing.
+One patient should give the player a reason to take the next one. A doctor who spots a second moving signal gets to use that measurement a minute later. A player who loses a shard has a chance to rescue the case. Good ward service can bring that same patient back with a very specific complaint. An investment should make the next shift feel different under the mouse.
 
-## 1. Why the current game runs out of reasons to play
+Keep the doctor's desk, the waiting room, the instrument shelf, investigations, operations, the ward, rehabilitation, staff and the accounts. Office clutter should be playful and useful. The file chooses a patient, the clock opens the accounts, the badge leads to staff and the globe shows the next objective. Keep a direct route for returning players. Avoid extra travel and repeated confirmations.
 
-These are design hypotheses from the current rules and screens. We have automated evidence that many interactions work. We have no retention study and no observation of a new player learning unaided.
+The game speaks German. Aim for dry warmth, pixel portraits, a rain-streaked skyline, warm desk lamps and the sound of the night shift. Let the hospital's bureaucracy, the equipment and impossible symptoms carry the jokes. Give each patient a face and a reason to care about the outcome. Keep every examination and treatment a clearly invented rule involving stylized limbs, lights, signals, elastic catches or fasteners. This is entertainment with no clinical instruction.
 
-| What 0.7 does well | Where it loses the player | Decision |
-| --- | --- | --- |
-| The office is full of throwable objects. The handset, clock and globe open useful destinations. | The fastest competent play is to click through. Moving the furniture solves almost nothing. A broken prop mainly costs money. | Put the equipment the player will actually use in this room. Make preparation persist. |
-| A case has a name, symptom, tools, targets, follow-up and a bill. | The player often matches a highlighted item, follows a prescribed gesture, then changes to a different task. The result of one action rarely changes the next physical problem. | Give the patient one concrete wish. Carry a physical result from the table through handover. |
-| The OP automatically tidies itself. | This also erases useful experiments. Room objects and the close-up live in separate simulations. A clever placement cannot help at the table. | Keep the safety reset for loose clutter. Preserve intentional cart fixtures and completed work. |
-| There are two jobs, ranks, 15 upgrade levels, stars, three projects, premiums, faction meters and debt. | Too many answers to “what went up?” and too few to “what can I do differently now?” Some of the best purchases skip play. | Put the bottleneck, the purchase and its effect in the same scene. Retire redundant progression gates. |
-| Extra payments finally shorten the career. | The debt is still a distant negative goal. A player can succeed financially and see almost the same workplace tomorrow. | Make restoring a functioning local clinic the visible campaign. Debt limits choices along the way. |
-| The noir story gives the office personality. | Both factions lose five points for each unfulfilled nightly job, including jobs never accepted. Starting at 50, ignoring one faction for seven nights takes it to 15 and ends the career. An apparently optional activity is mandatory. | Remove passive faction decay and forced wrongdoing. Refusing work must leave a viable public clinic. |
-| Labels, animated help, highlights and reset already exist. | “Use the syringe” can mean find a sprite, click its body, move its tip, press a second button, release it or look at another view. Tool names do not identify the missing action. | Teach the exact hand movement at the point where it becomes possible. |
-
-**Code anchors.** Follow `src/game.rs` from `choose` through `setup`, `discharge`, `invoice` and `settle`. Compare `src/room.rs` with `src/table.rs` for the two physical spaces. See `src/progress.rs` for the goal rotation and project gates, `src/story.rs` for `close` and `ending`, and `src/coach.rs` plus `src/options.rs` for guidance. Preserve the existing separation of previews from posted money.
+| Time horizon | A question the player can answer |
+| --- | --- |
+| First 30 seconds in the OP | Where do I grab, which part of the tool works, and how do I know it worked? |
+| One case | Was that extra measurement worth taking? Can I still rescue a slip? |
+| One night | Which three patients should I take, and can I afford an improvement after the fixed costs? |
+| A few shifts | Should I open another specialty, hire Mia, invest in a project or pay down the loan? Who will return? |
+| A career | What kind of hospital did I build, and can it operate independently? |
 
 ## 2. Research that changes the design
 
 The evidence below comes from documented gameplay sequences, developer accounts, reviews and individual player reports. Player comments illustrate different experiences. They don't establish how often those experiences occur. I did not personally play these comparison games or measure their retention.
 
-| Evidence | What to take into St. Klemm | What to leave behind |
+| Evidence | What to take into Complications | What to leave behind |
 | --- | --- | --- |
-| In [Teardown’s design notes](https://blog.voxagon.se/2020/11/05/teardown-design-notes.html), Dennis Gustafsson describes failed prototypes, unrestricted preparation, a player-triggered challenge and saves during preparation. Even a larger level can make preparation tedious. | Separate playful setup from a short commitment. Let the player test the cart on a dummy, then deliberately ring the service bell. | Long walks, forced speed throughout the shift and a reset of the whole night after a mistake. |
-| [PlateUp!’s creator](https://news.xbox.com/en-us/2024/02/16/plateup-combining-kitchen-chaos-and-management/) describes starting with one dish, moving appliances and later choosing menu complexity or customer pressure. A [Steam player review](https://steamcommunity.com/id/SappyZoe/recommended/1599600/) singles out layout ownership and limited space as the pleasure and constraint of automation. | Offer control over the next complication. Equipment competes for physical space. A rearrangement can be as valuable as a purchase. | Co-op throughput tuned for several hands. One player must always have time to think. |
+| In [Teardown’s design notes](https://blog.voxagon.se/2020/11/05/teardown-design-notes.html), Dennis Gustafsson describes failed prototypes, unrestricted preparation, a player-triggered challenge and saves during preparation. Even a larger level can make preparation tedious. | Separate playful setup from a short commitment. Let the doctor compare files, practice a tool and deliberately begin the examination. | Long walks, forced speed throughout the shift and a reset of the whole night after a mistake. |
+| [PlateUp!’s creator](https://news.xbox.com/en-us/2024/02/16/plateup-combining-kitchen-chaos-and-management/) describes starting with one dish, moving appliances and later choosing menu complexity or customer pressure. A [Steam player review](https://steamcommunity.com/id/SappyZoe/recommended/1599600/) singles out layout ownership and limited space as the pleasure and constraint of automation. | Offer control over the next complication. Offer more cases than available appointments. Give players a choice between making a risky procedure easier and opening another specialty. | Co-op throughput tuned for several hands. One player must always have time to think. |
 | A [Hardspace: Shipbreaker gameplay walkthrough](https://www.gamespew.com/2022/09/how-to-depressurize-a-ship-in-hardspace-shipbreaker/) shows a scanner changing the plan when adjacent compartments differ. [PC Gamer’s hands-on review](https://www.pcgamer.com/hardspace-shipbreaker-review/) describes salvaging individually valuable parts and preparing for risky extractions. | A scan should reveal a property that changes where the player puts something. Save partial successes when the rest goes wrong. | A mandatory scan whose only outcome is permission to continue. |
-| [Tamaster’s player review](https://steamcommunity.com/id/tho545454/recommended/1161580) values precision and tangible tool upgrades but reports unclear story progress. [Another experienced player](https://steamcommunity.com/id/leosefcik/recommended/1161580) enjoys discovering routes yet finds the late game repetitive once hazards and tools are familiar. | Make the next restoration and its requirements visible. Later patients should combine familiar rules in ways that invalidate yesterday’s default arrangement. | More health bars, more identical pieces or a bigger debt as substitutes for mastery. |
-| In [PC Gamer’s Two Point Hospital review](https://www.pcgamer.com/two-point-hospital-review/), reputation attracts patients, putting pressure on shared diagnosis capacity. The player’s earlier success creates the next management problem. | Completing a local contract earns a new choice of work. The queue becomes interesting because different patients can use the same setup. | Punishing success with unavoidable extra work. Cap the shift and let players decline. |
+| [Tamaster’s player review](https://steamcommunity.com/id/tho545454/recommended/1161580) values precision and tangible tool upgrades but reports unclear story progress. [Another experienced player](https://steamcommunity.com/id/leosefcik/recommended/1161580) enjoys discovering routes yet finds the late game repetitive once hazards and tools are familiar. | Show the next specialty and how to unlock it. Let a familiar patient come back with a new problem caused by the previous treatment. | More health bars, more identical pieces or a bigger debt as substitutes for mastery. |
+| In [PC Gamer’s Two Point Hospital review](https://www.pcgamer.com/two-point-hospital-review/), reputation attracts patients, putting pressure on shared diagnosis capacity. The player’s earlier success creates the next management problem. | Successful care earns a return visit. Choosing that person means leaving another file for a later shift. | Punishing success with unavoidable extra work. Cap the shift and let players decline. |
 | [Factorio’s developers](https://www.factorio.com/blog/post/fff-361) explain why they combined tips and playable mini-tutorials, using prerequisites and player actions to surface relevant lessons. | Use the same interaction state for the marker, the help animation and practice. Offer help after a specific mistake. | A front-loaded manual or two conflicting help systems. |
 
-**A useful screen-level detail.** In PlateUp!’s [actual day-seven preparation screen](https://www.plateupgame.com/screenshots/BuildTime.png), five expected groups, party sizes, available money and a selected research desk’s cost are visible alongside the kitchen itself. The player can see both the problem and where a solution would fit before starting service. For St. Klemm, pin the next two device silhouettes to the cart handle. Hovering over a rental should preview its footprint on the real surface and show the cash left afterward. Keep the player’s hands and the relevant equipment in view.
+**Make the comparison at the point of decision.** The [PlateUp! preparation screen](https://www.plateupgame.com/screenshots/BuildTime.png) places expected demand, resources and possible changes together. In Complications the intake cards show the fee, required device, cost and available slots together. Hover gives a specific risk or opportunity and the cash remaining after investigation. Put the effect of an installed upgrade on the instrument or the ward itself.
 
-The most transferable pattern is that **a problem survives long enough for the player to form a theory, change something and observe the difference**. If an upgrade simply deletes the problem, or randomness replaces it before the player can retry, the chance to learn disappears.
+The transferable finding is that a problem must survive long enough for the player to form a theory, change something and see the difference. Keep the same case and objectives across retries. An upgrade can give the player another way to control that problem. Automating every interesting gesture would erode the reason to improve.
 
-## 3. One direction — a small clinic built around one travelling workbench
+## 3. The playable shift
 
-The doctor is also the night engineer. Patients arrive with absurd wearable devices and peculiar requests. The player repairs fictional gadgets, handles improbable cargo and makes choices about service. All interactions are stylized toy physics. No real diagnoses, substances, anatomy lessons or medical techniques.
+### Admit one person at a time
 
-The **cart** links the office, treatment bay and handover. It can already be useful in the existing cutaway view. In a future 3D clinic, players will be able to walk around it, dock it and reach its shelves. A doorway click moves it instantly for the first prototype.
+Start a career, read the letter, choose a duty and pick up the file on the doctor's desk. Offer three scheduled patients and a fourth alternative. Specialist referrals can expand the list to six. Exactly three can be settled in a night. A referral competes with the other files, so accepting an interesting case has a real opportunity cost. Keep the three original appointments available if the player just wants to get to work. A patient may be declined by taking a different case. No passive penalty for declining ordinary referrals.
 
-### What the player does
+The first career night offers an open seam, an X-ray case, an injection and a routine alternative. Later shifts use the seeded case generator. A file carries the person, complaint, VIP status, procedure, layout, objective and any job targeting that person. Moving it up the list must preserve all of these. Commit the order on admission. After paying a case premium, lock the case until settlement so a reload cannot transfer the premium to someone else.
 
-1. **Look at the arrivals.** The appointment rail shows a portrait, a tiny looping symptom, the guaranteed fee and one optional wish. The first patient is ready now. A starter cart is preloaded. No compulsory management visit.
-2. **Choose the approach.** Pick the next patient among those waiting. At the cart, try a free dry run, borrow a fixture for one case or keep a familiar setup. The patient reacts in preview. Reading, planning and help never consume a promise.
-3. **Make one promise.** Accept the base job or also promise a visible result such as keeping the patient's souvenir dry. The displayed fee, extra amount and failure outcome are fixed before the bell. Declining a wish costs no reputation.
-4. **Do one linked physical job.** Grip, position, secure, release. The unusual patient rule changes what moves. A scan, if useful, reveals the next impulse or hidden weight. The player can use a fixture, improvise a stop or steer by hand. The same objects are still there when the job ends.
-5. **Hand over the result.** The patient uses it. Their reaction and a printed receipt explain exactly what happened. Normal billing is automatic. A dropped souvenir can be recovered. An accepted but missed wish loses only its supplement and produces a specific response.
-6. **Keep or change the setup.** The next portrait slides forward. A compatible job makes keeping a jig attractive. A higher-value job may warrant rebuilding. At close, review one costly incident, pay expenses and choose the next improvement or extra debt payment. The new fixture is on the cart at opening.
+| Intake | Base fee | What the player weighs |
+| --- | ---: | --- |
+| Standard | 92 | A routine order starts immediately. A diagnostic file takes time and a scan fee. |
+| X-ray | 114 | Pull the carriage across the image and interpret the shapes before a two-part procedure. |
+| Follow-up | 132 | A named patient returns with a symptom connected to yesterday's treatment. |
+| Echoambulanz | 138 | Find a moving second signal or take a short reading and manage the cooling pack. |
+| Splitter-OP | 168 | Handle heavy glass under tension, choose a release point and manage closure risk. |
 
-### Physical rules worth learning
+Add 52 for the original VIP file wherever it appears. The displayed intake amount already includes this. Keep base, diagnostic expense and possible performance rewards distinct. Cards should reveal the problem's character without giving away the diagnosis. Retain the patient's own words and the physical device as the focus inside the OP.
 
-- Two mounting sockets, a clear work surface and a shallow loose tray. The basic fictional tool is tethered to the cart and always available. Fixtures occupy sockets. Loose props consume actual space and can move. A free starter rail and a padded catch tray are available from the beginning.
-- Left drag moves a tool or loose object. Right hold grips a marked part. Release right to let go. Q/E or the wheel rotates. Moving directly over a legal mount shows the seated silhouette. Release on the silhouette to attach. A visible latch and a small tug confirm that it holds.
-- **Free experiment.** Pull the striped test handle to replay the next pulse using a dummy puck and the actual constraints. Reset restores the setup. A stencil marks the last landing point. The player can move one object and compare.
-- **Commitment.** The player rings the bell. Only a specifically accepted express promise measures time, in clearly telegraphed machine cycles. A missed window still allows normal completion. Pause and help freeze the mechanism. No requirement to wait for every body to sleep.
-- **Failure stays local.** A gutter returns escaped pieces to the tray. A failed latch opens visibly. An essential tool has a free replacement. Fixing a mistake costs position or an optional opportunity. No cascade of repair fee, bad diagnosis, lost rank and lost night for one slip.
-- **Reset policy.** Reset the current attempt, preserve completed latches and the last deliberate mounted arrangement. Clear stray props between cases. A player can pin one safe prop placement as a reusable setup after a successful test. No raw Rapier handles or velocities in a save.
+### Examine, decide and operate
 
-### The rhythm to aim for
+1. **Find the active device.** Highlight the actual device in its current position. Allow a click or a drag to the marked area and keep a matching button for accessibility. Already prescribed simple cases can start directly.
+2. **Make the examination matter.** On a probe case, hover the working head over the first signal. Hold the secondary control during that first reading for a quick result. Complete both for a one-impact buffer. On Echo cases the second signal drifts. A full measurement freezes the two sites for cooling and prepares a double pack. A short reading trades those benefits for time. Standard unscanned diagnosis is still available only where the original case allows it.
+3. **Read the result.** X-ray shapes distinguish glass and fractures. Blue and violet findings point to different fictional instruments. A wrong glass or fracture interpretation costs stability and pay, then a senior doctor redirects the case. A mistaken color selection gets an immediate cue and can be retried. Preserve the opportunity to finish.
+4. **Choose a method.** A primary open seam accepts two quick strips or three tensioned clasps for an extra 24. A fracture keeps the player's actual accepted splint position and angle when locating both pins. In a glass case the player can carry pieces into the tray or release them into an installed suction funnel. A heavy piece should visibly lag behind the jaws. Credit a piece only when it reaches the tray.
+5. **Respond to a complication.** A lost fragment still has to be retrieved. Normally the extraction ends with two patches. An unprotected loss requires three clasps instead, without a premium for causing a complication. Mia covers one loss. Make the impending change visible immediately. Preserve completed steps through tool recovery.
+6. **Finish care.** Deliver requested items in care duty or assemble a weight order in administration. A self-completed station pays a premium. A courier can save time, with a fee and no premium or return appointment. The bill previews regular care, fictional referral options and their consequences. The music rehab offer fits a singing closure or Echo case. Rehabilitation currently remains a decision at billing. Physical follow-through is a later milestone.
+7. **Give the person a future.** Once per night, the first eligible regular bill after hands-on aftercare schedules a return for the following night. Require correct treatment, at least 70 stability and at least 70 satisfaction. A return replaces the alternative file, never adds a fourth shift slot and cannot book itself again. A missed invitation expires. Keep the prior procedure with the portrait. A humming strip, singing clasp, flashing splint, steaming serum or violet ice aftermath should suggest why the patient remembers this particular doctor.
 
-| Horizon | Player experience | Evidence it works |
+### Make feedback legible
+
+Keep the tool and the active target in view together. Start with a moving mouse button, a ring around the grip and a short verb. After pickup, guide the working tip to the current target. Give a separate cue for squeeze, hold, release, rotation or waiting. A ring filling, a retaining click, a check mark and a changed physical state should agree. Use both shape and color. The sound of tension should be distinguishable from a bump and a successful latch.
+
+Help should react to the missing action. After hesitation on a new tool or a missed attempt, show a short motion in the scene. Retire that demonstration after success. Keep essential markers and recovery available. H pauses for the current tool's animated instructions, F1 opens practice, F2 controls guides and zoom, R recovers tools and Tab returns to the OP. Guide and interaction must use the same target, tolerances and screen transform. Test with sound off and again with guides off.
+
+## 4. Hospital development and money
+
+Use existing thresholds and bank balances so an established clinic still matters. The player chooses how to develop across several commitments.
+
+- **Diagnostic route.** Depot I costs 90, adds a visible monitor, opens Echo referrals and lowers investigation costs by 6. The next level removes the X-ray surcharge. A full exam offers an advantage over buying speed from the express lab.
+- **Surgical route.** Werkstatt I costs 125, adds suction equipment, opens heavy-glass referrals and reduces breakage costs. The funnel also works in ordinary extractions. Further upgrades protect a collision and then cover repairs.
+- **Care route.** Improve comfort and ward service, pursue repeat visits, hire Mia after promotion or invest in projects. Mia supplies a second cold pack and covers the first dropped piece per case. She costs 42 per shift before the final secretariat upgrade. Dismissing her after she worked cannot erase wages.
+- **Management route.** Budget for service, complaints, repairs and staff, choose shifts in either career track, pursue public objectives and use surplus for projects or extra repayments. Duties change play at the station. Rank thresholds at 2, 6, 12 and 24 reward sustained good care or regular administration. Keep debt and optional noir contacts as story pressure. Only breaking an accepted promise costs faction standing. Running a public clinic must remain viable.
+
+**A first-night decision.** The standard career opens with 165. Buying the Depot leaves 75. A probe now costs 6, leaving 69 before settlement. An Echo case with a base of 138 therefore contributes 132 before performance rewards and hospital expenses. Buying the workshop instead leaves 40. Its referral earns 168 less the 18 X-ray charge, with a heavier physical challenge. Neither purchase pays the rent on its own. Standard rent and wages are 145 and 125, plus a 100 career installment, before complaints or staff. Show the predicted cash after obligations in the ledger.
+
+Use short and long goals together. A voluntary per-patient challenge pays 12 once. Two qualifying treatments toward the rotating night objective earn 80 and one permanent star. The express lab, courier and precision exam unlock at one, two and four stars and cost 150, 240 and 380. The exam adds a demanding optional target of 90 stability in 45 seconds for 65. Later, compare six shifts of net balances and decide when to make extra repayments. Debt starts at 10,000. The current win is ownership at zero debt. A distinctive clinical reputation and a visible department history should eventually make that ownership feel earned.
+
+## 5. Implementation constraints
+
+- Stay with the existing Rust binary, Bevy 0.20.1, bevy_rapier3d 0.37 and Rapier 0.36.1. Preserve the 640×360 canvas, shared mouse mapping and 120 Hz physics steps. Retain room gravity and planar instrument motion. Use forces and real contact for active challenges. Credit completions once. Keep bounded offsets and reachable layouts.
+- Keep one active treatment simulation. Use simple instrumentation and existing sprites for changes to the room. Keep active hints cheap and avoid extra render passes, background simulations and unbounded particles. Verify performance on the intended low-end hardware before making frame-rate claims.
+- The roster determines which clinical file is current. The counter determines how many places remain. Never use queue position as a person's identity. Maintain old save readers. Save committed changes and one-time premiums, with no serialization of a live Rapier scene. Reloading restarts a pending case at the desk. A bill preview cannot mutate money, visits, progress or story.
+- Model history only where it affects the next decision. Show the promised return, cost of accepting it and how to decline. Keep physical interventions inside the ordinary clinic. Add a new room when its layout introduces an actual decision.
+
+## 6. Milestones and acceptance gates
+
+| Order | Playable result | Evidence required before expanding |
 | --- | --- | --- |
-| 30 seconds | Spot a wobble, catch a part, hear a latch, see the patient try it. | The player can point to what their hand changed. |
-| 5 minutes | Complete one or two cases using the same rig differently. Decide whether to reconfigure or take the easy fit. | They can say why a different tool or placement would help. |
-| One night, initially 8–12 minutes | Three paid appointments, a result to remember and one affordable improvement or deliberate saving decision. | They can name a thing they want to try next night. |
-| One hour | A visibly repaired bay, a preferred rig, an unlocked supplier and a patient returning because of an earlier result. | Two players’ carts look and work differently. |
-| Ten hours | A debt-free route is attainable. Run a distinctive specialist or general clinic, finish outstanding neighborhood commitments, or retire with a short illustrated record of the place. | Continuing is a choice. A satisfying ending is a success, even if it happens earlier. |
+| M1. Restore the hospital and admit patients | Main launch, office, roster, ward, management and original practice share one game. | Choose out of order, reload, finish three cases and verify identity, fees, VIP, contracts and premium ownership. A career ignoring faction work must survive financially viable nights. |
+| M2. Make clinical decisions physical | Short and full readings, two closure routes, pin placement, dropped glass and a safe recovery. | Drive actual tools with fixed-step input. Prove a different physical outcome from the previous action. Verify no payment for an accidental complication and no instant suction credit. |
+| M3. Make investments matter tomorrow | Two specialty services in the existing OP, visible equipment, staff intervention, a named follow-up and a legible bill. | Buy each upgrade with real funds, compare the procedure before and after purchase, handle a loss with and without Mia and revisit a saved patient after a whole shift. |
+| M4. Validate comprehension and replay | Tune the first three nights with new players. | Observe whether players pick a file, find the grip, recover a slip, explain a deduction, pick an upgrade and recognize a return without verbal coaching. Compare early Depot, workshop and care strategies. Check frame times and pointer latency on low-end hardware. |
+| M5. Extend rehabilitation and specialist practice | Add one physical rehab decision to the existing ward and one condition that reuses its outcome. | A saved result must change a later movement or choice. Offer a viable alternative, preserve short shifts and keep declined work optional. Test both outcomes and save migration before adding more cases. |
+| M6. Develop a recognizable institution | A first dedicated room with an assignable staff duty, specialist milestones and a visible history of patients helped. | Compare two hospitals with similar earnings. Their rooms, tools, staffing choices and patients should play differently. Preserve a viable generalist career. |
 
-These are pacing targets to test. No promise of ten hours of unique content. If players stop experimenting after twenty minutes, fix that before producing a campaign.
-
-## 4. A complete night — the orchestra has a gig
-
-All names, figures and outcomes below are proposed tuning examples. The slice needs just the first patient and a repeat booking.
-
-**21:55 — office.** Cash €205. Debt €9,700. A brass sign above the empty left bay reads “Twin catcher · €320 · see it work.” A little wind-up model shows it holding two pucks. The music school sent three people. Their portraits show which device is misbehaving. The player notices two round parts and chooses to see those patients consecutively.
-
-**22:00 — Lotte and the hiccup accordion.** Three buckles have sprung open on a wearable accordion. Each closed buckle plays a note and ejects a felt button sideways. Lotte wants her silver button back. A vibrating bellows and an arrow show the next impulse. The player rotates the free rail toward the tray, braces it with the office mug and pulls the dummy lever. The button jumps the lip. Moving the mug closer produces a satisfying clink. During the live job two buckles are easy. The third button bumps the mug and spins into the tray. Lotte plays a chord and pockets the silver button. **€150 + €40.** The player keeps the rail where it is.
-
-**23:40 — Theo and the echo helmet.** A badge rattles inside a transparent helmet. Returning it in two pulses pays extra. The player could watch the free demonstration and catch it by hand. Instead they borrow a magnetic stop for €20, leaving the other mount for the rail. The test shows the badge sticks to the stop but the felt button from the previous case would not. The player angles the guide, catches the badge and releases it into its matching slot on the second pulse. The helmet repeats Theo’s thank-you twice. **€145 + €35, less €20.** The rental bought reliability and let the player keep a useful layout.
-
-**02:10 — Mara and the runaway raincoat.** Two toy clouds on a coat must be latched into place. Mara would like the paper concert ticket on her lap kept dry. The rented magnet has gone back. The player accepts the wish and tries to shield the ticket with the mug instead of relocating it. A cloud knocks it over and stamps a wet ring on the ticket. The basic repair succeeds. Mara folds the ticket into a paper boat and sails it back across the tray. **€160, no €40 supplement.** The receipt shows the wet ring beside the missed promise. The player can replay this setup for free after the shift. A retry never changes the posted bill.
-
-**05:30 — close.** The receipt can be expanded, but the important result is visible immediately.
-
-| Cash movement | Amount | Running cash |
-| --- | ---: | ---: |
-| Opening | | €205 |
-| Three completed jobs | +€455 | €660 |
-| Two fulfilled wishes | +€75 | €735 |
-| Stop rental | −€20 | €715 |
-| Rent and wages | −€270 | €445 |
-| Required installment | −€100 | **€345** |
-| Buy the twin catcher | −€320 | **€25** |
-
-Debt is now €9,600. The player could instead pay €300 extra and keep €45, or keep the entire €345 liquid. Tomorrow’s free appointments cover the compulsory costs even with €25 in the drawer. The two promises earned a return visit from the band, with two opposing ejectors. The twin catcher would let the player handle both at once. The bracket physically unfolds on the cart. **That return booking is the reason to start the next day.**
-
-Today’s game would mostly have rewarded three isolated tool sequences. Here the first case teaches the player something useful for the second, the second tests a purchase, and the third gives them a specific plan to improve. The comedy has an observable cause.
-
-## 5. Economy and campaign
-
-### Prices should answer a question
-
-Keep the existing €10,000 debt, mandatory €100 installment and extra payments as a comparison baseline. Use the existing €270 base overhead for this example. Start the slice with only cash and clinic trust visible. New saves still start at zero suspicion. Hide the police meter until the player knowingly accepts a shady offer.
-
-- **Safety floor.** The three free-route jobs must cover base overhead and the installment if completed without bonuses. With €455 in base fees, that leaves €85. Test this for every generated slate. Exclude voluntary wages, rentals and investments from the guarantee, and show their effects before purchase. Keep the starter cart usable at zero cash.
-- **No phantom expenses.** Quote the guaranteed fee, optional supplement, rental and expected evening balance together. Charge once. If a promise is declined, do not list its value as a loss. If a promise fails, show the event that caused it. No pay for practice. No reroll on reload.
-- **Buying versus borrowing.** A basic stop might cost €100 or €20 per use. Five uses buy it. A specialist who needs it every night should buy early. A generalist may prefer to keep the socket and cash available. Owned fixtures can be stored and remounted free. Let players try expensive equipment in the office before spending money.
-- **A purchase changes a gesture.** The twin catcher holds a second moving part while the player works. A swivel mount redirects a guide without clearing the deck. A padded drawer rescues one loose prop but occupies the tray. Prototype only the catcher. A faster progress bar is insufficient.
-- **People change capacity.** Eventually let Mia hold one marked lever or prepare the next rig for her existing nightly wage. Show her occupied hand and when it becomes free. A player working alone can always solve the same case in a different order. Do not build autonomous staff pathfinding for this.
-- **Quality changes demand.** Keep one visible patient promise and a record of what happened. Fulfilled promises bring optional referral cases with new combinations and higher fees. A disappointed visitor may return with a repair request that restores trust. No permanent exclusion for one mistake.
-- **Difficulty belongs to the player.** A normal contract has no timer. Express work binds a player to a number of pulses for an extra fee. Premium work requires keeping a fragile object intact. Only offer constraints with a known feasible route. Don't stack both before the player has independently completed each.
-- **Growth changes the room.** Repair the shutter at the first public milestone, open a previously dark work bay at the second, and turn the shabby waiting area into a neighborhood clinic at the third. Give each a use, such as a test bench, a second saved setup or a choice of referrals. Leave the old paint and the player's ridiculous mug visible.
-
-### Where long-term balance can fail
-
-At €140 retained per night before discretionary spending, paying all surplus toward debt gives an optimistic average reduction of €240 including the compulsory payment. That is about **42 nights**, or roughly seven hours at ten minutes each. With no extra payments it takes **100 nights**, nearly seventeen hours. This is a warning about repetition, not a content plan. A €320 purchase that earns just €15 extra each night takes over 21 nights to recoup. Make it fun immediately or lower the price.
-
-During the slice, simulate a frugal route, a rental-heavy route and an equipment-first route across the same slates. Compare net cash, distinct actions, missed promises and time until a meaningful purchase. Target a first useful purchase within two successful nights, a substantial change within five, and a visible difference the next morning. If there are only six interesting nights, end the prototype on night six. Never inflate prices to stretch it.
-
-### Keep, change, park
-
-| Current system | V2 decision |
-| --- | --- |
-| Rapier objects, breakage, room art, short sounds, hand controls | Keep. Add a cheap recovery path. Reserve destructive slapstick for loose props and fictional devices. |
-| Three appointments, seeded nightly variation | Keep the count for the slice. Let the player order them after the first lesson. Persist the slate and the player’s choice. |
-| Probe, X-ray, distinct treatment tools | Use a scan only when it answers a planning question. A picture might reveal a hidden counterweight. Cut rote double confirmation. |
-| Separate station after every case | Replace with one case-specific handover. Retain the existing gripper or scale where it changes the result. A job that has no useful handover ends at the table. |
-| Care versus administration chosen at opening | Move this choice into play. Hands-on service, self-service equipment and paid assistance can coexist in one shift. |
-| Automatic bonuses, stars, job ranks, projects and five ladders | Keep the reliable accounting. Freeze new currencies. Convert useful unlocks into demonstrated clinic capabilities. Fold duplicate bonuses into one promise. Archive old ranks as certificates. |
-| Faction errands, compulsory loss, duplicate billing decisions | Park for the slice. Later offer a voluntary noir branch with explicit commitments, visible risk and a way out. Ordinary work stays profitable. |
-| Existing saves and modes | Keep 0.7 careers loadable under their own rules. Test V2 with an opt-in separate save. Never silently erase paid upgrades or convert balances. |
-
-## 6. Guidance — teach the next movement where it happens
-
-Use a **single actionable cue** anchored to the live object. The patient's face and their moving gadget explain the outcome. A solid outline identifies the object. A striped socket shows the destination. A ghost shows motion. A click and a check mark confirm completion. Shape and sound carry the same information as color. No flashing wall of arrows.
-
-### The first minute
-
-1. **Start in the room.** A patient's file visibly rattles in time with their accordion. Clicking the file or the waiting patient leads to the same cart. No compulsory role, faction briefing, shopping trip or separate tutorial. Keep the story letter available on the desk.
-2. **Show the problem.** A loose buckle plays one sour note. The patient points at it. A two-second loop shows what a closed buckle looks and sounds like. The first demonstration has no running cost.
-3. **Teach one action.** The tool handle gets a moving outline. A left-mouse icon depresses and stays down. A short ghost travels from handle to ring. On actual pickup the handle highlight disappears immediately.
-4. **Teach grip.** When the tip enters the ring, the jaws preview closure. Only now show the right-button cue. Show the elastic connection as soon as the grip succeeds. Releasing early gently springs it back. The ring remains available.
-5. **Teach release.** The socket grows a visible notch when aligned. The right button on the icon rises. Releasing locks the buckle and produces a note. Leave the next buckle with a subtler outline. The third has no ghost unless requested.
-6. **Let the player make a discovery.** The first ejected button lands in a wide tray. The next one rolls past the same spot. Offer the free rail and test lever. Leave room for the player to try the mug. Pay for the completed repair even if they ignore this optional lesson.
-
-### Worked interaction — the existing fictional syringe
-
-Reframe the sprite as a **color pump** for a cartoon cloud badge. The patient wants its missing stripe restored. No real substances, dosing, body targets or real-world procedure. Preserve the existing two-stage press and release.
-
-```text
- [shelf]       [cart handle]──○      ◈ reservoir       [striped badge]
- outline        left stays down       matching mark     empty stripe
-                          ○ → ◈      hold right         fill window
-                                       release right → match stripe
-                                                        chime + pattern
-```
-
-| Observed state | What changes on screen | Example short German cue |
-| --- | --- | --- |
-| Searching the room | A pulse travels from the empty badge to the actual shelf item. A locator follows it even if moved. | „Die Farbpumpe fehlt.“ |
-| Clicking the nose or empty table | Only the grabbable handle lights. A ghost presses and holds at that handle. | „Hier links halten.“ |
-| Holding the body over the right symbol | Draw a small line from the actual tip to its matching socket. | „Den Ring zur Raute ziehen.“ |
-| Aligned but not gripping | The socket and tip form a complete diamond. Animate the second mouse button or Space. | „Rechts dazuhalten.“ |
-| Full but still holding right | Freeze the filled window. Show the right button rising, left still depressed. | „Nur rechts loslassen.“ |
-| Wrong socket | Two different shapes wobble apart. No loss of progress. | „Gleiche Zeichen verbinden.“ |
-| Completed | The stripe appears on the patient's badge, the patient reacts, the tool goes quiet. | „Streifen zurück!“ |
-
-Re-use the live state predicates in `Table::ready`, `seam_ready`, grip and release state, and `coach::current`. The ghost, input acceptance and success mark must agree on geometry. A help animation should begin at the missing step, using the current mirrored orientation and the player's bindings.
-
-**Escalation.** Start with a visible affordance. After roughly four seconds without progress while looking at the task, offer a ghost. After two failed attempts at the same transition, show one reason and a replay button. H opens a pause-safe demonstration. F1 opens a practice copy of this exact arrangement. Returning restores the live cart. Reset explains precisely what will move. Stop automatic prompts after demonstrated success, with an always-available “show me” control. No counting time while paused, reading or unfocused.
-
-**Priority rule.** During a grip, the current hand action owns the cue. On release, show the outcome. Optional offers stay pinned to the file. Rewards never cover the target or displace a corrective hint. The receipt is for reflection after the action.
-
-## 7. Build order and decision gates
-
-Estimates are rough focused developer days for one person familiar with this repository, with the current art style, local saves and no new dependencies. They include basic tests, exclude external playtest scheduling and may double if input or collision assumptions fail. Stop at each decision gate. Do not schedule the whole campaign from this table.
-
-| Priority | Deliverable | Complexity and effort | Pass condition |
-| --- | --- | --- | --- |
-| P0 · next session | Record an unaided 0.7 first case. Mock the cart on paper using the existing seal tool, a rail and three tokens. Ask a second person to predict the next landing. | Low · 0.5–1 day | Identify the first point of confusion and a plausible reason to move the rail. Rewrite the puzzle if the rail has only one obvious place. |
-| P1 · prove the toy | Isolated test scene using the existing table, one accordion, one pulse, a dummy handle, a free rail, a mug and a reset. No campaign, cash, new room or staff. | Medium–high · 3–6 days | Two reliably different solutions. A tester chooses to try another setup with no currency reward. A missed button is recoverable. |
-| P2 · prove comprehension | Live markers, grip/release feedback, context replay, patient reaction and input recovery during pause. | Medium · 2–4 days | At least four of five first-time testers finish the first latch unaided. No one needs a verbal explanation of what success looks like. |
-| P3 · prove continuity | Office-to-table docking, one saved arrangement, identical dummy and live parameters, partial-result handover. Rebook the same device with one changed property. | High · 3–6 days | Moving a fixture in the office predictably changes both cases. Reset, pause and reload cannot duplicate or lose parts. |
-| P4 · prove the economy | One three-case night with a choice of order, wishes, rental, one permanent fixture, auto-billing and the next morning. | Medium–high · 3–5 days | Cash reconciles down to the last euro. A free route works. A player can name what they want to afford and demonstrate what it changes. |
-| P5 · decide whether to expand | Five-night seeded trial, one returning visitor, one visible bay repair, balance and low-end profiling. | Medium · 3–5 days | Multiple viable approaches emerge. Players change preparation in response to what happened yesterday. If they only click through, revisit P1. |
-| Later · 3D feasibility | Build a single walkable room with a docked work surface, depth cues and an optional locked interaction camera. Compare against the same puzzle in cutaway. | High · 5–10 days for a spike only | Proceed only if depth enables a useful physical solution, pickup accuracy holds and the target laptop stays responsive. Full conversion is a separate estimate. |
-
-**Scope boundary for tomorrow.** Finish P0 and start P1. A satisfactory end-of-session demonstration is one person placing an ordinary object, testing it, seeing a bad bounce and improving it. A new menu, another patient list or a larger map does not advance this test.
-
-### Technical risks and constraints
-
-- **Two worlds.** The current 640×360 cutaway uses Rapier3D with constrained axes, room gravity and a separate treatment surface. Represent each mounted item by a stable identity, socket and local pose. Recreate it in the active scene at the existing scale. Start with one work plane. Do not promise arbitrary objects can cross worlds until collisions and art agree.
-- **Rolling requires a force.** A horizontal top-down table has no room gravity. Use a short visible bellows impulse, a damped puck and shaped colliders. A purely painted mug cannot catch anything. Prototype a shallow U-shaped insert or a simple deflector. Cap speeds and test glancing impacts and wedged pieces. An ordinary shot should settle without turning into an accidental throw.
-- **Fair replay.** Persist the seed, order, promise and fixture slots. Freeze the same source impulse and starting transforms for rehearsal and live play. Use a marked landing band, not a pixel-perfect trajectory claim. Validate a known solution for each authored layout before adding bounded random offsets. No hidden dice roll after commitment.
-- **Money and save safety.** Reuse the preview/commit distinction in `Game::invoice` and `settle`. Bind payments to a case identity. Reopening help, resetting, hovering, reloading and replaying must never reissue money. Keep the existing free-play and career saves separate from the experiment.
-- **Performance.** Simulate one active cart at the existing fixed step. Sleep resting bodies, bound debris, and run rehearsal on demand. Record frame times with the current case and the same scene under worst-case contact load on the UHD 620. Compare median and slowest 1% frames before deciding on 3D. No hardware performance claim yet.
-
-### Playtest script and reasons to stop
-
-Give a new player a single sentence, “Help Lotte get her accordion working and return her silver button.” Then stay quiet. Note the first click, first successful grip, first unexplained error, requests for help, the moment they predict an outcome and any voluntary retry. Ask what they think they earned and why. Give an experienced player the same seed, then reverse the ejection direction without changing the controls.
-
-- **If people read but still miss:** inspect the handle hotspot, coordinate transform and response latency before adding text.
-- **If everyone uses the same solution:** change the relationship between the exit, guide and tray. Do not raise the price of the winning tool.
-- **If physics is funny only to observers:** shorten the recovery, protect completed steps and let the player deliberately reproduce the accident.
-- **If buying equipment ends the fun:** make equipment change the action or reveal a more interesting optional job. Remove the purchase if it only deletes play.
-- **If players understand everything and still quit:** ask them to replay for free with a different setup. If they decline, the physical problem itself needs another iteration. Do not add a reward streak.
-
-The next major update earns its scope when a tester remembers a particular patient, can explain what went wrong, and has their own idea for tomorrow.
+Treat M4–M6 as future work. Stop adding content if a player cannot identify the next gesture, if every strategy converges on one mandatory purchase or if resets become more profitable than finishing a difficult case. Fix that specific friction first.

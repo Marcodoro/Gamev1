@@ -1,10 +1,10 @@
-# St. Klemm – Nachtdienst
+# Complications – Nachtdienst in St. Klemm
 
-Ein spielbarer Krankenhaus-Prototyp mit Bevy 0.20.1 und bevy_rapier3d 0.37. Pro Nacht kommen drei Fälle. Der letzte hat eine Privatversicherung und eine sehr gut erreichbare Beschwerdestelle.
+Ein spielbarer Krankenhaus-Prototyp mit Bevy 0.20.1 und bevy_rapier3d 0.37. Drei Behandlungsplätze, bis zu sechs Akten, eine Klinik mit Schulden. Die Krankenkasse arbeitet auch nachts. Leider.
 
-## Version 0.7.0 für Windows
+## Windows-Build
 
-Zum Weitergeben ist `St-Klemm-0.7.0-Windows-x64.zip` vorgesehen. Die ZIP enthält das Spiel, die x64-Laufzeitdatei, eine [Kurzanleitung](Spiel/Spielanleitung.txt) und Lizenzhinweise. Die mitgelieferten Spieldaten sind vom persönlichen Speicherstand getrennt. Zur Installation die ZIP vollständig entpacken.
+Zum Weitergeben ist `St-Klemm-Complications-Windows-x64.zip` vorgesehen. Die ZIP enthält das Spiel, die x64-Laufzeitdatei, eine [Kurzanleitung](Spiel/Spielanleitung.txt) und Lizenzhinweise. Die mitgelieferten Spieldaten sind vom persönlichen Speicherstand getrennt. Zur Installation die ZIP vollständig entpacken.
 
 ## Start
 
@@ -12,7 +12,7 @@ Unter Windows `Spiel\St-Klemm.exe` doppelklicken. Alle Grafiken, Buchstaben und 
 
 Alle Menüs lassen sich direkt anklicken. Die bisherigen Zahlentasten funktionieren weiterhin als Tastenkürzel. In den Einstellungen setzt ein Klick auf den Pegel die Lautstärke direkt.
 
-**Direkt ausprobieren** – Wähle **Spielen** und dann **Spritze üben**. Im OP zeigt **H** eine animierte Anleitung zum aktuellen Werkzeug. Die Behandlung pausiert dabei. **F2** öffnet die Einstellungen für Lautstärke, Fenster oder Vollbild, den gepunkteten Zielpfad und die Vergrößerung. Die Werte werden separat in `st-klemm.cfg` gespeichert.
+**Direkt ausprobieren** – Wähle **Spielen → Neue Karriere**, bestätige den Brief, wähle **Pflege** und öffne die gelbe Akte im Arztbüro. Im OP zeigt **H** eine animierte Anleitung zum aktuellen Werkzeug. Die Behandlung pausiert dabei. **F2** öffnet die Einstellungen für Lautstärke, Fenster oder Vollbild, den gepunkteten Zielpfad und die Vergrößerung. Die Werte werden separat in `st-klemm.cfg` gespeichert.
 
 Für den ersten Dienst mit **F1** die Einarbeitung öffnen. Die geführte Schicht umfasst zwei Fälle mit je einem Dienst, eine Investition und die Nachtbilanz. Sie startet mit 300 $ Übungsgeld. Einzelübungen beginnen direkt am jeweiligen Werkzeug. Die echte Schicht bleibt während der Übung stehen. Mit F1 lässt sich die Einarbeitung jederzeit verlassen und erneut öffnen. Aus einer Realismus-Schicht übernimmt die Übung die präzisere Steuerung. Fehler in der Übung kosten weder Geld noch Stabilität.
 
@@ -20,10 +20,17 @@ Für den ersten Dienst mit **F1** die Einarbeitung öffnen. Die geführte Schich
 
 Nach **Spielen** öffnet **6** die neue Karriere. Bei einem vorhandenen Spielstand erscheint vorher eine Rückfrage. Erst die Bestätigung des Briefs startet den ersten Dienst. Die Karriere rechnet in Euro, Arcade, Realismus und Training bleiben bei Dollar.
 
-- Jede Nacht stehen drei Patienten an. Nach Miete, Gehalt und Strafen werden 100 € von der Kasse und den anfänglichen 10.000 € Schulden abgezogen. Nach der letzten Rate ist die Karriere gewonnen.
+- Jede Nacht behandelst du drei Patienten. Nach Miete, Gehalt und Strafen werden 100 € von der Kasse und den anfänglichen 10.000 € Schulden abgezogen. Nach der letzten Rate ist die Karriere gewonnen.
 - Im Büro mit **5** oder am Rechner die Kontakte prüfen. **1** öffnet den Schwarzmarkt. Die Aufträge zeigen Foto, Name, Fallnummer, Bezahlung und Verdacht. Kassenauftrag bei der Rechnung mit **4** erledigen. Den Mafia-Auftrag vor der Untersuchung im OP mit **5** aufrufen und gesondert bestätigen. Das violette Nulllicht ist ein erfundener Spielgegenstand. Dieser Weg ersetzt Behandlung, Stationsdienst und Beleg.
-- Die beiden Auftraggeber starten mit je 50 Ruf. Ein erfüllter Auftrag bringt sofort 15 Punkte bis zum Maximum von 100. Jeder unerledigte Auftrag kostet am Morgen 5 Punkte, auch wenn er nicht angenommen wurde. Bei weniger als 20 Ruf, 100 Verdacht, verlorenem Klinikruf oder unbezahlter Rate endet die Karriere. Der Polizeiruf entspricht dem Gegenwert zum Verdacht und startet bei 100. Neue Spielstände beginnen bei 0 Verdacht.
+- Die beiden Auftraggeber starten mit je 50 Ruf. Ein erfüllter Auftrag bringt sofort 15 Punkte bis zum Maximum von 100. Nur angenommene und unerledigte Aufträge kosten am Morgen je 5 Punkte. Du kannst die Klinik ohne Nebenaufträge führen. Bei weniger als 20 Ruf, 100 Verdacht, verlorenem Klinikruf oder unbezahlter Rate endet die Karriere. Der Polizeiruf entspricht dem Gegenwert zum Verdacht und startet bei 100. Neue Spielstände beginnen bei 0 Verdacht.
 - Sekretariat I schaltet am PC die Revision für 35 € frei. Sie senkt den Verdacht einmal pro Nacht um bis zu 15. Unter **4** im Büro zeigt die Kasse die fällige Rate und die Restschuld.
+
+## Fallwahl und Nachsorge
+
+- Im Büro mit der Akte oder **3** in die Aufnahme gehen. Mit der Maus die Karten vergleichen. Die Zahlen zeigen den Grundbetrag inklusive möglicher VIP-Zulage und die Untersuchungskosten. Ein Klick nimmt den Fall auf. **1** bleibt der kurze Weg zum nächsten OP.
+- **Depot I** für 90 öffnet die Echoambulanz. Das zweite Signal wandert. Beide Stellen messen, dann an genau diesen Stellen direkt kühlen. **Werkstatt I** für 125 öffnet den Splitter-OP. Die grüne Sogablage zieht losgelassenes Glas in die Schale. Vergütet wird der erfolgreiche Eingriff.
+- Die erste korrekte Behandlung mit mindestens 70 Stabilität, mindestens 70 Zufriedenheit, selbst erledigter Station und regulärer Rechnung bringt eine Nachsorgeakte für die nächste Nacht. Die Person erinnert sich an die Behandlung. Die Nachsorge hat 132 Grundhonorar und belegt einen der drei Plätze. Sie löst keine weitere Nachsorge aus.
+- Mia hält das zweite Kühlpack bereit und verhindert die zusätzliche Naht beim ersten Glasverlust eines Falls. Ihr Gehalt wird am Morgen fällig.
 
 ## Nachtziele und Projekte
 
@@ -35,11 +42,11 @@ Der obere Schalter im Büro zeigt das aktuelle Nachtziel. Er öffnet wie der Glo
 | Botendienst | 2 Sterne, 240 | Für 18 die Station abgeben und ihren Vorteil behalten. Die Prämie entfällt. |
 | Meisterprüfung | 4 Sterne, 380 | Vor der Untersuchung zuschalten. Engere Ziele bringen 65 zusätzlich bei korrekter Zuordnung, mindestens 90 % Stabilität und höchstens 45 Sekunden. |
 
-Sterne bleiben erhalten. Im Projektbuch zeigen die Balken die letzten sechs abgeschlossenen Nachtsalden nach allen Abzügen. Die letzte Schicht geht beim Tageswechsel in den Verlauf ein. Im Nachtbericht öffnet **Nächster Fall** direkt den OP. Über **Ins Büro** bleibt Zeit für Aufträge und Käufe, über **Dienstwahl** lässt sich die Rolle wechseln. In der Karriere sind Sondertilgungen in vollen Hundertern bis 500 € pro Klick möglich. Der angezeigte Betrag wird sofort bezahlt.
+Sterne bleiben erhalten. Im Projektbuch zeigen die Balken die letzten sechs abgeschlossenen Nachtsalden nach allen Abzügen. Die letzte Schicht geht beim Tageswechsel in den Verlauf ein. Bei gebuchter Nachsorge öffnet **Fallwahl** im Nachtbericht die neue Liste, sonst führt **Nächster Fall** direkt in den OP. Über **Ins Büro** bleibt Zeit für Aufträge und Käufe, über **Dienstwahl** lässt sich die Rolle wechseln. In der Karriere sind Sondertilgungen in vollen Hundertern bis 500 € pro Klick möglich. Der angezeigte Betrag wird sofort bezahlt.
 
 ## Freies Spiel und Steuerung
 
-Wer direkt einsteigen möchte, wählt Arcade und Pflege. Der Dienst beginnt im **Arztbüro**. Ein Klick auf die Akte bringt den nächsten Fall in den OP. Bei einem Behandlungsauftrag das markierte Gerät anklicken oder auf das markierte Kreuz ziehen. Das goldene Schild markiert das passende Gerät. Nur bei Fällen mit „Ohne Befund“ lässt sich die Untersuchung überspringen. Das freiwillige Zusatzziel bringt direkt 12 $ und bleibt nach dem Laden bezahlt.
+Wer direkt einsteigen möchte, wählt Arcade und Pflege. Der Dienst beginnt im **Arztbüro**. Ein Klick auf die Akte öffnet die Fallwahl. Nach einer ausgezahlten Prämie bleibt der Fall beim Laden fest zugeordnet. Bei einem Behandlungsauftrag das markierte Gerät anklicken oder auf das markierte Kreuz ziehen. Das goldene Schild markiert das passende Gerät. Nur bei Fällen mit „Ohne Befund“ lässt sich die Untersuchung überspringen. Das freiwillige Zusatzziel bringt direkt 12 $ und bleibt nach dem Laden bezahlt.
 
 | Eingabe | Aktion |
 | --- | --- |
@@ -59,26 +66,26 @@ Wer direkt einsteigen möchte, wählt Arcade und Pflege. Der Dienst beginnt im *
 
 ## Räume und Gegenstände
 
-Ein Klick auf die Uhr öffnet die Schichtkasse, der Stiftebecher führt zu Personal und Geräten. Das Handy führt zu einem Anruf vom Schwarzmarkt, der Koffer zur Kalibrierung und der Ausweis zur Personalentscheidung. Rechner und Tastatur öffnen in der Karriere die Kontakte, im freien Spiel die Verwaltung. Der Schalter **Lobby** führt zur Aufnahme. Die aufgerufene Person oder die Akte führt dort in den OP.
+Ein Klick auf die Uhr öffnet die Schichtkasse, der Stiftebecher führt zu Personal und Geräten. Das Handy führt zu einem Anruf vom Schwarzmarkt, der Koffer zur Kalibrierung und der Ausweis zur Personalentscheidung. Rechner und Tastatur öffnen in der Karriere die Kontakte, im freien Spiel die Verwaltung. Der Schalter **Fallwahl** führt zur Aufnahme. Freie Akten und Personen anklicken oder die Akte auf dem Tresen für den nächsten Fall öffnen.
 
 Im Büro stehen 13 lose Gegenstände, in der Lobby zehn und im OP zwölf. Das Radio spielt einen kurzen Jingle. Die Fachbücher öffnen das Tutorial. Der Ball prallt besonders stark ab. Zum Ablegen kurz über einer Fläche stillhalten und links loslassen. Ein schneller Wurf kann beim Aufprall ein Objekt zerbrechen. Jeder Bruch kostet 3 $, im Tutorial ist der Ersatz kostenlos. Im OP kehren die Geräte nach Untersuchung und Behandlung automatisch an ihre Startplätze zurück. In Büro und Lobby bleiben Gegenstände und Beschädigungen beim Raumwechsel erhalten. Mit R oder beim Wechsel zur nächsten Nacht werden die Räume wieder aufgeräumt. Fest montierte Geräte, Möbel und Figuren lassen sich nicht werfen.
 
 ## Fälle und Zufall
 
-Zur Auswahl stehen 14 Fallprofile für Fremdkörper, Fraktur, Leuchtfieber, heiße Flecken und offene Nähte. Manche Aufträge beginnen mit einer Farbmessung. Beschwerden, Scanvarianten und Reha-Angebote folgen gewichteten Zufallswerten. In jeder Nacht gibt es drei verschiedene Fälle, darunter mindestens eine Untersuchung. Die erste Karrierenacht führt mit Naht, Röntgen und Spritze durch drei unterschiedliche Aufgaben. Ein gespeicherter Zufallswert bestimmt die Reihenfolge, die Person pro Fall, die Geräteplätze und Zusatzziele. Arm und Bein wechseln innerhalb der Schicht. Die Zielpositionen variieren in begrenzten Bereichen. Goldene Splitter sind schwerer und lassen sich mit gleichmäßigem Zug transportieren. Die Übungen bleiben reproduzierbar.
+Zur Auswahl stehen 14 Fallprofile für Fremdkörper, Fraktur, Leuchtfieber, heiße Flecken und offene Nähte. Manche Aufträge beginnen mit einer Farbmessung. Beschwerden, Scanvarianten und Reha-Angebote folgen gewichteten Zufallswerten. Der erste Karriereplan bietet Naht, Röntgen, Spritze und einen Routinefall an. Freigeschaltete Fachbereiche ergänzen die Auswahl. Ein gespeicherter Zufallswert bestimmt die Reihenfolge, die Person pro Fall, die Geräteplätze und Zusatzziele. Arm und Bein wechseln innerhalb der Schicht. Die Zielpositionen variieren in begrenzten Bereichen. Goldene Splitter sind schwerer und lassen sich mit gleichmäßigem Zug transportieren. Die Übungen bleiben reproduzierbar.
 
-Spielstände aus 0.4 bis 0.6 werden übernommen. Bereits gespeicherter Verdacht bleibt erhalten. Ältere Ausgaben werden zusammengefasst, da ihre Einzelbeträge fehlen. Spielstände aus Version 0.3 behalten bis zum nächsten Schichtwechsel die bisherige Reihenfolge. Das ältere Programm kann das neue Speicherformat nicht lesen. Für einen späteren Wechsel zurück zuerst die alte `st-klemm.sav` kopieren.
+Spielstände aus 0.4 bis 0.7 werden übernommen. Neue Spielstände verwenden KLEMM-7. Bereits gespeicherter Verdacht bleibt erhalten. Ältere Ausgaben werden zusammengefasst, da ihre Einzelbeträge fehlen. Spielstände aus Version 0.3 behalten bis zum nächsten Schichtwechsel die bisherige Reihenfolge. Das ältere Programm kann das neue Speicherformat nicht lesen. Für einen späteren Wechsel zurück zuerst die alte `st-klemm.sav` kopieren.
 
 ## Am Tisch
 
 - **Spritze** – Den Spritzenkörper links halten und die Spitze zum goldenen Serumring führen. Mit Leertaste oder rechter Maustaste füllen, dann diese Taste lösen. Die Spitze auf das markierte Kreuz ziehen. Dieselbe Taste erneut halten, bis der Kolben leer ist.
-- **Kühlpack** – Die Flocke auf der ersten glühenden Stelle halten, dann im Eisfach oben rechts aufladen. Danach die zweite Stelle kühlen.
-- **Offene Naht** – Die Klammer mit links greifen, am oberen Ring zusätzlich rechts halten und den Riegel zum grünen Schloss ziehen. Rechts lösen und für die anderen zwei Riegel wiederholen.
-- **Röntgen** – Nur bei ausgewählten Fällen. Den Schlitten am gelben Griff in Pfeilrichtung bis zum Anschlag ziehen. Das Röntgenbild erscheint hinter dem Licht. Diese Untersuchung kostet 6 $ mehr als die Sonde.
+- **Kühlpack** – Die Flocke auf der ersten glühenden Stelle halten, dann bei Bedarf im Eisfach oben rechts aufladen. Danach die zweite Stelle kühlen.
+- **Offene Naht** – Zwei schnelle Wundstreifen oder drei Klammern für 24 extra wählen. Die Klammer mit links greifen, am oberen Ring zusätzlich rechts halten und den Riegel zum grünen Schloss ziehen. Rechts lösen und für die anderen zwei Riegel wiederholen.
+- **Röntgen** – Nur bei ausgewählten Fällen. Den Schlitten am gelben Griff in Pfeilrichtung bis zum Anschlag ziehen. Das Röntgenbild erscheint hinter dem Licht. Bis Depot II kostet sie 6 $ mehr als die Sonde.
 
-- **Sonde** – Mitte der Sonde über der Nummer ruhig halten, bis der Balken voll ist. Ein vollständiger Befund mindert den Schaden pro Stoß im Eingriff um vier Punkte.
+- **Sonde** – Mitte der Sonde über der Nummer ruhig halten, bis der Balken voll ist. Für einen Kurzbefund an Punkt 1 zusätzlich rechts oder die Leertaste halten. Ein Vollbefund fängt einen Stoß ab. Bei der Echoambulanz sparst du damit den Weg zum Eisfach.
 - **Fremdkörper** – Die Pinzette mit links greifen und den Ring an der Spitze auf einen Splitter setzen. In Arcade kurz stillhalten, bis die Pinzette greift. Links weiter halten, langsam in die Ablage oben rechts ziehen und dort loslassen. Im Realismus-Modus zusätzlich rechts oder die Leertaste halten und diese Taste erst in der Ablage lösen.
-- **Pflaster** – Nach der Splitterentfernung zwei Wunden abdecken. Das weiße Polster auf eine Markierung ziehen und beim grünen Haken links loslassen. Für die zweite Wunde ein neues Pflaster aus dem Spender nehmen.
+- **Pflaster** – Nach sicherer Splitterentfernung zwei Wunden abdecken. Verlorenes Glas kann eine Klammernaht erfordern. Das weiße Polster auf eine Markierung ziehen und beim grünen Haken links loslassen. Für die zweite Wunde ein neues Pflaster aus dem Spender nehmen.
 - **Fraktur** – Die Schiene in der Mitte greifen. Ihre Enden mit Q und E auf die beiden Zielkreise drehen und kurz stillhalten. Danach die runde Presse erst über einen gelben Stift führen und von oben langsam nach unten schieben. Beim zweiten Stift wiederholen.
 
 Die umschaltbare Lupe folgt der Arbeitsstelle außer beim Röntgen. Der Zeitzähler läuft für jedes neue Werkzeug erst ab dem ersten Griff an. An den roten Stoppern können harte Stöße Stabilität kosten. Bei null übernimmt der Oberarzt. Wer zu lange braucht, verliert einen Teil des Honorars, kann den Eingriff aber beenden. Im Realismus-Modus sind die Toleranzen kleiner, die Zeit knapper und Fehler teurer.
@@ -110,7 +117,7 @@ Der lokale Build verwendet den vorhandenen Cargo-Cache. Ohne Cache beim ersten S
 - `src/station.rs` verwendet die Raumphysik für Nachttisch und Paketwaage. Die Simulation läuft ausschließlich während der Aufgabe.
 - `src/table.rs` betreibt die 3D-Simulation über die Rapier-Schnittstelle von bevy_rapier3d. In der Draufsicht gleiten Körper auf festen Höhen. Federn, Drehmomente, Kollisionsimpulse und der Widerstand der Splitter und Stifte werden in Schritten von 1/120 Sekunde berechnet.
 - `src/game.rs`, `src/story.rs`, `src/progress.rs` und `src/career.rs` regeln Schicht, Entscheidungen, Folgen und Speicherung.
-- `src/shift.rs` bestimmt die Fälle und die Zufallsvarianten. `src/instruments.rs` zeichnet Spritze, Röntgenschlitten und Kühlpack, `src/options.rs` die Einstellungen und animierten Anleitungen.
+- `src/clinic.rs` verknüpft Akten, Preise und Wiederbesuche. `src/shift.rs` bestimmt die Fälle und die Zufallsvarianten. `src/instruments.rs` zeichnet Spritze, Röntgenschlitten und Kühlpack, `src/options.rs` die Einstellungen und animierten Anleitungen.
 - `src/coach.rs` wählt den nächsten Hinweis anhand der aktuellen Werkzeugposition und derselben Toleranzen wie die Physik. `src/sound.rs` erzeugt die kurzen Klangsignale.
 - `src/pixel.rs`, `src/ward.rs`, `src/theatre.rs` und `src/view.rs` zeichnen die Klinik auf ein Raster mit 640 × 360 Pixeln. Bevy skaliert das Bild und die Mauskoordinaten gemeinsam.
 - `src/tests.rs` führt unter anderem ganze Schichten mit simulierten Zeigerbewegungen aus und legt Ansichten in `target/screens` ab. Der Fenstertest öffnet kurz die Anwendung, die Einstellungen, das Spritzentraining und die Hilfe, wechselt dann zur Sonde und schreibt die an Bevy übergebene Bildtextur nach `target/window.png`. Er verändert den Spielstand nicht.

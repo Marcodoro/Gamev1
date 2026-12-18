@@ -445,7 +445,43 @@ pub fn operating(c: &mut Canvas, g: &Game, t: f32) {
     c.frame(454, 15, 164, 34, INK, SLATE);
     c.frame(458, 19, 156, 26, NIGHT, TEAL);
     c.cross(477, 32, 3, WHITE);
-    c.print(499, 25, "OP  03", MINT, 2);
+    let lab = g.c.levels[1] > 0;
+    let trauma = g.c.levels[2] > 0;
+    c.print(
+        499,
+        25,
+        match g.file(g.c.cases) {
+            crate::clinic::ECHO => "ECHO",
+            crate::clinic::TRAUMA => "OP  04",
+            _ => "OP  03",
+        },
+        MINT,
+        2,
+    );
+    // Installed departments have a real presence behind the treatment bed.
+    if lab {
+        c.frame(246, 102, 84, 38, NIGHT, STEEL);
+        c.frame(249, 105, 78, 32, INK, NIGHT);
+        c.text(255, 111, "Echo", MINT);
+        for i in 0..66 {
+            let a = (t * 5. + i as f32 * 0.24).sin();
+            let y = 127 + (a * (2. + (i % 18) as f32 * 0.22)) as i32;
+            c.r(255 + i, y, 1, 2, MINT);
+        }
+        c.r(283, 139, 8, 8, STEEL);
+        c.r(268, 147, 38, 3, SLATE);
+    }
+    if trauma {
+        c.frame(339, 103, 71, 47, NIGHT, STEEL);
+        c.frame(342, 106, 65, 41, SLATE, INK);
+        c.center(374, 112, "Sog", LIGHT, 1);
+        for j in 0..3 {
+            c.frame(350 + j * 18, 125, 13, 16, STEEL, TEAL);
+            c.r(353 + j * 18, 129, 7, 3, MINT);
+        }
+        c.line(399, 150, 409, 162, NIGHT);
+        c.line(409, 162, 425, 162, NIGHT);
+    }
     c.r(
         596,
         25,
@@ -543,6 +579,12 @@ pub fn operating(c: &mut Canvas, g: &Game, t: f32) {
         89,
         if g.training() {
             "Übungsfall"
+        } else if g.returning(g.c.cases).is_some() {
+            "Nachsorge   Ziel +12 $"
+        } else if g.file(g.c.cases) == crate::clinic::TRAUMA {
+            "Splitter-OP   Ziel +12 $"
+        } else if g.file(g.c.cases) == crate::clinic::ECHO {
+            "Echoambulanz   +12 $"
         } else if g.vip() {
             "VIP +52 $   Ziel +12 $"
         } else if g.patient().sensitive {
@@ -617,6 +659,8 @@ pub fn loose(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
                     Kind::File,
                     if g.parked.is_some() {
                         "Fortsetzen"
+                    } else if g.can_choose() {
+                        "Fall wählen"
                     } else {
                         "Fall öffnen"
                     },
