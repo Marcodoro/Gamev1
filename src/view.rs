@@ -373,6 +373,15 @@ fn actions(g: &Game) -> Vec<Choice> {
 }
 
 const SHIFT: Vec2 = Vec2::new(109., 10.);
+#[cfg(debug_assertions)]
+pub fn debug_view(g: &Game) -> &'static str {
+    if g.settings || g.help { return ""; }
+    match g.location() {
+        Some(Room::Op) if g.page == Work && !g.overview => "op_closeup",
+        Some(Room::Op) => "op_room",
+        _ => "",
+    }
+}
 pub fn world_cursor(g: &Game, p: Vec2) -> Vec2 {
     if g.page == Work && !g.overview {
         p - SHIFT
@@ -724,10 +733,14 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
     }
     if g.settings {
         crate::options::settings(c, g, p, muted, t);
+        #[cfg(debug_assertions)]
+        g.debug.draw(debug_view(g), c);
         return;
     }
     if g.help {
         crate::options::help(c, g);
+        #[cfg(debug_assertions)]
+        g.debug.draw(debug_view(g), c);
         return;
     }
     if matches!(g.page, Computer | Storage) {
@@ -741,6 +754,8 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
         } else if g.notice_secs > 0. {
             caption(c, 295, &g.notice, GOLD);
         }
+        #[cfg(debug_assertions)]
+        g.debug.draw(debug_view(g), c);
         return;
     }
     if g.paused {
@@ -820,6 +835,8 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
     }
     let focus = controls(c, g, p, t);
     if g.paused {
+        #[cfg(debug_assertions)]
+        g.debug.draw(debug_view(g), c);
         return;
     }
     let s = g.scene();
@@ -840,6 +857,8 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
     };
     if !g.save_error && (g.promotion > 0. || g.reward_time > 0.) {
         award(c, g);
+        #[cfg(debug_assertions)]
+        g.debug.draw(debug_view(g), c);
         return;
     }
     if g.save_error {
@@ -961,6 +980,8 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
         c.frame(22, 308, 90, 20, STEEL, INK);
         c.text(31, 315, "M   Ton an", GOLD);
     }
+    #[cfg(debug_assertions)]
+    g.debug.draw(debug_view(g), c);
 }
 
 fn paper(c: &mut Canvas) {

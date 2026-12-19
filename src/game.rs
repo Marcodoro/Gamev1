@@ -149,6 +149,8 @@ const QUEUE: [Patient; PATIENT_COUNT] = [
 ];
 
 pub struct Game {
+    #[cfg(debug_assertions)]
+    pub debug: crate::debug_drag::DebugDrag,
     pub c: Career,
     pub page: Page,
     pub table: Option<Table>,
@@ -217,6 +219,8 @@ impl Game {
     pub fn new(path: Option<PathBuf>) -> Self {
         let checkpoint = path.as_deref().and_then(Career::load);
         Self {
+            #[cfg(debug_assertions)]
+            debug: Default::default(),
             c: Career::new(false),
             page: Start,
             table: None,
@@ -363,6 +367,12 @@ impl Game {
     pub fn scene(&self) -> Option<&Scene> {
         self.rooms[self.location()? as usize].as_deref()
     }
+    #[cfg(debug_assertions)]
+    pub fn sync_debug_free(&mut self) {
+        for scene in self.rooms.iter_mut().flatten() {
+            scene.debug_free = self.debug.active;
+        }
+    }
     fn room_seed(&self) -> u32 {
         if self.c.seed == 0 {
             0
@@ -377,6 +387,8 @@ impl Game {
         if let Some(room) = self.location() {
             let seed = self.room_seed();
             self.rooms[room as usize].get_or_insert_with(|| Box::new(Scene::decorated(room, seed)));
+            #[cfg(debug_assertions)]
+            self.sync_debug_free();
         }
     }
     pub fn scroll(&mut self, amount: f32) {
@@ -545,6 +557,8 @@ impl Game {
         let s = self.rooms[self.location().unwrap() as usize]
             .as_mut()
             .unwrap();
+        #[cfg(debug_assertions)]
+        { s.debug_free = self.debug.active; }
         let was_held = s.held();
         let response = s.update(dt, h);
         if was_held.is_none() && s.held().is_some() {
@@ -1924,6 +1938,16 @@ impl Game {
     }
 
     pub fn tick(&mut self, dt: f32, hand: Hand) {
+        #[cfg(debug_assertions)]
+        {
+            self.sync_debug_free();
+            if self.debug.active {
+                if self.free_room() && !self.settings && !self.help && !self.paused {
+                    self.play_room(dt, hand);
+                }
+                return;
+            }
+        }
         if self.help {
             self.demo_time = (self.demo_time + dt).rem_euclid(10.);
             return;

@@ -26,27 +26,35 @@ fn bracket(c: &mut Canvas, p: Vec2, r: i32, col: Ink) {
 }
 
 pub fn theatre(c: &mut Canvas, b: &Table, mouse: Vec2, t: f32, game: &crate::game::Game) {
-    c.frame(5, 44, 412, 264, NIGHT, SLATE);
-    c.frame(7, 45, 408, 258, STEEL, SILVER);
-    c.frame(11, 50, 399, 248, SLATE, INK);
-    c.r(16, 55, 390, 238, 0x2c7977);
-    for i in 0..32 {
-        let x = 22 + (i * 91) % 370;
-        let y = 61 + (i * 47) % 220;
-        c.line(x, y, x + 8, y - 2, 0x337f7d);
-        c.r(x + 3, y + 1, 2, 1, 0x226968);
-    }
-    for x in [9, 412] {
-        for y in [48, 174, 299] {
-            c.dot(x, y, 2, INK);
-            c.r(x - 1, y, 3, 1, STEEL);
+    {
+        #[cfg(debug_assertions)]
+        let (dx, dy) = game.debug.offset("op_closeup_table");
+        #[cfg(debug_assertions)]
+        let mut layer = c.offset(dx, dy);
+        #[cfg(debug_assertions)]
+        let c = &mut layer;
+        c.frame(5, 44, 412, 264, NIGHT, SLATE);
+        c.frame(7, 45, 408, 258, STEEL, SILVER);
+        c.frame(11, 50, 399, 248, SLATE, INK);
+        c.r(16, 55, 390, 238, 0x2c7977);
+        for i in 0..32 {
+            let x = 22 + (i * 91) % 370;
+            let y = 61 + (i * 47) % 220;
+            c.line(x, y, x + 8, y - 2, 0x337f7d);
+            c.r(x + 3, y + 1, 2, 1, 0x226968);
         }
+        for x in [9, 412] {
+            for y in [48, 174, 299] {
+                c.dot(x, y, 2, INK);
+                c.r(x - 1, y, 3, 1, STEEL);
+            }
+        }
+        c.dash(23, 61, 372, SEA);
+        c.dash(23, 285, 372, SEA);
+        c.r(148, 39, 127, 11, STEEL);
+        c.r(150, 40, 123, 6, LIGHT);
+        c.r(169, 41, 85, 2, SILVER);
     }
-    c.dash(23, 61, 372, SEA);
-    c.dash(23, 285, 372, SEA);
-    c.r(148, 39, 127, 11, STEEL);
-    c.r(150, 40, 123, 6, LIGHT);
-    c.r(169, 41, 85, 2, SILVER);
     let id = game.identity(game.c.cases);
     let [deep, shade, skin] = crate::ward::skin(id);
     let fabric = [0x487da0, TEAL, 0x865071, 0x9f4f35][id % 4];

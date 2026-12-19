@@ -393,54 +393,70 @@ pub fn operating(c: &mut Canvas, g: &Game, t: f32) {
         c.frame(x, 13, 8, 127, SLATE, SILVER);
         c.r(x + 2, 16, 4, 120, LIGHT);
     }
-    c.frame(234, -3, 58, 21, NIGHT, STEEL);
-    for i in -5..=5 {
-        c.line(
-            265 + i,
-            16,
-            305 + i,
-            41,
-            if i.abs() > 3 { INK } else { STEEL },
-        );
-        c.line(
-            305,
-            41 + i,
-            358,
-            18 + i,
-            if i.abs() > 3 { INK } else { SILVER },
-        );
+    {
+        #[cfg(debug_assertions)]
+        let (dx, dy) = g.debug.offset("op_lamp");
+        #[cfg(debug_assertions)]
+        let mut layer = c.offset(dx, dy);
+        #[cfg(debug_assertions)]
+        let c = &mut layer;
+        c.frame(234, -3, 58, 21, NIGHT, STEEL);
+        for i in -5..=5 {
+            c.line(
+                265 + i,
+                16,
+                305 + i,
+                41,
+                if i.abs() > 3 { INK } else { STEEL },
+            );
+            c.line(
+                305,
+                41 + i,
+                358,
+                18 + i,
+                if i.abs() > 3 { INK } else { SILVER },
+            );
+        }
+        for (x, y) in [(264, 16), (305, 40), (358, 19)] {
+            c.dot(x, y, 9, NIGHT);
+            c.dot(x, y, 6, STEEL);
+            c.dot(x, y, 3, SILVER);
+        }
+        c.frame(353, 20, 12, 30, INK, SILVER);
+        c.oval(358, 57, 57, 28, NIGHT);
+        c.oval(358, 55, 55, 25, STEEL);
+        c.oval(358, 60, 52, 23, LIGHT);
+        c.oval(358, 60, 48, 20, SLATE);
+        for i in 0..8 {
+            let a = i as f32 * std::f32::consts::TAU / 8.;
+            let x = 358 + (a.cos() * 35.) as i32;
+            let y = 60 + (a.sin() * 11.) as i32;
+            c.oval(x, y, 8, 6, INK);
+            c.oval(x, y, 7, 5, GOLD);
+            c.oval(x, y - 1, 5, 4, WHITE);
+        }
+        c.oval(358, 61, 13, 8, NIGHT);
+        c.oval(358, 60, 10, 6, MINT);
     }
-    for (x, y) in [(264, 16), (305, 40), (358, 19)] {
-        c.dot(x, y, 9, NIGHT);
-        c.dot(x, y, 6, STEEL);
-        c.dot(x, y, 3, SILVER);
-    }
-    c.frame(353, 20, 12, 30, INK, SILVER);
-    c.oval(358, 57, 57, 28, NIGHT);
-    c.oval(358, 55, 55, 25, STEEL);
-    c.oval(358, 60, 52, 23, LIGHT);
-    c.oval(358, 60, 48, 20, SLATE);
-    for i in 0..8 {
-        let a = i as f32 * std::f32::consts::TAU / 8.;
-        let x = 358 + (a.cos() * 35.) as i32;
-        let y = 60 + (a.sin() * 11.) as i32;
-        c.oval(x, y, 8, 6, INK);
-        c.oval(x, y, 7, 5, GOLD);
-        c.oval(x, y - 1, 5, 4, WHITE);
-    }
-    c.oval(358, 61, 13, 8, NIGHT);
-    c.oval(358, 60, 10, 6, MINT);
-    // Wall sockets and equipment shelf.
-    c.frame(423, 121, 214, 11, INK, STEEL);
-    c.r(425, 122, 210, 3, LIGHT);
-    c.frame(420, 189, 217, 9, INK, STEEL);
-    c.r(422, 190, 213, 3, LIGHT);
-    for x in [490, 565] {
-        c.r(x, 112, 3, 9, SLATE);
-        c.r(x, 180, 3, 9, SLATE);
-    }
-    for x in [464, 605] {
-        c.frame(x, 198, 9, 10, SLATE, SILVER);
+    {
+        #[cfg(debug_assertions)]
+        let (dx, dy) = g.debug.offset("op_shelves");
+        #[cfg(debug_assertions)]
+        let mut layer = c.offset(dx, dy);
+        #[cfg(debug_assertions)]
+        let c = &mut layer;
+        // Wall sockets and equipment shelf.
+        c.frame(423, 121, 214, 11, INK, STEEL);
+        c.r(425, 122, 210, 3, LIGHT);
+        c.frame(420, 189, 217, 9, INK, STEEL);
+        c.r(422, 190, 213, 3, LIGHT);
+        for x in [490, 565] {
+            c.r(x, 112, 3, 9, SLATE);
+            c.r(x, 180, 3, 9, SLATE);
+        }
+        for x in [464, 605] {
+            c.frame(x, 198, 9, 10, SLATE, SILVER);
+        }
     }
     c.frame(454, 15, 164, 34, INK, SLATE);
     c.frame(458, 19, 156, 26, NIGHT, TEAL);
@@ -495,6 +511,12 @@ pub fn operating(c: &mut Canvas, g: &Game, t: f32) {
     );
     // Theatre trolley, instrument cabinets, counter tops.
     for (x, y) in [(15, 253), (450, 251)] {
+        #[cfg(debug_assertions)]
+        let (dx, dy) = g.debug.offset(if x == 15 { "op_trolley_left" } else { "op_trolley_right" });
+        #[cfg(debug_assertions)]
+        let mut layer = c.offset(dx, dy);
+        #[cfg(debug_assertions)]
+        let c = &mut layer;
         c.oval(x + 86, 327, 93, 13, SLATE);
         wheels(c, x, y + 55, 174);
         c.frame(x, y, 175, 59, NIGHT, STEEL);
@@ -505,56 +527,63 @@ pub fn operating(c: &mut Canvas, g: &Game, t: f32) {
             c.dot(u, y + 29, 2, NIGHT);
         }
     }
-    c.oval(317, 304, 137, 18, 0x345261);
-    wheels(c, 229, 278, 175);
-    c.frame(228, 269, 176, 15, INK, STEEL);
-    c.frame(283, 230, 63, 46, INK, SILVER);
-    c.frame(292, 237, 45, 34, STEEL, SLATE);
-    c.r(301, 242, 27, 4, SILVER);
-    c.frame(202, 211, 235, 23, NIGHT, STEEL);
-    c.r(204, 214, 231, 6, LIGHT);
-    c.r(205, 222, 229, 3, SLATE);
-    c.oval(228, 196, 31, 16, INK);
-    c.oval(228, 194, 30, 15, LIGHT);
-    let breath = (t * 2.).sin().round() as i32;
-    let id = g.identity(g.c.cases);
-    let [_, shade, skin] = ward::skin(id);
-    let cap = [MINT, GOLD, 0x9acaec, 0xf29a7a][id % 4];
-    c.dot(240, 178 + breath, 24, NIGHT);
-    c.dot(240, 178 + breath, 22, skin);
-    c.oval(235, 163 + breath, 21, 10, INK);
-    c.oval(235, 162 + breath, 19, 9, cap);
-    c.r(229, 178 + breath, 6, 2, WOOD);
-    c.r(244, 178 + breath, 6, 2, WOOD);
-    if id % 2 == 0 {
-        c.ring(232, 179 + breath, 6, INK);
-        c.ring(247, 179 + breath, 6, INK);
-        c.r(238, 178 + breath, 4, 1, INK);
-    }
-    c.frame(235, 183 + breath, 22, 12, INK, SEA);
-    c.line(237, 185 + breath, 217, 178 + breath, WHITE);
-    c.oval(339, 193 + breath, 87, 25, INK);
-    c.oval(339, 193 + breath, 85, 23, TEAL);
-    c.r(264, 187, 154, 29, SEA);
-    c.r(264, 207, 157, 8, TEAL);
-    for x in [269, 276, 361, 371, 399] {
-        c.line(x, 188, x + 6, 209, TEAL);
-    }
-    c.frame(279, 183, 73, 24, INK, shade);
-    c.r(281, 185, 69, 11, skin);
-    c.frame(287, 182, 10, 25, SLATE, LIGHT);
-    c.cross(292, 193, 1, RUST);
-    if g.leg() {
-        c.frame(344, 182, 14, 25, INK, PAPER);
-        c.r(347, 183, 3, 23, RUST);
-        c.oval(367, 187, 14, 20, INK);
-        c.oval(367, 187, 12, 18, cap);
-        c.r(376, 175, 3, 26, WHITE);
-        for y in [183, 188, 193] {
-            c.r(356, y, 9, 2, WHITE);
+    {
+        #[cfg(debug_assertions)]
+        let (dx, dy) = g.debug.offset("op_table");
+        #[cfg(debug_assertions)]
+        let mut layer = c.offset(dx, dy);
+        #[cfg(debug_assertions)]
+        let c = &mut layer;
+        c.oval(317, 304, 137, 18, 0x345261);
+        wheels(c, 229, 278, 175);
+        c.frame(228, 269, 176, 15, INK, STEEL);
+        c.frame(283, 230, 63, 46, INK, SILVER);
+        c.frame(292, 237, 45, 34, STEEL, SLATE);
+        c.r(301, 242, 27, 4, SILVER);
+        c.frame(202, 211, 235, 23, NIGHT, STEEL);
+        c.r(204, 214, 231, 6, LIGHT);
+        c.r(205, 222, 229, 3, SLATE);
+        c.oval(228, 196, 31, 16, INK);
+        c.oval(228, 194, 30, 15, LIGHT);
+        let breath = (t * 2.).sin().round() as i32;
+        let id = g.identity(g.c.cases);
+        let [_, shade, skin] = ward::skin(id);
+        let cap = [MINT, GOLD, 0x9acaec, 0xf29a7a][id % 4];
+        c.dot(240, 178 + breath, 24, NIGHT);
+        c.dot(240, 178 + breath, 22, skin);
+        c.oval(235, 163 + breath, 21, 10, INK);
+        c.oval(235, 162 + breath, 19, 9, cap);
+        c.r(229, 178 + breath, 6, 2, WOOD);
+        c.r(244, 178 + breath, 6, 2, WOOD);
+        if id % 2 == 0 {
+            c.ring(232, 179 + breath, 6, INK);
+            c.ring(247, 179 + breath, 6, INK);
+            c.r(238, 178 + breath, 4, 1, INK);
         }
-    } else {
-        c.oval(350, 194, 12, 11, skin);
+        c.frame(235, 183 + breath, 22, 12, INK, SEA);
+        c.line(237, 185 + breath, 217, 178 + breath, WHITE);
+        c.oval(339, 193 + breath, 87, 25, INK);
+        c.oval(339, 193 + breath, 85, 23, TEAL);
+        c.r(264, 187, 154, 29, SEA);
+        c.r(264, 207, 157, 8, TEAL);
+        for x in [269, 276, 361, 371, 399] {
+            c.line(x, 188, x + 6, 209, TEAL);
+        }
+        c.frame(279, 183, 73, 24, INK, shade);
+        c.r(281, 185, 69, 11, skin);
+        c.frame(287, 182, 10, 25, SLATE, LIGHT);
+        c.cross(292, 193, 1, RUST);
+        if g.leg() {
+            c.frame(344, 182, 14, 25, INK, PAPER);
+            c.r(347, 183, 3, 23, RUST);
+            c.oval(367, 187, 14, 20, INK);
+            c.oval(367, 187, 12, 18, cap);
+            c.r(376, 175, 3, 26, WHITE);
+            for y in [183, 188, 193] {
+                c.r(356, y, 9, 2, WHITE);
+            }
+        } else {
+            c.oval(350, 194, 12, 11, skin);
     }
     if g.page == Page::Admission
         && let Some(s) = g.scene()
@@ -564,59 +593,68 @@ pub fn operating(c: &mut Canvas, g: &Game, t: f32) {
         c.ring(319, 195, 15, if ready { MINT } else { GOLD });
         c.cross(319, 195, 2, if ready { TEAL } else { WOOD });
     }
-    // Medical display fixed to the wall.
-    c.frame(12, 14, 169, 147, NIGHT, STEEL);
-    c.frame(16, 18, 161, 139, SILVER, INK);
-    c.r(20, 22, 153, 22, TEAL);
-    c.text(27, 30, g.patient().name, WHITE);
-    c.right(164, 30, &format!("{} J.", g.patient().age), MINT);
-    for (i, w) in wrap(g.patient().complaint, 24).iter().enumerate() {
-        c.text(27, 53 + i as i32 * 11, w, PAPER);
     }
-    c.dash(27, 80, 137, STEEL);
-    c.text(
-        27,
-        89,
-        if g.training() {
-            "Übungsfall"
-        } else if g.returning(g.c.cases).is_some() {
-            "Nachsorge   Ziel +12 $"
-        } else if g.file(g.c.cases) == crate::clinic::TRAUMA {
-            "Splitter-OP   Ziel +12 $"
-        } else if g.file(g.c.cases) == crate::clinic::ECHO {
-            "Echoambulanz   +12 $"
-        } else if g.vip() {
-            "VIP +52 $   Ziel +12 $"
-        } else if g.patient().sensitive {
-            "Empfindlich  Ziel +12 $"
+    {
+        #[cfg(debug_assertions)]
+        let (dx, dy) = g.debug.offset("op_display");
+        #[cfg(debug_assertions)]
+        let mut layer = c.offset(dx, dy);
+        #[cfg(debug_assertions)]
+        let c = &mut layer;
+        // Medical display fixed to the wall.
+        c.frame(12, 14, 169, 147, NIGHT, STEEL);
+        c.frame(16, 18, 161, 139, SILVER, INK);
+        c.r(20, 22, 153, 22, TEAL);
+        c.text(27, 30, g.patient().name, WHITE);
+        c.right(164, 30, &format!("{} J.", g.patient().age), MINT);
+        for (i, w) in wrap(g.patient().complaint, 24).iter().enumerate() {
+            c.text(27, 53 + i as i32 * 11, w, PAPER);
+        }
+        c.dash(27, 80, 137, STEEL);
+        c.text(
+            27,
+            89,
+            if g.training() {
+                "Übungsfall"
+            } else if g.returning(g.c.cases).is_some() {
+                "Nachsorge   Ziel +12 $"
+            } else if g.file(g.c.cases) == crate::clinic::TRAUMA {
+                "Splitter-OP   Ziel +12 $"
+            } else if g.file(g.c.cases) == crate::clinic::ECHO {
+                "Echoambulanz   +12 $"
+            } else if g.vip() {
+                "VIP +52 $   Ziel +12 $"
+            } else if g.patient().sensitive {
+                "Empfindlich  Ziel +12 $"
+            } else {
+                "Zusatz  +12 $"
+            },
+            GOLD,
+        );
+        let goal = if g.training() {
+            "Sonde auf das Kreuz ziehen"
         } else {
-            "Zusatz  +12 $"
-        },
-        GOLD,
-    );
-    let goal = if g.training() {
-        "Sonde auf das Kreuz ziehen"
-    } else {
-        g.goal_text()
-    };
-    for (i, w) in wrap(goal, 23).iter().enumerate() {
-        c.text(27, 104 + i as i32 * 11, w, LIGHT);
+            g.goal_text()
+        };
+        for (i, w) in wrap(goal, 23).iter().enumerate() {
+            c.text(27, 104 + i as i32 * 11, w, LIGHT);
+        }
+        c.text(
+            27,
+            137,
+            if g.training() {
+                "Ohne Zeitlimit"
+            } else {
+                match g.order() {
+                    Some(task) => task.kind().label(),
+                    _ if g.is_film(g.c.cases) => "Röntgen erforderlich",
+                    _ if g.special().is_some() => "Sonde erforderlich",
+                    _ => "Befund mildert Schaden",
+                }
+            },
+            MINT,
+        );
     }
-    c.text(
-        27,
-        137,
-        if g.training() {
-            "Ohne Zeitlimit"
-        } else {
-            match g.order() {
-                Some(task) => task.kind().label(),
-                _ if g.is_film(g.c.cases) => "Röntgen erforderlich",
-                _ if g.special().is_some() => "Sonde erforderlich",
-                _ => "Befund mildert Schaden",
-            }
-        },
-        MINT,
-    );
 }
 
 pub fn wrap(s: &str, limit: usize) -> Vec<String> {

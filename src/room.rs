@@ -350,6 +350,8 @@ pub struct Response {
 
 pub const ARM: Vec2 = Vec2::new(319., 195.);
 pub struct Scene {
+    #[cfg(debug_assertions)]
+    pub debug_free: bool,
     pub room: Room,
     world: PhysicsWorld,
     items: Vec<Item>,
@@ -475,6 +477,8 @@ for (x, y, w, h) in [
             });
         }
         Self {
+            #[cfg(debug_assertions)]
+            debug_free: false,
             room,
             world,
             items,
@@ -559,6 +563,35 @@ for (x, y, w, h) in [
         }
     }
     fn hand(&mut self, h: Hand, out: &mut Response) {
+        #[cfg(debug_assertions)]
+        if self.debug_free {
+            if h.clicked && self.grip.is_none() {
+                if let Some(index) = self.hover(h.cursor) {
+                    let b = &self.world.bodies[self.items[index].id];
+                    self.grip = Some(Grab {
+                        index, local: h.cursor - xy(b.translation()), origin: h.cursor,
+                        previous: h.cursor, velocity: Vec2::ZERO, angle: rot(b),
+                        moved: true, age: 0.,
+                    });
+                }
+            }
+            if let Some(grab) = &self.grip {
+                let it = &self.items[grab.index];
+                let b = &mut self.world.bodies[it.id];
+                if h.cursor.x >= 0. && h.cursor.y >= 0. {
+                    b.set_translation(v(h.cursor - grab.local), true);
+                }
+                b.set_linvel(Vector::ZERO, true);
+                b.set_angvel(Vector::ZERO, true);
+                if !h.down {
+                    let pos = xy(b.translation());
+                    println!("PROP [{:?}] ({:?}, {}, {})  // center=({}, {}) rot={}",
+                        self.room, it.kind, pos.x, pos.y + it.kind.half().y, pos.x, pos.y, rot(b));
+                    self.grip = None;
+                }
+            }
+            return;
+        }
         let mouse = h.cursor.clamp(vec2(1., 1.), vec2(638., 347.));
         if h.clicked && self.grip.is_none() {
             if let Some(index) = self.hover(mouse) {
@@ -744,6 +777,8 @@ for (x, y, w, h) in [
             }
             self.previous = hand.down.then_some(input.cursor);
             self.hand(input, &mut out);
+            #[cfg(debug_assertions)]
+            if self.debug_free { continue; }
             for it in &mut self.items {
                 if it.broken {
                     continue;

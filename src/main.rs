@@ -1,4 +1,6 @@
-#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#[cfg(debug_assertions)]
+mod debug_drag;
 mod career;
 mod clinic;
 mod coach;
@@ -158,6 +160,32 @@ fn play(
     let p = pointer.unwrap_or(Vec2::splat(-100.));
     let mut clicked = mouse.just_pressed(MouseButton::Left);
     let key = |key| keys.just_pressed(key);
+    #[cfg(debug_assertions)]
+    let (debug_block, debug_static) = {
+        let g = &mut state.game;
+        if key(KeyCode::F9) {
+            g.release_input();
+            g.debug.toggle();
+        }
+        g.sync_debug_free();
+        let view = view::debug_view(g);
+        let loose = g.debug.active && g.free_room() && !g.settings && !g.help
+            && g.scene().is_some_and(|s| s.held().is_some() || s.hover(p).is_some());
+        let static_hit = if !loose || g.debug.dragging() {
+            g.debug.update(view, p, clicked, pointer.is_some() && mouse.pressed(MouseButton::Left))
+        } else { false };
+        if g.debug.active {
+            let step = if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) { 5 } else { 1 };
+            let dx = (key(KeyCode::ArrowRight) as i32 - key(KeyCode::ArrowLeft) as i32) * step;
+            let dy = (key(KeyCode::ArrowDown) as i32 - key(KeyCode::ArrowUp) as i32) * step;
+            if dx != 0 || dy != 0 { g.debug.nudge(dx, dy); }
+            if key(KeyCode::KeyP) { g.debug.print_all(); }
+            if key(KeyCode::Backspace) { g.debug.reset(); }
+        }
+        (loose || static_hit, static_hit)
+    };
+    #[cfg(debug_assertions)]
+    let key = |code| !debug_block && key(code);
     if key(KeyCode::KeyM) {
         state.muted = !state.muted;
     }
@@ -196,6 +224,10 @@ fn play(
                 || !matches!(state.game.page, game::Page::Computer | game::Page::Market)
         })
         .or_else(|| clicked.then_some(hover).flatten());
+    #[cfg(debug_assertions)]
+    let select = select.filter(|_| !debug_block);
+    #[cfg(debug_assertions)]
+    if debug_static { clicked = false; }
     if key(KeyCode::Escape) {
         state.game.escape();
         clicked = false;
@@ -237,6 +269,8 @@ fn play(
         window.mode = mode;
     }
     for scroll in wheel.read() {
+        #[cfg(debug_assertions)]
+        if state.game.debug.active { continue; }
         if !state.game.paused && !state.game.settings && !state.game.help {
             let lines = match scroll.unit {
                 MouseScrollUnit::Line => scroll.y,
@@ -247,12 +281,15 @@ fn play(
     }
     let turn = keys.pressed(KeyCode::KeyE) as i32 - keys.pressed(KeyCode::KeyQ) as i32;
     let cursor = view::world_cursor(&state.game, p);
+    let down = pointer.is_some() && mouse.pressed(MouseButton::Left);
+    #[cfg(debug_assertions)]
+    let down = down && !debug_static;
     state.game.tick(
         time.delta_secs(),
         table::Hand {
             cursor,
             clicked,
-            down: pointer.is_some() && mouse.pressed(MouseButton::Left),
+            down,
             pinch: mouse.pressed(MouseButton::Right) || keys.pressed(KeyCode::Space),
             turn: turn as f32,
         },
