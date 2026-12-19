@@ -710,6 +710,51 @@ fn caption(c: &mut Canvas, y: i32, label: &str, ink: Ink) {
     c.center(320, y + 7, label, ink, 1);
 }
 
+#[cfg(debug_assertions)]
+fn debug_overlay(c: &mut Canvas, g: &Game, p: Vec2) {
+    if g.debug.overlay {
+        if g.page != Work || g.overview {
+            if let Some(room) = g.location() {
+                for &(l, r, y) in crate::room::surfaces(room) {
+                    c.r(l, y, r - l, 2, CORAL);
+                }
+                if let Some(scene) = g.scene() {
+                    for (_, kind, at, _) in scene.objects() {
+                        let half = kind.half();
+                        let (x, y) = ((at.x - half.x).round() as i32, (at.y - half.y).round() as i32);
+                        let (w, h) = ((half.x * 2.).round() as i32, (half.y * 2.).round() as i32);
+                        c.line(x, y, x + w, y, MINT);
+                        c.line(x, y, x, y + h, MINT);
+                        c.line(x + w, y, x + w, y + h, MINT);
+                        c.line(x, y + h, x + w, y + h, MINT);
+                    }
+                }
+            }
+        }
+        if !g.paused && !matches!(g.page, Computer | Storage) {
+            let a = actions(g);
+            for (i, b) in a.iter().enumerate() {
+                let Button(x, y, w, h) = layout(g, i, a.len(), b.n);
+                c.line(x, y, x + w - 1, y, GOLD);
+                c.line(x, y, x, y + h - 1, GOLD);
+                c.line(x + w - 1, y, x + w - 1, y + h - 1, GOLD);
+                c.line(x, y + h - 1, x + w - 1, y + h - 1, GOLD);
+            }
+        }
+    }
+    if g.debug.active || g.debug.overlay {
+        let label = if g.page == Work && !g.overview {
+            let q = world_cursor(g, p);
+            format!("({},{}) OP({},{})", p.x.round() as i32, p.y.round() as i32,
+                q.x.round() as i32, q.y.round() as i32)
+        } else {
+            format!("({},{})", p.x.round() as i32, p.y.round() as i32)
+        };
+        c.r(500, 2, 138, 11, NIGHT);
+        c.text(502, 4, &label, GOLD);
+    }
+}
+
 pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
     c.euros(g.c.story.is_some() && !matches!(g.page, Title | Start | Replace));
     match g.location() {
@@ -733,6 +778,8 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
     }
     if g.settings {
         crate::options::settings(c, g, p, muted, t);
+        #[cfg(debug_assertions)]
+        debug_overlay(c, g, p);
         #[cfg(debug_assertions)]
         g.debug.draw(debug_view(g), c);
         return;
@@ -821,14 +868,14 @@ pub fn draw(c: &mut Canvas, g: &Game, p: Vec2, t: f32, muted: bool) {
             Office => office(c, g, t),
             Work => {}
             Diagnosis => diagnosis(c, g),
-            Bill => bill(c, g, p),
+            Bill => bill(c, g, p, t),
             Station => {
                 plate(c, p, 18, 297, 100, 24, "H   Greifer");
                 if !g.served {
                     plate(c, p, 521, 297, 100, 24, "R   Neustart");
                 }
             }
-            Report | Ledger => ledger(c, g, p),
+            Report | Ledger => ledger(c, g, p, t),
             Build => upgrade(c, g, p),
             Projects => projects(c, g, p, t),
         }
@@ -1527,7 +1574,51 @@ fn diagnosis(c: &mut Canvas, g: &Game) {
     );
 }
 
-fn bill(c: &mut Canvas, g: &Game, p: Vec2) {
+fn grade_style(grade: &str) -> (Ink, Ink, &'static str) {
+    match grade {
+        "A+" => (0x44f07a, 0x113823, "MEGA!"),
+        "A" => (MINT, 0x133830, "TOP!"),
+        "B" => (TEAL, 0x122d34, "GUT!"),
+        "C" => (GOLD, 0x362b12, "OKAY"),
+        "D" => (CORAL, 0x3b1f1c, "KNAPP"),
+        _ => (RUST, 0x3d1717, "OHJE"),
+    }
+}
+
+fn grade_stamp(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, grade: &str, praise: &str, t: f32) {
+    let (fg, bg, _) = grade_style(grade);
+    let top = matches!(grade, "A+" | "A");
+    let pulse = (t * 6.).sin();
+    let y = y + i32::from(top && pulse > 0.);
+    let border = if top && pulse > 0.5 { 0x8dffb0 } else { fg };
+    c.frame(x, y, w, h, border, bg);
+    c.frame(x + 1, y + 1, w - 2, h - 2, border, bg);
+    c.print(x + 8, y + (h - 14) / 2, grade, fg, 2);
+    c.text(x + 43, y + (h - 7) / 2, praise, fg);
+    if top {
+        for (i, (sx, sy)) in [(x + 4, y + 4), (x + w - 5, y + 4),
+            (x + 4, y + h - 5), (x + w - 5, y + h - 5)].into_iter().enumerate() {
+            c.cross(sx, sy, if (t * 5. + i as f32 * 1.7).sin() > 0. { 1 } else { 0 }, border);
+        }
+    }
+}
+
+fn animated_bar(c: &mut Canvas, x: i32, y: i32, w: i32, ratio: f32, fill: Ink, bg: Ink, shimmer: bool, t: f32) {
+    c.frame(x, y, w, 9, STEEL, bg);
+    let filled = ((w - 2) as f32 * ratio.clamp(0., 1.)).round() as i32;
+    c.r(x + 1, y + 1, filled, 7, fill);
+    if shimmer && filled > 0 {
+        let at = (t * 35.).rem_euclid((filled + 8) as f32) as i32 - 8;
+        let left = at.max(0);
+        let right = (at + 8).min(filled);
+        if right > left { c.r(x + 1 + left, y + 2, right - left, 2, 0x8dffb0); }
+    }
+}
+
+fn bill(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
+    let sat = g.satisfaction();
+    let grade = if g.failed { "F" } else if sat >= 95 { "A+" } else if sat >= 85 { "A" }
+        else if sat >= 75 { "B" } else if sat >= 65 { "C" } else { "D" };
     let n = hit(g, p).filter(|n| (1..=4).contains(n)).unwrap_or(1);
     let next = g.invoice(n);
     let mut forecast = next.clone();
@@ -1581,7 +1672,8 @@ fn bill(c: &mut Canvas, g: &Game, p: Vec2) {
     );
     c.dash(80, 202, 219, RULE);
     c.text(80, 211, "Zahlung jetzt", INK);
-    c.right(299, 211, &format!("+{} $", next.cash - g.c.cash), TEAL);
+    c.right(299, 211, &format!("+{} $", next.cash - g.c.cash),
+        if next.cash - g.c.cash >= 150 { 0x44f07a } else { TEAL });
     let paid = if g.express {
         g.express_cost()
     } else if g.xray {
@@ -1596,17 +1688,19 @@ fn bill(c: &mut Canvas, g: &Game, p: Vec2) {
     c.text(
         80,
         247,
-        &format!("Zufriedenheit  {} / 100", g.satisfaction()),
-        INK,
+        &format!("Zufriedenheit  {} / 100", sat),
+        if sat >= 90 { 0x44f07a } else { INK },
     );
-    c.bar(
+    animated_bar(c,
         80,
         261,
         218,
-        g.satisfaction() as f32 / 100.,
-        if g.satisfaction() < 70 { RUST } else { TEAL },
+        sat as f32 / 100.,
+        if sat >= 90 { 0x44f07a } else if sat >= 70 { TEAL } else if sat >= 50 { GOLD } else { CORAL },
         RULE,
+        sat >= 90, t,
     );
+    if sat == 100 { c.dot(294, 265, 1, if (t * 6.).sin() > 0. { WHITE } else { 0x44f07a }); }
     c.text(
         80,
         276,
@@ -1671,15 +1765,19 @@ fn bill(c: &mut Canvas, g: &Game, p: Vec2) {
         ),
         if danger || audit { CORAL } else { PAPER },
     );
+    grade_stamp(c, 472, 45, 104, 34, grade, grade_style(grade).2, t);
     let last = next.cases == 3 || next.rep == 0;
     let limit = next.risk_limit() as f32;
-    c.bar(
+    animated_bar(c,
         473,
         117,
         91,
         next.heat as f32 / limit,
-        if danger || audit { CORAL } else { GOLD },
+        if danger || audit || next.heat as f32 / limit >= 0.8 {
+            if (t * 5.).sin() > 0. { CORAL } else { RUST }
+        } else if next.heat as f32 / limit >= 0.5 { GOLD } else { MINT },
         SLATE,
+        false, t,
     );
     c.r(
         473 + (g.c.heat as f32 * 90. / limit).min(90.) as i32,
@@ -1771,7 +1869,7 @@ fn bill(c: &mut Canvas, g: &Game, p: Vec2) {
     }
 }
 
-fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
+fn ledger(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
     let s = &g.c;
     let done = g.page == Report;
     let mut final_day = s.clone();
@@ -1904,6 +2002,9 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
     c.dash(61, 229, 240, WOOD);
     let net_col = if net >= 0 { TEAL } else { RUST };
     c.frame(61, 235, 242, 18, net_col, PAPER);
+    if done && !s.lost() && !g.training() && net >= 150 {
+        c.frame(61, 235, 242, 18, if (t * 3.).sin() > 0. { 0x44f07a } else { TEAL }, PAPER);
+    }
     c.text(
         67,
         241,
@@ -1951,15 +2052,20 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
         2,
     );
     if done && !s.lost() && !g.training() {
-        let (verdict, verdict_col) = if s.complaints == 0 && net > 0 && s.successes >= 3 {
-            ("STARK", TEAL)
+        let grade = if s.complaints == 0 && s.successes >= 3 && s.progress.hits == 2 && net >= 150 {
+            "A+"
+        } else if s.complaints == 0 && net > 0 && s.successes >= 3 {
+            "A"
         } else if net >= 0 && s.complaints <= 1 {
-            ("SOLIDE", WOOD)
+            "B"
+        } else if net >= -50 && s.complaints <= 1 {
+            "C"
         } else {
-            ("KNAPP", RUST)
+            "D"
         };
-        c.frame(502, 41, 74, 19, verdict_col, PAPER);
-        c.center(539, 47, verdict, verdict_col, 1);
+        grade_stamp(c, 492, 37, 92, 29, grade, grade_style(grade).2, t);
+    } else if done && s.lost() {
+        grade_stamp(c, 492, 37, 92, 29, "F", "OHJE", t);
     }
     c.text(
         341,
@@ -1982,7 +2088,9 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
             &format!("{}/2    +{} $", s.progress.hits, s.progress.grant()),
             INK,
         );
-        c.bar(341, 110, 235, s.progress.hits as f32 / 2., TEAL, RULE);
+        animated_bar(c, 341, 110, 235, s.progress.hits as f32 / 2.,
+            if s.progress.hits >= 2 { 0x44f07a } else if s.progress.hits == 1 { GOLD } else { STEEL },
+            RULE, s.progress.hits >= 2, t);
         c.text(
             341,
             123,
@@ -2010,18 +2118,22 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
                     ),
                     if ok { TEAL } else { RUST },
                 );
-                c.bar(
+                animated_bar(c,
                     x,
                     157,
                     110,
                     story.standing[i] as f32 / 100.,
-                    if ok { TEAL } else { RUST },
+                    if story.standing[i] >= 60 { 0x44f07a }
+                    else if story.standing[i] >= 35 { GOLD }
+                    else if story.standing[i] < 30 && (t * 5.).sin() < 0. { RUST } else { CORAL },
                     RULE,
+                    story.standing[i] >= 60, t,
                 );
             }
             c.text(341, 177, "Schulden getilgt", WOOD);
             c.right(576, 177, &format!("{} / 10.000 €", 10000 - story.debt), INK);
-            c.bar(341, 190, 235, 1. - story.debt as f32 / 10000., TEAL, RULE);
+            animated_bar(c, 341, 190, 235, 1. - story.debt as f32 / 10000.,
+                0x44f07a, RULE, story.debt < 10000, t);
         } else {
             c.text(
                 341,
@@ -2035,13 +2147,14 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
                 &format!("Strafe {} $    Verdacht jetzt {}", fine, s.heat),
                 SLATE,
             );
-            c.bar(
+            animated_bar(c,
                 341,
                 188,
                 235,
                 s.heat as f32 / s.risk_limit() as f32,
                 RUST,
                 RULE,
+                false, t,
             );
         }
         let next = if let Some(patient) = g.tomorrow() {
@@ -2054,6 +2167,7 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
         };
         c.text(341, 209, &next, INK);
         let stars = s.progress.stars;
+        c.cross(581, 212, if (t * 4.).sin() > 0. { 2 } else { 1 }, GOLD);
         c.right(
             576,
             209,

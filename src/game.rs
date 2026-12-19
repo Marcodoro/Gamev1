@@ -371,7 +371,25 @@ impl Game {
     pub fn sync_debug_free(&mut self) {
         for scene in self.rooms.iter_mut().flatten() {
             scene.debug_free = self.debug.active;
+            scene.debug_telemetry = self.debug.telemetry;
         }
+    }
+    #[cfg(debug_assertions)]
+    pub fn debug_load(&mut self, c: Career) {
+        self.release_input();
+        self.c = c;
+        self.page = Desk;
+        self.parked = None;
+        self.table = None;
+        self.counter = None;
+        self.rooms = Default::default();
+        self.refresh_storage();
+        self.enter();
+        self.sync_debug_free();
+    }
+    #[cfg(debug_assertions)]
+    pub fn debug_refresh_storage(&mut self) {
+        self.refresh_storage();
     }
     fn room_seed(&self) -> u32 {
         if self.c.seed == 0 {
@@ -560,6 +578,8 @@ impl Game {
         #[cfg(debug_assertions)]
         { s.debug_free = self.debug.active; }
         let was_held = s.held();
+        #[cfg(debug_assertions)]
+        let dt = if self.debug.slow_mo { dt * 0.2 } else { dt };
         let response = s.update(dt, h);
         if was_held.is_none() && s.held().is_some() {
             self.notice_secs = 0.;
@@ -1991,7 +2011,11 @@ impl Game {
         if hand.clicked {
             self.click = Some(hand.cursor);
         }
-        self.accumulated += dt.min(0.10);
+        #[cfg(debug_assertions)]
+        let physics_dt = if self.debug.slow_mo { dt * 0.2 } else { dt };
+        #[cfg(not(debug_assertions))]
+        let physics_dt = dt;
+        self.accumulated += physics_dt.min(0.10);
         while self.accumulated >= DT && self.page == Work {
             self.accumulated -= DT;
             let mut input = hand;

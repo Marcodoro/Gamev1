@@ -9,6 +9,9 @@ pub struct Handle {
 }
 pub struct DebugDrag {
     pub active: bool,
+    pub overlay: bool,
+    pub slow_mo: bool,
+    pub telemetry: bool,
     pub selected: Option<usize>,
     dragging: Option<(&'static str, Vec2, (i32, i32))>,
     handles: [Handle; 7],
@@ -27,10 +30,22 @@ impl Default for DebugDrag {
         ].map(|(id, room, base)| Handle {
             id, room, base, offset: (0, 0),
         });
-        Self { active: false, selected: None, dragging: None, handles }
+        Self { active: false, overlay: false, slow_mo: false, telemetry: false, selected: None, dragging: None, handles }
     }
 }
 impl DebugDrag {
+    pub fn toggle_overlay(&mut self) {
+        self.overlay = !self.overlay;
+        println!("DEBUG overlay={}", self.overlay);
+    }
+    pub fn toggle_slow_mo(&mut self) {
+        self.slow_mo = !self.slow_mo;
+        println!("DEBUG slow_mo={}", self.slow_mo);
+    }
+    pub fn toggle_telemetry(&mut self) {
+        self.telemetry = !self.telemetry;
+        println!("DEBUG telemetry={}", self.telemetry);
+    }
     pub fn toggle(&mut self) {
         if self.dragging.take().is_some() { self.print_selected(); }
         self.active = !self.active;

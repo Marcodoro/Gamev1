@@ -352,6 +352,8 @@ pub const ARM: Vec2 = Vec2::new(319., 195.);
 pub struct Scene {
     #[cfg(debug_assertions)]
     pub debug_free: bool,
+    #[cfg(debug_assertions)]
+    pub debug_telemetry: bool,
     pub room: Room,
     world: PhysicsWorld,
     items: Vec<Item>,
@@ -479,6 +481,8 @@ for (x, y, w, h) in [
         Self {
             #[cfg(debug_assertions)]
             debug_free: false,
+            #[cfg(debug_assertions)]
+            debug_telemetry: false,
             room,
             world,
             items,
@@ -801,6 +805,10 @@ for (x, y, w, h) in [
                     .map(|pair| pair.total_impulse_magnitude())
                     .fold(0., f32::max);
                 let hit = impulse * SCALE / it.kind.mass_in(self.room);
+                #[cfg(debug_assertions)]
+                if self.debug_telemetry && hit > 100. {
+                    println!("HIT {:?} speed={:.0} impulse={:.0}/limit={:.0}", it.kind, it.speed, hit, it.kind.limit());
+                }
                 if hit < 52. {
                     continue;
                 }

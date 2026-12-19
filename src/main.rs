@@ -167,6 +167,23 @@ fn play(
             g.release_input();
             g.debug.toggle();
         }
+        if key(KeyCode::F10) { g.debug.toggle_overlay(); }
+        if key(KeyCode::F11) { g.debug.toggle_slow_mo(); }
+        let slot = std::path::Path::new("debug_slot.txt");
+        if key(KeyCode::F5) {
+            match g.c.save(slot) {
+                Ok(()) => println!("DEBUG saved {}", slot.display()),
+                Err(e) => println!("DEBUG save error: {e}"),
+            }
+        }
+        if key(KeyCode::F8) {
+            if let Some(c) = crate::career::Career::load(slot) {
+                g.debug_load(c);
+                println!("DEBUG loaded {}", slot.display());
+            } else {
+                println!("DEBUG load missing or invalid: {}", slot.display());
+            }
+        }
         g.sync_debug_free();
         let view = view::debug_view(g);
         let loose = g.debug.active && g.free_room() && !g.settings && !g.help
@@ -175,6 +192,29 @@ fn play(
             g.debug.update(view, p, clicked, pointer.is_some() && mouse.pressed(MouseButton::Left))
         } else { false };
         if g.debug.active {
+            if key(KeyCode::KeyT) {
+                g.debug.toggle_telemetry();
+                g.sync_debug_free();
+            }
+            if key(KeyCode::KeyC) { g.c.cash += 500; println!("DEBUG cash={}", g.c.cash); }
+            if key(KeyCode::KeyV) { g.c.progress.stars += 1; println!("DEBUG stars={}", g.c.progress.stars); }
+            if key(KeyCode::KeyU) { g.c.heat = (g.c.heat + 20).min(100); println!("DEBUG heat={}", g.c.heat); }
+            if key(KeyCode::KeyJ) { g.c.complaints += 1; println!("DEBUG complaints={}", g.c.complaints); }
+            if key(KeyCode::KeyX) {
+                if let Some(l) = &mut g.c.stock.slots[0] { l.until = g.c.day - 1; }
+                g.debug_refresh_storage();
+                println!("DEBUG slot0={:?}", g.c.stock.slots[0].as_ref().map(|l| l.until));
+            }
+            if key(KeyCode::KeyL) {
+                if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
+                    for level in &mut g.c.levels { *level = (*level).max(1); }
+                    println!("DEBUG levels={:?}", g.c.levels);
+                } else {
+                    g.c.rack = !g.c.rack;
+                    g.debug_refresh_storage();
+                    println!("DEBUG rack={}", g.c.rack);
+                }
+            }
             let step = if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) { 5 } else { 1 };
             let dx = (key(KeyCode::ArrowRight) as i32 - key(KeyCode::ArrowLeft) as i32) * step;
             let dy = (key(KeyCode::ArrowDown) as i32 - key(KeyCode::ArrowUp) as i32) * step;
