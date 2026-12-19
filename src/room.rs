@@ -177,19 +177,19 @@ impl Kind {
     }
     // Grip, bounce and air drag are separate. A heavy instrument keeps its
     // momentum in flight but still brakes on the felt and wooden worktops.
-    fn handling(self, station: bool) -> (f32, f32, f32, f32) {
+fn handling(self, station: bool) -> (f32, f32, f32, f32) {
         if self == Ball && !station {
             return (0.81, 0.89, 0.31, 1.25);
         }
         if self == Ice {
-            return (0.54, 0.08, 0.55, 2.1);
+            return (0.72, 0.04, 0.65, 2.6);
         }
         match self.material() {
-            Material::Glass => (0.87, 0.13, 0.52, 2.45),
-            Material::Metal => (0.84, 0.085, 0.40, 2.05),
-            Material::Wood => (1.02, 0.095, 0.60, 2.55),
-            Material::Plastic => (0.97, 0.12, 0.64, 2.85),
-            Material::Paper => (1.16, 0.025, 1.18, 4.2),
+            Material::Glass => (1.45, 0.05, 0.65, 3.2),
+            Material::Metal => (1.50, 0.03, 0.55, 2.9),
+            Material::Wood => (1.70, 0.04, 0.75, 3.4),
+            Material::Plastic => (1.60, 0.04, 0.80, 3.6),
+            Material::Paper => (1.85, 0.01, 1.35, 5.0),
         }
     }
     fn limit(self) -> f32 {
@@ -392,17 +392,18 @@ impl Scene {
         };
         world.integration_parameters.dt = DT;
         world.integration_parameters.max_ccd_substeps = 3;
-        for (x, y, w, h) in [
+for (x, y, w, h) in [
             (-7., 180., 8., 200.),
             (647., 180., 8., 200.),
             (320., if station { 77. } else { -7. }, 330., 8.),
             (320., 358., 330., 10.),
         ] {
+            let floor = y > 300.;
             world.insert_collider(
                 ColliderBuilder::cuboid(w / SCALE, h / SCALE, 2.)
                     .translation(v(vec2(x, y)))
-                    .friction(1.02)
-                    .restitution(if y > 300. { 0.06 } else { 0.22 }),
+                    .friction(if floor { 1.85 } else { 1.25 })
+                    .restitution(if floor { 0.0 } else { 0.12 }),
                 None,
             );
         }
@@ -417,12 +418,13 @@ impl Scene {
                 ColliderBuilder::cuboid((r - l) as f32 / 64., 0.105, 1.)
                     .translation(v(vec2((l + r) as f32 * 0.5, y as f32 + 3.36)))
                     .friction(match room {
-                        Room::Study if y == 250 => 1.2,
-                        Room::Study => 1.02,
-                        Room::Station => 1.05,
-                        Room::Op => 0.91,
-                        _ => 0.98,
+                        Room::Study if y == 250 => 1.9,
+                        Room::Study => 1.6,
+                        Room::Station => 1.8,
+                        Room::Op => 1.5,
+                        _ => 1.6,
                     })
+                    .restitution(0.0)
                     .collision_groups(groups),
                 None,
             );

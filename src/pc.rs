@@ -510,6 +510,8 @@ fn orders(c: &mut Canvas, g: &Game, p: Vec2, shady: bool) {
     let s = &g.c;
     let kind = CATALOG[g.pc.selected];
     let (lot, price) = s.offer_pack(kind, shady);
+    let legal_price = s.offer_pack(kind, false).1;
+    let saved = legal_price - price;
     for (i, k) in CATALOG.iter().enumerate() {
         button(
             c,
@@ -538,37 +540,34 @@ fn orders(c: &mut Canvas, g: &Game, p: Vec2, shady: bool) {
     c.right(
         562,
         88,
-        if shady { "Nachtware" } else { "Klinikbedarf" },
-        if shady { RUST } else { SLATE },
+        if shady { "Schwarzmarkt" } else { "Legal" },
+        if shady { RUST } else { TEAL },
     );
-    for (i, line) in crate::rooms::wrap(kind.effect(), 51).iter().enumerate() {
-        c.text(249, 110 + 13 * i as i32, line, INK);
+    for (i, line) in crate::rooms::wrap(kind.effect(), 48).iter().enumerate() {
+        c.text(249, 109 + 13 * i as i32, line, INK);
     }
-    c.dash(249, 141, 314, STEEL);
+    c.dash(249, 138, 314, STEEL);
     let patient =
         (s.cases..6).find(|&slot| (g.available(slot) || slot == s.cases) && g.suits(slot, kind));
     let note = patient.map_or_else(
-        || "Kein passender Fall in Sicht.".to_owned(),
-        |slot| format!("Passend für   {}", g.name(slot)),
+        || "Kein passender Patient in Sicht.".to_owned(),
+        |slot| format!("Für Patient:   {} (passt!)", g.name(slot)),
     );
-    c.text(249, 153, &note, TEAL);
+    c.text(249, 148, &note, if patient.is_some() { TEAL } else { SLATE });
     c.text(
         249,
-        172,
+        165,
         &if shady {
-            format!(
-                "Nur heute   /   Klinikpreis {} $",
-                s.offer_pack(kind, false).1
-            )
+            format!("Sparst {saved} $ (Legal: {legal_price} $) / Nur heute")
         } else {
-            format!("Gültig bis Nacht {}   /   geprüft", lot.until)
+            format!("Hält bis Nacht {} / Geprüft", lot.until)
         },
         INK,
     );
     c.text(
         249,
-        191,
-        &format!("Kasse danach    {} $", s.cash - price),
+        182,
+        &format!("Kasse danach:   {} $", s.cash - price),
         INK,
     );
     if shady {
@@ -576,27 +575,25 @@ fn orders(c: &mut Canvas, g: &Game, p: Vec2, shady: bool) {
         let after = (s.heat + risk).min(if s.story.is_some() { 100 } else { 200 });
         c.text(
             249,
-            210,
-            &format!(
-                "Verdacht +{risk}   /   danach {after} von {}",
-                s.risk_limit()
-            ),
+            199,
+            &format!("Verdacht +{risk}  ->  {after} von {}", s.risk_limit()),
             RUST,
         );
-        if after >= s.risk_limit() {
-            c.text(
-                249,
-                225,
-                if s.story.is_some() {
-                    "Zu riskant. Lieferant lehnt ab."
-                } else {
-                    "Prüfung und Strafe am Morgen möglich!"
-                },
-                RUST,
-            );
-        }
+        let warn = if after >= s.risk_limit() {
+            if s.story.is_some() {
+                "Zu riskant. Lieferant lehnt ab."
+            } else {
+                "Achtung: Ab Limit droht Razzia / Strafe!"
+            }
+        } else if s.story.is_some() {
+            "Ab 100 Verdacht schließt die Klinik!"
+        } else {
+            "Ab Limit droht Prüfung und Strafe."
+        };
+        c.text(249, 216, warn, RUST);
     } else {
-        c.text(249, 210, "Kein zusätzlicher Verdacht", TEAL);
+        c.text(249, 199, "Kein Verdacht (+0)", TEAL);
+        c.text(249, 216, "Sicher & länger haltbar im Lager.", SLATE);
     }
     let block = s.order_block(price, shady);
     let label = block
@@ -616,7 +613,6 @@ fn orders(c: &mut Canvas, g: &Game, p: Vec2, shady: bool) {
         },
     );
 }
-
 enum Link {
     Open(App),
     Stock,

@@ -160,7 +160,7 @@ impl Career {
             return (
                 "Kühlregal",
                 if self.rack { 0 } else { 72 },
-                "Vier Fächer. Neue Klinikware hält eine Nacht länger.",
+                "4 Fächer. Klinikware hält +1 Nacht.",
             );
         }
         let level = self.levels[i] as usize;
@@ -168,41 +168,41 @@ impl Career {
             (
                 "Ruheraum",
                 [
-                    (110, "Alle Patienten bekommen 5 Zufriedenheit"),
-                    (230, "15 Sekunden mehr Zeit pro Fall"),
-                    (410, "Gelöste Station schützt vor Zeitabzug"),
+                    (110, "+5 Zufriedenheit (132 $ Nachsorge)"),
+                    (230, "+15 s Zeit pro Fall (weniger Stress)"),
+                    (410, "Station schützt voll vor Zeitabzug"),
                 ],
             ),
             (
                 "Depot",
                 [
-                    (90, "Echoambulanz öffnen. Befunde 6 $ günstiger"),
-                    (210, "Röntgen ohne Aufpreis"),
-                    (435, "Erste Untersuchung der Nacht gratis"),
+                    (90, "Echoambulanz (138 $) + Befund -6 $"),
+                    (210, "Röntgen gratis (spart bis 18 $)"),
+                    (435, "Erster Befund pro Nacht gratis"),
                 ],
             ),
             (
                 "Werkstatt",
                 [
-                    (125, "Splitter-OP mit Sogablage. Bruch nur 1 $"),
-                    (245, "Erster Stoß im Fall kostet keine Stabilität"),
-                    (420, "Alle Reparaturen kostenlos"),
+                    (125, "Splitter-OP (168 $) + Sog, Bruch 1 $"),
+                    (245, "1. Fehler im OP ohne Stabilitätsabzug"),
+                    (420, "Alle Reparaturen komplett gratis (0 $)"),
                 ],
             ),
             (
                 "Station",
                 [
-                    (150, "Stationsprämie steigt um 6 $"),
-                    (265, "Ein Extra auf dem Nachttisch erlaubt"),
-                    (460, "Paketwaage akzeptiert auch 1 kg mehr"),
+                    (150, "+6 $ Prämie bei jeder Station"),
+                    (265, "+1 Extra erlaubt (leichtere Pflege)"),
+                    (460, "Waage toleriert +1 kg mehr"),
                 ],
             ),
             (
                 "Sekretariat",
                 [
-                    (130, "Regulär abrechnen senkt Verdacht um 10"),
-                    (250, "Beschwerden für 9 $ klären"),
-                    (475, "Mias Nachtdienst wird voll bezuschusst"),
+                    (130, "Regulär abrechnen: -10 Verdacht"),
+                    (250, "Beschwerden klären nur 9 statt 18 $"),
+                    (475, "Mia gratis (spart 42 $ je Nacht)"),
                 ],
             ),
         ][i];
@@ -211,7 +211,7 @@ impl Career {
             .copied()
             .unwrap_or((0, "Alle Vorteile aktiv"));
         let desc = if self.story.is_some() && i == 4 && level == 0 {
-            "PC-Revision + regulär -10 Verdacht"
+            "Revision (-15) + regulär -10 Verdacht"
         } else {
             desc
         };

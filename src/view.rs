@@ -2112,17 +2112,16 @@ fn ledger(c: &mut Canvas, g: &Game, p: Vec2) {
             if s.lost() { RUST } else { TEAL },
             1,
         );
-    } else {
-        c.text(
-            341,
-            88,
-            if g.training() {
-                "Einen Ausbau wählen"
-            } else {
-                "Bauplan mit 15 Stufen"
-            },
-            TEAL,
-        );
+        } else {
+        let total_levels: u8 = s.levels.iter().sum();
+        let header = if g.training() {
+            "Einen Ausbau wählen".to_owned()
+        } else if s.levels[2] == 0 {
+            format!("Ausgebaut: {total_levels}/15  (auch Werkstatt 168 $)")
+        } else {
+            format!("Ausgebaut: {total_levels}/15  /  5 Abteilungen")
+        };
+        c.text(341, 88, &header, TEAL);
         c.text(342, 129, s.offer(0).2, INK);
         c.text(342, 173, s.offer(1).2, INK);
         c.dash(340, 188, 234, STEEL);

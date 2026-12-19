@@ -20,11 +20,13 @@ impl Supply {
             Self::Frost => "Frostkern",
         }
     }
-    pub fn effect(self) -> &'static str {
+pub fn effect(self) -> &'static str {
         match self {
-            Self::Film => "Sonde an Punkt 1 hält beide Signale fest. Vollbefund mit einem Griff.",
+            Self::Film => {
+                "OP-Hilfe: Sonde nur 1x halten. Misst beide Signale und gibt 1 Fehler frei."
+            }
             Self::Frost => {
-                "Beide Stellen kühlen, ohne ans Eisfach zu müssen. Bleibt bei Doppelpack übrig."
+                "OP-Hilfe: 2x kühlen ohne Eisfach-Gang. Bleibt bei Doppelpack übrig."
             }
         }
     }
@@ -271,7 +273,7 @@ impl Game {
     }
 }
 
-pub const NIGHT_RISK: i32 = 22;
+pub const NIGHT_RISK: i32 = 10;
 pub const CATALOG: [Supply; 2] = [Supply::Film, Supply::Frost];
 impl Career {
     pub fn offer_pack(&self, kind: Supply, shady: bool) -> (Lot, i32) {
@@ -282,7 +284,7 @@ impl Career {
                     shady,
                     until: self.day,
                 },
-                if kind == Supply::Film { 5 } else { 3 },
+                if kind == Supply::Film { 6 } else { 5 },
             );
         }
         (
@@ -292,8 +294,8 @@ impl Career {
                 until: self.day + 1 + i32::from(self.rack),
             },
             match kind {
-                Supply::Film => 14,
-                Supply::Frost => 10,
+                Supply::Film => 38,
+                Supply::Frost => 28,
             },
         )
     }
