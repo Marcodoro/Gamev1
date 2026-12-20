@@ -47,11 +47,16 @@ struct Compiling(bool);
 #[derive(Resource, Default)]
 pub struct Mode {
     active: bool,
-    loaded: bool,
+    pub(crate) loaded: bool,
+    menu: ui::MenuState,
     panel: Option<Panel>,
 }
 
 impl Mode {
+    fn playing(&self) -> bool {
+        self.active && self.menu == ui::MenuState::Hidden
+    }
+
     pub fn active(&self) -> bool {
         self.active
     }
@@ -79,15 +84,18 @@ impl Plugin for OpRoomPlugin {
             .add_systems(Startup, setup)
             .add_systems(PreUpdate, switch.after(InputSystems))
             .add_systems(Update, resize)
-            .add_systems(Update, (camera::navigate, cases::prepare, interact, sync_models,
-                cases::refresh, ui::update, scene::highlight, cache_view)
+            .add_systems(Update, (camera::navigate,
+                (cases::prepare, interact, sync_models, ui::update).chain().run_if(playing),
+                cases::refresh, ui::menu, scene::highlight, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
         #[cfg(debug_assertions)]
-        app.add_systems(Update, ui::fps.run_if(|mode: Res<Mode>| mode.active()))
+        app.add_systems(Update, ui::fps.run_if(playing))
             .add_systems(Update, scene::adjust_table.before(camera::navigate)
-            .run_if(|mode: Res<Mode>| mode.active()));
+                .run_if(playing));
     }
 }
+
+fn playing(mode: Res<Mode>) -> bool { mode.playing() }
 
 fn target_size(window: Vec2) -> UVec2 {
     let width = (window.x * HEIGHT as f32 / window.y.max(1.)).round();
@@ -197,31 +205,65 @@ fn switch(
     mut cameras: Query<(&mut Camera, Has<OpCamera>), Or<(With<GameCamera>, With<OpCamera>)>>,
     mut roots: Query<&mut Visibility, With<OpRoot>>,
 ) {
-    if !window.focused || clinic.loading.is_some() {
+    use ui::{MenuAction, MenuState};
+    if clinic.smoke { return; }
+    let toggle = cfg!(debug_assertions) && keys.just_pressed(KeyCode::F7);
+    let click = mouse.just_pressed(MouseButton::Left);
+    let escape = keys.just_pressed(KeyCode::Escape);
+    let back = mode.playing() && ((escape && !rig.zoomed() && rig.locked())
+        || (click && ui::button_at(window.cursor_position(), &rig, work.case.done()) == Some(ui::Button::Back)));
+    if !mode.loaded {
+        if let Some(loader) = &clinic.loading {
+            if !loader.is_finished() { return; }
+            clinic.game = clinic.loading.take().unwrap().join().expect("load clinic");
+        }
+        scene::spawn(&mut commands, &assets, rooms.get(Room3d::Op));
+        mode.loaded = true;
+        mode.active = true;
+        mode.menu = MenuState::Main;
+        work.enter(&clinic.game);
+    } else if !window.focused {
         return;
-    }
-    let toggle = keys.just_pressed(KeyCode::F7);
-    let back = mode.active() && mouse.just_pressed(MouseButton::Left)
-        && ui::button_at(window.cursor_position(), &rig, work.case.done()) == Some(ui::Button::Back);
-    if mode.in_panel() {
+    } else if mode.in_panel() {
         if !toggle && matches!(clinic.game.page, Page::Computer | Page::Storage | Page::Market) {
             return;
         }
         mode.panel.take().unwrap().close(&mut clinic.game, &mut work);
         mode.active = !toggle;
         rig.enter(Room3d::Office);
-    } else if (toggle || back) && mode.active {
+    } else if toggle && mode.active {
         mode.active = false;
+        mode.menu = MenuState::Hidden;
         work.bench.release();
         work.bench.drop_floor();
     } else if toggle {
         mode.active = true;
         *rig = Rig::default();
         work.enter(&clinic.game);
-        // Load once, on first entry. The 2D game doesn't need the glTF to start.
-        if !mode.loaded {
-            scene::spawn(&mut commands, &assets, rooms.get(Room3d::Op));
-            mode.loaded = true;
+    } else if back {
+        work.bench.release();
+        work.bench.drop_floor();
+        rig.enter(Room3d::Op);
+        mode.menu = MenuState::Main;
+    } else if mode.menu != MenuState::Hidden {
+        let action = if escape && mode.menu == MenuState::Settings {
+            Some(MenuAction::Back)
+        } else if click {
+            ui::menu_hit(&window, mode.menu)
+        } else { None };
+        match action {
+            Some(MenuAction::Enter(room)) => {
+                rig.enter(room);
+                mode.menu = MenuState::Hidden;
+            }
+            Some(MenuAction::Settings) => mode.menu = MenuState::Settings,
+            Some(MenuAction::Back) => mode.menu = MenuState::Main,
+            Some(MenuAction::Window) => {
+                let game = &mut clinic.game;
+                game.prefs.fullscreen = !game.prefs.fullscreen;
+                game.options_error = !game.prefs.save(game.path.as_deref());
+            }
+            None => return,
         }
     } else if mode.active && let Some(action) = rig.pending.take() {
         work.bench.drop_floor();

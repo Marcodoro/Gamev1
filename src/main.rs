@@ -80,7 +80,7 @@ fn main() -> AppExit {
                 .set(ImagePlugin::default_nearest())
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "Complications   /   St. Klemm".into(),
+                        title: "Minor Complications".into(),
                         resolution: WindowResolution::new(1280, 720)
                             .with_scale_factor_override(1.0),
                         present_mode: PresentMode::AutoVsync,
@@ -97,7 +97,8 @@ fn main() -> AppExit {
 }
 
 fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    commands.spawn((Camera2d, op3d::GameCamera));
+    let smoke = std::env::args().any(|a| a == "--smoke-test");
+    commands.spawn((Camera2d, op3d::GameCamera, Camera { is_active: smoke, ..default() }));
     let image = images.add(Image::new_fill(
         Extent3d {
             width: W as u32,
@@ -110,7 +111,6 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     ));
     commands.spawn(Sprite::from_image(image.clone()));
-    let smoke = std::env::args().any(|a| a == "--smoke-test");
     let path = std::env::current_exe()
         .map(|p| p.with_file_name("st-klemm.sav"))
         .unwrap_or_else(|_| "st-klemm.sav".into());
@@ -144,7 +144,9 @@ fn play(
     mut state: ResMut<Clinic>,
     mut images: ResMut<Assets<Image>>,
 ) {
+    if !state.smoke && !op.loaded { return; }
     if op.active() || (op.is_changed() && !op.is_added()) {
+        if op.active() { apply_window_mode(&mut window, state.game.prefs.fullscreen); }
         if op.is_changed() {
             state.game.release_input();
             state.hover = None;
@@ -323,14 +325,7 @@ fn play(
         state.game.choose(n);
         clicked = false;
     }
-    let mode = if state.game.prefs.fullscreen {
-        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
-    } else {
-        WindowMode::Windowed
-    };
-    if window.mode != mode {
-        window.mode = mode;
-    }
+    apply_window_mode(&mut window, state.game.prefs.fullscreen);
     for scroll in wheel.read() {
         #[cfg(debug_assertions)]
         if state.game.debug.active { continue; }
@@ -462,6 +457,15 @@ fn smoke_test(
             });
         }
     }
+}
+
+fn apply_window_mode(window: &mut Window, fullscreen: bool) {
+    let mode = if fullscreen {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    } else {
+        WindowMode::Windowed
+    };
+    if window.mode != mode { window.mode = mode; }
 }
 
 fn beeps(mut state: ResMut<Clinic>, mut sounds: ResMut<Assets<Cue>>, mut commands: Commands) {

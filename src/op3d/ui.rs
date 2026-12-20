@@ -12,6 +12,73 @@ const CELL_W: f32 = 152.;
 const CELL_H: f32 = 56.;
 const GUTTER: f32 = 4.;
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MenuState { #[default] Hidden, Main, Settings }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MenuAction { Enter(Room3d), Settings, Window, Back }
+
+impl MenuState {
+    fn actions(self) -> &'static [MenuAction] {
+        use MenuAction::*;
+        match self {
+            Self::Hidden => &[],
+            Self::Main => &[Enter(Room3d::Office), Enter(Room3d::Op), Settings],
+            Self::Settings => &[Window, Back],
+        }
+    }
+}
+
+const INSET: f32 = 24.;
+const ROW_WIDTH: f32 = 216.;
+const ROW_HEIGHT: f32 = 40.;
+const STACK: f32 = ROW_HEIGHT * 3. + GAP * 2.;
+
+pub(super) fn menu_hit(window: &Window, state: MenuState) -> Option<MenuAction> {
+    let p = window.cursor_position()? - vec2(INSET, window.height() - INSET - STACK);
+    state.actions().iter().copied().enumerate().find_map(|(i, action)| {
+        let y = i as f32 * (ROW_HEIGHT + GAP);
+        Rect::new(0., y, ROW_WIDTH, y + ROW_HEIGHT).contains(p).then_some(action)
+    })
+}
+
+#[derive(Component)]
+pub(super) struct MenuRow(usize);
+
+#[derive(Component)]
+pub(super) struct Layer { menu: bool }
+
+pub(super) fn menu(
+    mode: Res<super::Mode>, clinic: Res<Clinic>, window: Single<&Window>,
+    mut layers: Query<(&Layer, &mut Node)>,
+    mut rows: Query<(&MenuRow, &mut Text, &mut BackgroundColor, &mut Node), Without<Layer>>,
+) {
+    let open = mode.menu != MenuState::Hidden;
+    for (layer, mut node) in &mut layers {
+        let display = if layer.menu == open { Display::Flex } else { Display::None };
+        if node.display != display { node.display = display; }
+    }
+    if !open { return; }
+    let hot = menu_hit(&window, mode.menu);
+    for (row, mut text, mut bg, mut node) in &mut rows {
+        let Some(&action) = mode.menu.actions().get(row.0) else {
+            if node.display != Display::None { node.display = Display::None; }
+            continue;
+        };
+        if node.display != Display::Flex { node.display = Display::Flex; }
+        let label = match action {
+            MenuAction::Enter(Room3d::Office) => "OFFICE ROOM",
+            MenuAction::Enter(Room3d::Op) => "OP ROOM",
+            MenuAction::Settings => "SETTINGS",
+            MenuAction::Window if clinic.game.prefs.fullscreen => "WINDOW: FULLSCREEN",
+            MenuAction::Window => "WINDOW: WINDOWED",
+            MenuAction::Back => "BACK",
+        };
+        if text.0 != label { text.0 = label.into(); }
+        bg.set_if_neq(BackgroundColor(if Some(action) == hot { TEAL } else { CHARCOAL }));
+    }
+}
+
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Button {
     Back,
@@ -89,11 +156,39 @@ fn euro(images: &mut Assets<Image>) -> InlineImage {
 pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Image>, images: &mut Assets<Image>) {
     let font = TextFont::from_font_size(FontSize::Px(14.));
     let currency = euro(images);
-    let root = commands.spawn((
+    let backdrop = commands.spawn((
         OpRoot,
         UiTargetCamera(display),
         Visibility::Hidden,
         ImageNode { image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) },
+        Node { width: percent(100), height: percent(100), ..default() },
+    )).id();
+    let stack = commands.spawn((
+        ChildOf(backdrop), Layer { menu: true },
+        Node {
+            position_type: PositionType::Absolute, left: px(INSET), bottom: px(INSET),
+            width: px(ROW_WIDTH), height: px(STACK), ..default()
+        },
+    )).id();
+    commands.spawn((
+        ChildOf(stack), Text::new("MINOR\nCOMPLICATIONS"), TextColor(INK),
+        TextFont::from_font_size(FontSize::Px(32.)),
+        Node { position_type: PositionType::Absolute, left: px(0), bottom: px(STACK + MARGIN),
+            width: px(320), ..default() },
+    ));
+    for i in 0..3 {
+        commands.spawn((
+            ChildOf(stack), MenuRow(i), Text::new(""), font.clone(), TextColor(INK),
+            BackgroundColor(CHARCOAL),
+            Node {
+                position_type: PositionType::Absolute, top: px(i as f32 * (ROW_HEIGHT + GAP)),
+                left: px(0), width: px(ROW_WIDTH), height: px(ROW_HEIGHT),
+                padding: UiRect::axes(px(MARGIN), px(12)), ..default()
+            },
+        ));
+    }
+    let root = commands.spawn((
+        ChildOf(backdrop), Layer { menu: false },
         Node {
             width: percent(100),
             height: percent(100),

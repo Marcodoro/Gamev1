@@ -209,7 +209,7 @@ pub(super) fn navigate(
         work.bench.drop_floor();
     }
 
-    if !mode.is_changed() && window.focused {
+    if mode.menu == ui::MenuState::Hidden && !mode.is_changed() && window.focused {
         #[cfg(debug_assertions)]
         for (key, station) in [
             (KeyCode::Digit1, Station::Overview),

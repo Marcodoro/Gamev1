@@ -4,14 +4,12 @@
 
 - Done — locked 3D room, grounded props, shadowed lamps, pixel film, picking, glides, minimal HUD and 2D input isolation.
 - Source `src/stuff/OPSaal.glb` → `assets/models/OPSaal.glb`. Compiled into the EXE as `embedded://models/OPSaal.glb`. Rebuild after re-export.
-- Scene 0 is an entire flat room. `WorldAssetRoot` loads on first F7. `WorldInstanceReady` groups the authored nodes once.
+- Scene 0 is an entire flat room. `WorldAssetRoot` loads at boot. `WorldInstanceReady` groups the authored nodes once.
 - Kept the table, prep drape/frame, stool, monitor cart and booms. Replaced the shell, sign and tiny LEDs. Omitted duplicate arm and loose wheels.
 - `scene.rs` uses OP_TABLE_OFFSET = Vec3::ZERO, OP_TABLE_SCALE = 0.30, OP_TABLE_ROT_Y = -FRAC_PI_2 radians.
 - Printed table AABB (min, max, size) = ([-1.1255, 0.0000, -0.3751], [1.1255, 1.1945, 0.3751], [2.2511, 1.1945, 0.7502]).
 - Grounding subtracts the table mesh bounds' horizontal center and minimum Y before applying the placement transform.
-- New files in `src/op3d/` are `mod.rs` (mode and render target), `scene.rs`, `camera.rs` and `ui.rs`.
-- Added the asset, this handover and `docs/STYLE_CONTRACT.md`. Updated `src/main.rs` and `docs/CODE_MAP.md`. No simulation edits.
-- F7 switches modes. BACK exits. Hover and left-click in Overview. Right-click, Esc or OVERVIEW returns to Overview.
+- Hover and left-click in Overview. Right-click, Esc or OVERVIEW returns from a station.
 - Debug 1–4 jump in the order below. Hold O and tap arrows (X/Z), PgUp/PgDn (Y), Q/E (yaw), [/] (scale). Copy stdout constants.
 - Steps are 0.01 units, 1 degree and 0.005 scale. Live nudges stay in memory only.
 
@@ -24,7 +22,6 @@
 - Diagnostics (-1.94,1.72,-0.24) → (-1.94,1.72,-1.62), 38°. (-2.48,1.31,-1.68) → (-1.40,2.13,-1.56).
 - DX12 offscreen preview verified 480×270, 432×270 and 645×270, station clicks, returns, F7 and BACK.
 - F7 preserves the current window mode. Forcing fullscreen during the camera swap crashed DX12 ResizeBuffers (0x887A0001).
-- Native Windows check verified F7 → Patient → Esc → F7 → 2D → F7 re-entry in windowed mode.
 - No known blocking bug. Cold shader compilation can delay the first view. A new Blender export must retain node names or update `assemble`.
 - The live 2D OP still owns the career case outcome. The 3D procedure record is separate.
 
@@ -50,15 +47,15 @@
 ## Stage 2A · Office and casters
 
 - `rooms.rs` owns roots, lights and 2D panel returns. `Room3d::view` / `pick` in camera.rs define locked views and station bounds.
-- F7 starts in Op. OFFICE opens the Office. Left cross door returns to Op. Desk opens KlemmOS. Right door opens Storage. Exit either 2D view to return.
-- Esc closes the active PC app first. F7 / BACK restores the original 2D page. Admin visits reuse live pages. Title uses preview funds. Interrupted cases and training use disposable panel copies.
+- OFFICE opens the Office. Left cross door returns to Op. Desk opens KlemmOS. Right door opens Storage. Exit either 2D view to return.
+- Esc closes the active PC app first. Admin visits reuse live pages. Title uses preview funds. Interrupted cases and training use disposable panel copies.
 - No office.glb supplied. `office.rs` builds the matte fallback, eye (0,1.74,5.2) → (0,1.04,0), 25.5°. Doors X ±1.60, desk Z 0.28.
 - In Op Overview left-drag the original stool to roll. Release to coast. R resets all casters. Spawn (0.25,0,0.73), radius 0.327. Floor obstructions follow walls, prep legs, cart and table base.
 - Add future props in `physics::FLOOR_PROPS` and mount each mesh with its PropModel index. Damped yaw only. Roll/bump cues 1014/1015 in sound.rs.
 - Held prep tools push neighbouring Rapier bodies using their rotated footprints. Transfer and docking still use the existing grip.
 - Cargo.toml optimizes dev dependencies at 3. main.rs skips hidden 2D drawing. mod.rs reuses the 270px target, refreshes on motion, interaction, pipeline readiness and resize.
 - Both lamp spots cast 512px shadows. Only the dim X-ray bounce remains. One CPU light list avoids missing lights on DX12. Direct draws for the 3D camera.
-- Debug HUD reports frame rate and frame time. First F7 prints actual OPSaal.glb stats (220 mesh instances, 39,050 triangles, no textures). No separate op_table.glb.
+- Debug HUD reports frame rate and frame time. Boot prints OPSaal.glb stats (220 mesh instances, 39,050 triangles, no textures).
 - Added headless caster bounds/rest and Office ↔ Op/Esc tests. Windows builds embed the model. Share just `target/release/Hospitalv1.exe`.
 
 ## Stage 2B · Synthetic patients
@@ -76,3 +73,8 @@
 - CaseRecord stores seed, appearance_summary, case_kind, tools_used (ID/tier), shortcuts_taken, steps_done, steps_total and execution_score in memory.
 - Check passed. Three patient tests passed. Windows debug PREVIEW verified N, NEXT PATIENT, clamp alignment, glue sealing, shady film lock, ice cooling, second-step X-ray and monitor tick. No fresh career save or release run in 2B.
 - Stage 3 should capture the record before replacement in cases::prepare, settle stock once and add results. Marks, return scheduling, fines and emails are deferred.
+
+## Title menu
+- Locked Op backdrop at launch. OFFICE ROOM and OP ROOM open their Overviews. Classic title/start stays behind debug F7.
+- SETTINGS toggles saved borderless fullscreen/windowed mode. Esc or BACK closes Settings.
+- Room BACK or Overview Esc returns to the title. Station Esc zooms out first.
