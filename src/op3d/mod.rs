@@ -83,10 +83,10 @@ impl Plugin for OpRoomPlugin {
             .insert_resource(DirectionalLightShadowMap { size: 512 })
             .add_systems(Startup, setup)
             .add_systems(PreUpdate, switch.after(InputSystems))
-            .add_systems(Update, resize)
+            .add_systems(Update, (resize, ui::resize))
             .add_systems(Update, (camera::navigate,
                 (cases::prepare, interact, sync_models, ui::update).chain().run_if(playing),
-                cases::refresh, ui::menu, scene::highlight, cache_view)
+                cases::refresh, ui::menu, ui::feedback, scene::highlight, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
         #[cfg(debug_assertions)]
         app.add_systems(Update, ui::fps.run_if(playing))
@@ -211,7 +211,7 @@ fn switch(
     let click = mouse.just_pressed(MouseButton::Left);
     let escape = keys.just_pressed(KeyCode::Escape);
     let back = mode.playing() && ((escape && !rig.zoomed() && rig.locked())
-        || (click && ui::button_at(window.cursor_position(), &rig, work.case.done()) == Some(ui::Button::Back)));
+        || (click && ui::button_at(&window, &rig, work.case.done()) == Some(ui::Button::Back)));
     if !mode.loaded {
         if let Some(loader) = &clinic.loading {
             if !loader.is_finished() { return; }
@@ -298,6 +298,7 @@ struct Workspace {
     order: Option<usize>,
     hint: &'static str,
     notice: (&'static str, f32),
+    cash_flash: (Color, f32),
 }
 
 impl Default for Workspace {
@@ -306,7 +307,7 @@ impl Default for Workspace {
             bench: Bench::new(scene::TablePlacement::default().surface()),
             case: cases::Case::new(0, 0),
             session: None, preview: None, issued: Vec::new(), order: None,
-            hint: "", notice: ("", 0.),
+            hint: "", notice: ("", 0.), cash_flash: (CHARCOAL, 0.),
         }
     }
 }
@@ -441,6 +442,7 @@ fn interact(
     if rig.room != Room3d::Op { return; }
     let Ok(sockets) = sockets.single() else { return };
     work.notice.1 = (work.notice.1 - dt).max(0.);
+    work.cash_flash.1 = if prep { (work.cash_flash.1 - dt).max(0.) } else { 0. };
     work.bench.fit_patient(table.surface());
     if !prep || !rig.locked() {
         work.order = None;
@@ -468,7 +470,6 @@ fn interact(
                     aim = ray.and_then(|r| plane(r, socket.world_pos.y + tool.half.y + 0.015))
                         .map(|goal| work.case.steer(tool.id, position, goal, right));
                 } else {
-                    work.hint = "Q / E  TURN     T  TO PATIENT";
                     aim = ray.and_then(|r| plane(r, physics::PREP.top.y + physics::LIFT));
                 }
                 if !keys.pressed(KeyCode::KeyO) {
@@ -487,15 +488,15 @@ fn interact(
                 match work.purchase(game, id) {
                     Ok(()) => {
                         work.notice = (id.name(), 0.85);
-                        game.effects.push((420, 0.32));
+                        work.cash_flash = (TEAL, 0.3);
                     }
                     Err(reason) => {
                         work.notice = (reason, 1.1);
-                        game.effects.push((401, 0.45));
+                        if reason == "LOW CASH" { work.cash_flash = (AMBER, 0.3); }
                     }
                 }
             }
-        } else if ui::button_at(cursor, &rig, work.case.done()).is_none() && let Some(ray) = ray {
+        } else if ui::button_at(&window, &rig, work.case.done()).is_none() && let Some(ray) = ray {
             if let Some(tool) = hit_tool(&work.bench, ray, patient) {
                 work.hint = tool.id.name();
                 if click {
@@ -511,6 +512,7 @@ fn interact(
                 });
                 if slip || mark.is_some() { work.hint = "ORDER"; }
                 if click {
+                    if slip || mark.is_some() { game.effects.push((401, 0.38)); }
                     work.order = match work.order {
                         None if slip => Some(0),
                         Some(_) if slip || work.order == mark => None,
@@ -538,7 +540,7 @@ fn interact(
         rig.bump = 0.24;
         work.notice = (if work.case.done() { work.case.record.case_kind } else { "STEP COMPLETE" }, 0.75);
     }
-    if work.hint.is_empty() && rig.locked() && rig.zoomed() {
+    if work.hint.is_empty() && rig.locked() && rig.zoomed() && work.bench.held().is_none() {
         work.hint = work.case.hint(None);
     }
 }

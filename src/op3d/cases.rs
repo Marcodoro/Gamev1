@@ -93,7 +93,7 @@ impl Case {
     fn task(&self) -> &'static Task { &TASKS[self.action() as usize] }
 
     pub fn hint(&self, held: Option<ToolId>) -> &'static str {
-        if self.done() { return if held.is_some() { "COMPLETE   /   T TO PREP" } else { "COMPLETE" }; }
+        if self.done() { return "COMPLETE"; }
         let task = self.task();
         if held.is_some_and(|id| task.pair.contains(&id)) { task.instruction } else { task.request }
     }
@@ -185,7 +185,7 @@ pub(super) fn prepare(
 ) {
     if rig.room != Room3d::Op { return; }
     let next = window.focused && mouse.just_pressed(MouseButton::Left)
-        && ui::button_at(window.cursor_position(), &rig, work.case.done()) == Some(ui::Button::Next);
+        && ui::button_at(&window, &rig, work.case.done()) == Some(ui::Button::Next);
     #[cfg(debug_assertions)]
     let next = next || (window.focused && keys.just_pressed(KeyCode::KeyN));
     if next {

@@ -201,8 +201,7 @@ pub(super) fn navigate(
         (With<Camera3d>, With<OpCamera>)>,
 ) {
     let (lens, global, pose, projection) = &mut *camera;
-    let cursor = window.cursor_position();
-    let button = ui::button_at(cursor, &rig, work.case.done());
+    let button = ui::button_at(&window, &rig, work.case.done());
     let click = mouse.just_pressed(MouseButton::Left);
     rig.hover = None;
     if !window.focused || !mouse.pressed(MouseButton::Left) {
