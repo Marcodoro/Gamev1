@@ -7,6 +7,7 @@ mod coach;
 mod game;
 mod instruments;
 mod night;
+mod op3d;
 mod options;
 mod pc;
 mod pixel;
@@ -65,10 +66,24 @@ fn main() -> AppExit {
     if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
         gpu.backends = Some(Backends::DX12);
     }
+    let mut plugins = DefaultPlugins.build();
+    #[cfg(debug_assertions)]
+    if std::env::var_os("BEVY_ASSET_ROOT").is_none()
+        && std::env::var_os("CARGO_MANIFEST_DIR").is_none()
+        && std::env::current_exe().is_ok_and(|exe| {
+            !exe.with_file_name("assets").join("models/OPSaal.glb").is_file()
+        })
+    {
+        // A directly launched target/debug executable has no Cargo asset root.
+        plugins = plugins.set(AssetPlugin {
+            file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into(),
+            ..default()
+        });
+    }
     App::new()
         .insert_resource(ClearColor(Color::srgb_u8(16, 28, 41)))
         .add_plugins(
-            DefaultPlugins
+            plugins
                 .set(RenderPlugin {
                     render_creation: RenderCreation::Automatic(Box::new(gpu)),
                     ..default()
@@ -86,13 +101,14 @@ fn main() -> AppExit {
                 }),
         )
         .add_audio_source::<Cue>()
+        .add_plugins(op3d::OpRoomPlugin)
         .add_systems(Startup, setup)
         .add_systems(Update, (play, beeps, smoke_test).chain())
         .run()
 }
 
 fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    commands.spawn(Camera2d);
+    commands.spawn((Camera2d, op3d::GameCamera));
     let image = images.add(Image::new_fill(
         Extent3d {
             width: W as u32,
@@ -134,9 +150,27 @@ fn play(
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut wheel: MessageReader<MouseWheel>,
+    op: Res<op3d::Mode>,
+    mut wait_for_release: Local<bool>,
     mut state: ResMut<Clinic>,
     mut images: ResMut<Assets<Image>>,
 ) {
+    if op.active() || (op.is_changed() && !op.is_added()) {
+        if op.is_changed() {
+            state.game.release_input();
+            state.hover = None;
+        }
+        *wait_for_release = true;
+        wheel.clear();
+        return;
+    }
+    if *wait_for_release {
+        if mouse.any_pressed([MouseButton::Left, MouseButton::Right]) {
+            wheel.clear();
+            return;
+        }
+        *wait_for_release = false;
+    }
     let size = Vec2::new(W as f32, H as f32);
     let viewport = Vec2::new(window.width(), window.height());
     sprite.custom_size = Some(viewport.max(Vec2::ONE));
