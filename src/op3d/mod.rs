@@ -1,5 +1,9 @@
 mod camera;
+mod cases;
+mod office;
+mod patient;
 mod physics;
+mod rooms;
 mod scene;
 mod tools;
 mod ui;
@@ -9,15 +13,16 @@ use bevy::{
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
     image::ImageSampler,
     input::InputSystems,
-    light::{DirectionalLightShadowMap, ShadowFilteringMethod},
+    light::{DirectionalLightShadowMap, ShadowFilteringMethod, cluster::{ClusterConfig, GlobalClusterSettings}},
     prelude::*,
-    render::render_resource::TextureFormat,
+    render::{ExtractSchedule, MainWorld, RenderApp, render_resource::{PipelineCache, TextureFormat}},
     window::WindowResized,
 };
 
 use crate::{Clinic, career::Career, game::{Game, Page}, stock::Lot};
 use camera::{Rig, Station};
 use physics::Bench;
+use rooms::{Panel, Room3d, Rooms};
 use tools::{Tool, ToolId};
 
 const HEIGHT: u32 = 270;
@@ -36,32 +41,50 @@ struct OpCamera;
 #[derive(Component)]
 struct OpRoot;
 
+#[derive(Default, Resource)]
+struct Compiling(bool);
+
 #[derive(Resource, Default)]
 pub struct Mode {
     active: bool,
     loaded: bool,
+    panel: Option<Panel>,
 }
 
 impl Mode {
     pub fn active(&self) -> bool {
         self.active
     }
+
+    pub fn in_panel(&self) -> bool {
+        self.panel.is_some()
+    }
 }
 
 impl Plugin for OpRoomPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Mode>()
+        app.world().resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>()
+            .insert_asset("assets/models/OPSaal.glb".into(), std::path::Path::new("models/OPSaal.glb"),
+                &include_bytes!("../../assets/models/OPSaal.glb")[..]);
+        app.sub_app_mut(RenderApp).add_systems(ExtractSchedule,
+            |mut main: ResMut<MainWorld>, pipelines: Res<PipelineCache>| {
+                main.resource_mut::<Compiling>().0 = pipelines.waiting_pipelines().next().is_some();
+            });
+        app.init_resource::<Compiling>()
+            .init_resource::<Mode>()
             .init_resource::<Rig>()
             .init_resource::<Workspace>()
             .init_resource::<scene::TablePlacement>()
-            .insert_resource(DirectionalLightShadowMap { size: 1024 })
+            .insert_resource(DirectionalLightShadowMap { size: 512 })
             .add_systems(Startup, setup)
             .add_systems(PreUpdate, switch.after(InputSystems))
             .add_systems(Update, resize)
-            .add_systems(Update, (camera::navigate, interact, sync_models, ui::update, scene::highlight)
+            .add_systems(Update, (camera::navigate, cases::prepare, interact, sync_models,
+                cases::refresh, ui::update, scene::highlight, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
         #[cfg(debug_assertions)]
-        app.add_systems(Update, scene::adjust_table.before(camera::navigate)
+        app.add_systems(Update, ui::fps.run_if(|mode: Res<Mode>| mode.active()))
+            .add_systems(Update, scene::adjust_table.before(camera::navigate)
             .run_if(|mode: Res<Mode>| mode.active()));
     }
 }
@@ -77,11 +100,20 @@ fn canvas(size: UVec2) -> Image {
     image
 }
 
-fn setup(mut commands: Commands, window: Single<&Window>, mut images: ResMut<Assets<Image>>) {
+fn setup(mut commands: Commands, window: Single<&Window>, mut images: ResMut<Assets<Image>>,
+    mut clusters: ResMut<GlobalClusterSettings>,
+    mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    // At most three lights per view. Give every pixel the same small light list.
+    clusters.gpu_clustering = None;
+    let rooms = Rooms::spawn(&mut commands);
+    office::spawn(&mut commands, rooms.get(Room3d::Office), &mut meshes, &mut materials);
+    commands.insert_resource(rooms);
     let target = images.add(canvas(target_size(window.size())));
     commands.spawn((
         OpCamera,
         Camera3d::default(),
+        ClusterConfig::Single,
+        bevy::render::view::NoIndirectDrawing,
         ShadowLodOrigin,
         Camera { order: -1, is_active: false, ..default() },
         RenderTarget::Image(target.clone().into()),
@@ -91,7 +123,7 @@ fn setup(mut commands: Commands, window: Single<&Window>, mut images: ResMut<Ass
         ShadowFilteringMethod::Hardware2x2,
         AmbientLight {
             color: Color::srgb_u8(204, 216, 225),
-            brightness: 390.,
+            brightness: 475.,
             ..default()
         },
         camera::overview(window.size()),
@@ -119,11 +151,35 @@ fn resize(
     }
     let RenderTarget::Image(target) = *target else { return };
     let size = target_size(window.size());
-    if let Some(mut image) = images.get_mut(&target.handle)
-        && image.size() != size
-    {
-        *image = canvas(size);
+    if images.get(&target.handle).is_some_and(|image| image.size() != size) {
+        *images.get_mut(&target.handle).unwrap() = canvas(size);
     }
+}
+
+// Keep presenting the last image at window rate. Only the expensive shadow and
+// geometry pass can sleep. Picking uses the last rendered camera projection.
+fn cache_view(
+    mut lens: Single<(&mut Camera, Ref<Transform>), (With<OpCamera>, With<Camera3d>)>,
+    mode: Res<Mode>,
+    mut resized: MessageReader<WindowResized>,
+    compiling: Res<Compiling>,
+    screens: Query<(), Changed<cases::Screen>>,
+    dirty: Query<(), (
+        Or<(With<Mesh3d>, With<tools::Model>, With<tools::Mark>, With<scene::Table>, With<scene::PropModel>)>,
+        Or<(Changed<Transform>, Changed<Visibility>, Changed<MeshMaterial3d<StandardMaterial>>)>,
+    )>,
+    mut frames: Local<u32>,
+) {
+    let resize = resized.read().last().is_some();
+    if compiling.0 || resize || mode.is_changed() || lens.1.is_changed()
+        || !dirty.is_empty() || !screens.is_empty() {
+        // Let asynchronous extraction, compilation and the shadow pass catch up.
+        *frames = 8;
+    }
+    if lens.0.is_active != (*frames > 0) {
+        lens.0.is_active = *frames > 0;
+    }
+    *frames = frames.saturating_sub(1);
 }
 
 // PreUpdate decides who owns the entire frame, including the edge that exits the room.
@@ -135,31 +191,53 @@ fn switch(
     mouse: Res<ButtonInput<MouseButton>>,
     mut mode: ResMut<Mode>,
     mut work: ResMut<Workspace>,
-    clinic: Res<Clinic>,
+    mut clinic: ResMut<Clinic>,
+    rooms: Res<Rooms>,
     mut rig: ResMut<Rig>,
     mut cameras: Query<(&mut Camera, Has<OpCamera>), Or<(With<GameCamera>, With<OpCamera>)>>,
     mut roots: Query<&mut Visibility, With<OpRoot>>,
 ) {
-    let back = mode.active() && mouse.just_pressed(MouseButton::Left)
-        && ui::button_at(window.cursor_position(), rig.zoomed()) == Some(ui::Button::Back);
-    if !window.focused || clinic.loading.is_some() || !(keys.just_pressed(KeyCode::F7) || back) {
+    if !window.focused || clinic.loading.is_some() {
         return;
     }
-
-    // Keep the existing swap chain. Forcing a simultaneous fullscreen resize
-    // and camera switch can fail DX12 ResizeBuffers with DXGI_ERROR_INVALID_CALL.
-    mode.active = !mode.active;
-    if mode.active {
+    let toggle = keys.just_pressed(KeyCode::F7);
+    let back = mode.active() && mouse.just_pressed(MouseButton::Left)
+        && ui::button_at(window.cursor_position(), &rig, work.case.done()) == Some(ui::Button::Back);
+    if mode.in_panel() {
+        if !toggle && matches!(clinic.game.page, Page::Computer | Page::Storage | Page::Market) {
+            return;
+        }
+        mode.panel.take().unwrap().close(&mut clinic.game, &mut work);
+        mode.active = !toggle;
+        rig.enter(Room3d::Office);
+    } else if (toggle || back) && mode.active {
+        mode.active = false;
+        work.bench.release();
+        work.bench.drop_floor();
+    } else if toggle {
+        mode.active = true;
         *rig = Rig::default();
         work.enter(&clinic.game);
         // Load once, on first entry. The 2D game doesn't need the glTF to start.
         if !mode.loaded {
-            scene::spawn(&mut commands, &assets);
+            scene::spawn(&mut commands, &assets, rooms.get(Room3d::Op));
             mode.loaded = true;
         }
+    } else if mode.active && let Some(action) = rig.pending.take() {
+        work.bench.drop_floor();
+        match action {
+            Station::OpDoor => rig.enter(Room3d::Op),
+            Station::Office => rig.enter(Room3d::Office),
+            Station::Pc | Station::Storage => {
+                mode.panel = Some(Panel::open(&mut clinic.game, &work, action));
+                mode.active = false;
+            }
+            _ => return,
+        }
     } else {
-        work.bench.release();
+        return;
     }
+    rooms.show(&mut commands, mode.active.then_some(rig.room));
     for (mut camera, op) in &mut cameras {
         camera.is_active = op == mode.active();
     }
@@ -171,6 +249,7 @@ fn switch(
 #[derive(Resource)]
 struct Workspace {
     bench: Bench,
+    case: cases::Case,
     session: Option<(bool, bool, u32, i32)>,
     preview: Option<Career>,
     issued: Vec<Lot>,
@@ -183,6 +262,7 @@ impl Default for Workspace {
     fn default() -> Self {
         Self {
             bench: Bench::new(scene::TablePlacement::default().surface()),
+            case: cases::Case::new(0, 0),
             session: None, preview: None, issued: Vec::new(), order: None,
             hint: "", notice: ("", 0.),
         }
@@ -192,11 +272,19 @@ impl Default for Workspace {
 impl Workspace {
     fn enter(&mut self, game: &Game) {
         // A title-screen visit must never replace a saved hospital.
-        let preview = matches!(game.page, Page::Title | Page::Start | Page::Replace | Page::Letter | Page::Ending);
+        let preview = game.training() || matches!(game.page, Page::Title | Page::Start | Page::Replace
+            | Page::Letter | Page::Ending | Page::Tutorial | Page::Graduated);
         let key = (preview, game.training(), game.c.seed, game.c.day);
         if self.session != Some(key) {
             *self = Self::default();
             self.session = Some(key);
+            let seed = if preview {
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default().as_nanos() as u64
+            } else {
+                ((game.c.seed as u64) << 32) ^ (game.c.day as u64).wrapping_mul(65537) ^ game.c.cases as u64
+            };
+            self.case = cases::Case::first(seed);
             self.preview = preview.then(|| {
                 let mut c = Career::new(false);
                 c.rack = true;
@@ -222,6 +310,7 @@ impl Workspace {
             if !(0..4).any(|i| self.bench.free(i)) {
                 let others: Vec<_> = self.bench.poses().map(|(tool, ..)| tool).collect();
                 self.bench = Bench::new(scene::TablePlacement::default().surface());
+                self.case.rebuild = true;
                 for (i, tool) in others.into_iter().enumerate() {
                     self.bench.spawn(tool, i + 1);
                 }
@@ -296,6 +385,7 @@ fn interact(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     time: Res<Time>,
+    sockets: Query<&patient::PatientSockets>,
     lens: Single<(&Camera, &GlobalTransform), (With<Camera3d>, With<OpCamera>)>,
 ) {
     let game = &mut clinic.game;
@@ -306,11 +396,13 @@ fn interact(
     let mut aim = None;
     let mut turn = 0.;
     work.hint = "";
+    if rig.room != Room3d::Op { return; }
+    let Ok(sockets) = sockets.single() else { return };
     work.notice.1 = (work.notice.1 - dt).max(0.);
     work.bench.fit_patient(table.surface());
     if !prep || !rig.locked() {
         work.order = None;
-        work.notice.1 = 0.;
+        if !rig.locked() || !patient { work.notice.1 = 0.; }
     }
     if !window.focused || !(prep || patient) {
         work.bench.release();
@@ -320,16 +412,23 @@ fn interact(
         work.bench.carry(1.);
         let cursor = window.cursor_position();
         let ray = camera::cursor_ray(&window, lens.0, lens.1);
-        if work.bench.held().is_some() {
+        if let Some((tool, position, _)) = work.bench.in_hand() {
             if !mouse.pressed(MouseButton::Left) {
                 work.bench.release();
             } else if keys.just_pressed(KeyCode::KeyT) {
                 work.bench.transfer();
                 rig.go(if prep { Station::Patient } else { Station::PrepTable }, &table);
             } else {
-                work.hint = if prep { "Q / E  TURN     T  TO PATIENT" } else { "Q / E  TURN     T  TO PREP" };
-                let top = if patient { table.surface() } else { physics::PREP };
-                aim = ray.and_then(|r| plane(r, top.top.y + physics::LIFT));
+                if patient {
+                    work.hint = work.case.hint(Some(tool.id));
+                    let socket = sockets.get(work.case.zone());
+                    let right = Quat::from_rotation_y(table.surface().yaw) * Vec3::X;
+                    aim = ray.and_then(|r| plane(r, socket.world_pos.y + tool.half.y + 0.015))
+                        .map(|goal| work.case.steer(tool.id, position, goal, right));
+                } else {
+                    work.hint = "Q / E  TURN     T  TO PATIENT";
+                    aim = ray.and_then(|r| plane(r, physics::PREP.top.y + physics::LIFT));
+                }
                 if !keys.pressed(KeyCode::KeyO) {
                     turn = (keys.pressed(KeyCode::KeyE) as i32 - keys.pressed(KeyCode::KeyQ) as i32) as f32;
                 }
@@ -354,7 +453,7 @@ fn interact(
                     }
                 }
             }
-        } else if ui::button_at(cursor, true).is_none() && let Some(ray) = ray {
+        } else if ui::button_at(cursor, &rig, work.case.done()).is_none() && let Some(ray) = ray {
             if let Some(tool) = hit_tool(&work.bench, ray, patient) {
                 work.hint = tool.id.name();
                 if click {
@@ -388,13 +487,34 @@ fn interact(
         };
         game.effects.push((cue, (speed * 0.29).clamp(0.10, 0.52)));
     }
+    if let Some((bump, speed)) = work.bench.caster_sound {
+        game.effects.push((if bump { 1015 } else { 1014 }, (speed * 0.20).clamp(0.09, 0.42)));
+    }
+    let held = if patient && rig.locked() && mouse.pressed(MouseButton::Left)
+        && aim.is_some() && window.focused { work.bench.in_hand() } else { None };
+    if work.case.tick(dt.min(0.05), held, sockets, table.surface().yaw, &mut game.effects) {
+        rig.bump = 0.24;
+        work.notice = (if work.case.done() { work.case.record.case_kind } else { "STEP COMPLETE" }, 0.75);
+    }
+    if work.hint.is_empty() && rig.locked() && rig.zoomed() {
+        work.hint = work.case.hint(None);
+    }
 }
 
 fn sync_models(
     work: Res<Workspace>,
     mut models: Query<(&tools::Model, &mut Visibility, &mut Transform)>,
     mut marks: Query<(&tools::Mark, &mut Visibility), Without<tools::Model>>,
+    mut props: Query<(&scene::PropModel, &mut Transform), Without<tools::Model>>,
 ) {
+    for (model, mut pose) in &mut props {
+        let (p, q) = work.bench.floor_pose(model.0);
+        let rotation = q * Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+        if pose.translation != p || pose.rotation != rotation {
+            pose.translation = p;
+            pose.rotation = rotation;
+        }
+    }
     for (model, mut visibility, mut pose) in &mut models {
         if let Some((_, p, q, _)) = work.bench.poses().find(|(t, ..)| t.id == model.0) {
             pose.set_if_neq(Transform::from_translation(p).with_rotation(q));

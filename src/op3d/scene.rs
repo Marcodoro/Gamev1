@@ -1,17 +1,16 @@
 use std::f32::consts::FRAC_PI_2;
 
 use bevy::{
-    asset::RenderAssetUsages,
     camera::primitives::Aabb,
     gltf::GltfMaterialName,
-    image::ImageSampler,
     prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     transform::helper::TransformHelper,
     world_serialization::WorldInstanceReady,
 };
 
-use super::{CHARCOAL, OpRoot, TEAL, camera::{PREP, Rig, Station, XRAY}};
+use super::{CHARCOAL, Room3d, Rooms, TEAL, camera::{PREP, Rig, Station, XRAY}, physics::FLOOR_PROPS};
+
+use super::cases::{Display, screen};
 
 const OP_TABLE_OFFSET: Vec3 = Vec3::ZERO;
 const OP_TABLE_SCALE: f32 = 0.30;
@@ -19,6 +18,8 @@ const OP_TABLE_ROT_Y: f32 = -FRAC_PI_2;
 
 const CEILING_Y: f32 = 2.48;
 const MODEL_UNIT: f32 = 0.30;
+const MONITOR_FACE_OFFSET: Vec3 = Vec3::new(0., 0., -0.006);
+pub(super) const CART_YAW: f32 = -2.29;
 
 #[derive(Resource)]
 pub(super) struct TablePlacement {
@@ -92,10 +93,13 @@ pub(super) fn adjust_table(
         table.scale, table.yaw);
 }
 
-pub(super) fn spawn(commands: &mut Commands, assets: &AssetServer) {
+#[derive(Component)]
+pub(super) struct PropModel(pub usize);
+
+pub(super) fn spawn(commands: &mut Commands, assets: &AssetServer, op: &super::rooms::Room) {
     commands.spawn((
-        OpRoot,
-        WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset("models/OPSaal.glb"))),
+        ChildOf(op.root),
+        WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset("embedded://models/OPSaal.glb"))),
     )).observe(assemble);
 }
 
@@ -137,6 +141,8 @@ fn assemble(
     children: Query<&Children>,
     names: Query<&Name>,
     transforms: TransformHelper,
+    rooms: Res<Rooms>,
+    #[cfg(debug_assertions)] geometry: Query<&Mesh3d>,
     pieces: Query<(&ChildOf, &Aabb, &MeshMaterial3d<StandardMaterial>, Option<&GltfMaterialName>)>,
     placement: Res<TablePlacement>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -144,10 +150,36 @@ fn assemble(
     mut images: ResMut<Assets<Image>>,
 ) {
     let room = ready.entity;
+    let lights = rooms.get(Room3d::Op).lights;
+    #[cfg(debug_assertions)]
+    {
+        let mut count = 0;
+        let mut triangles = 0;
+        let mut textures = std::collections::BTreeSet::new();
+        for node in children.iter_descendants(room) {
+            let Ok(handle) = geometry.get(node) else { continue };
+            if let Some(mesh) = meshes.get(&handle.0) {
+                count += 1;
+                triangles += mesh.indices().map_or_else(|| mesh.count_vertices(), |i| i.len()) / 3;
+            }
+            if let Ok((_, _, handle, _)) = pieces.get(node)
+                && let Some(mat) = materials.get(&handle.0)
+            {
+                for tex in [&mat.base_color_texture, &mat.normal_map_texture,
+                    &mat.metallic_roughness_texture, &mat.occlusion_texture, &mat.emissive_texture]
+                    .into_iter().flatten()
+                {
+                    if let Some(img) = images.get(tex) { textures.insert(img.size().to_array()); }
+                }
+            }
+        }
+        println!("assets/models/OPSaal.glb: {count} meshes, {triangles} triangles, textures {textures:?}");
+    }
     let mut table = Parts::new();
     let mut prep = Parts::new();
     let mut stool = Parts::new();
     let mut cart = Parts::new();
+    let mut monitors = Vec::new();
     let mut lamps = [Parts::new(), Parts::new()];
 
     for mesh in children.iter_descendants(room) {
@@ -176,6 +208,10 @@ fn assemble(
         } else if center.y > 6. {
             &mut lamps[usize::from(center.z < 0.)]
         } else if center.z < -4.5 {
+            if surface == "Monitorfläche" {
+                monitors.push((center, half));
+                commands.entity(mesh).insert(Highlight::new(Station::Monitor, &material.0, &mut materials));
+            }
             &mut cart
         } else if center.z > 0. {
             &mut prep
@@ -214,8 +250,16 @@ fn assemble(
     let prop = |at, yaw| Transform::from_translation(at)
         .with_rotation(Quat::from_rotation_y(yaw)).with_scale(Vec3::splat(MODEL_UNIT));
     prep.mount(&mut commands, room, prop(PREP, -FRAC_PI_2), prep.base());
-    stool.mount(&mut commands, room, prop(Vec3::new(0.25, 0., 0.73), -FRAC_PI_2), stool.base());
-    cart.mount(&mut commands, room, prop(Vec3::new(1.63, 0., -0.07), -2.29), cart.base());
+    let base = stool.mount(&mut commands, room, prop(FLOOR_PROPS[0].spawn, -FRAC_PI_2), stool.base());
+    commands.entity(base).insert(PropModel(0));
+    let cart_root = cart.mount(&mut commands, room, prop(Vec3::new(1.63, 0., -0.07), CART_YAW), cart.base());
+    for (center, half) in monitors {
+        let display = if center.x > cart.base().x { Display::Signal } else { Display::Status };
+        let face = Transform::from_translation(center - cart.base() + MONITOR_FACE_OFFSET)
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::PI));
+        screen(&mut commands, cart_root, display, face, vec2(half.x, half.y) * 2.,
+            &mut meshes, &mut materials, &mut images);
+    }
 
     for (lamp, side, head_z) in [(&lamps[0], -1., 0.56), (&lamps[1], 1., -2.22)] {
         let mount = Vec3::new(side * 0.62, CEILING_Y, 0.68);
@@ -233,7 +277,7 @@ fn assemble(
             Transform::from_xyz(0., y, 0.),
         ));
         commands.spawn((
-            ChildOf(ceiling),
+            ChildOf(lights),
             SpotLight {
                 color: Color::srgb_u8(255, 249, 236),
                 intensity: 50_000.,
@@ -245,11 +289,11 @@ fn assemble(
                 outer_angle: 1.04,
                 ..default()
             },
-            Transform::from_xyz(0., y - 0.025, 0.)
-                .looking_at(Vec3::new(side * 0.91, 0.60, 0.48) - mount, Dir3::Y),
+            Transform::from_translation(mount + Vec3::Y * (y - 0.025))
+                .looking_at(Vec3::new(side * 0.91, 0.60, 0.48), Dir3::Y),
         ));
     }
-    shell(&mut commands, room, &mut meshes, &mut materials, &mut images);
+    shell(&mut commands, room, lights, &mut meshes, &mut materials, &mut images);
     super::tools::furnish(&mut commands, room, &mut meshes, &mut materials, &mut images);
 }
 
@@ -261,7 +305,7 @@ pub(super) struct Highlight {
 }
 
 impl Highlight {
-    fn new(station: Station, base: &Handle<StandardMaterial>, materials: &mut Assets<StandardMaterial>) -> Self {
+    pub(super) fn new(station: Station, base: &Handle<StandardMaterial>, materials: &mut Assets<StandardMaterial>) -> Self {
         let mut lit = materials.get(base).unwrap().clone();
         lit.emissive = LinearRgba::rgb(0.012, 0.052, 0.041);
         Self { station, base: base.clone(), lit: materials.add(lit) }
@@ -283,6 +327,7 @@ pub(super) fn highlight(
 fn shell(
     commands: &mut Commands,
     room: Entity,
+    lights: Entity,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
@@ -312,110 +357,20 @@ fn shell(
         block(commands, room, Vec3::new(side * 3.18, 0.055, 2.), Vec3::new(0.04, 0.11, 7.6), &trim);
     }
 
-    // Broad, shadowless front-wall bounce keeps the vertical faces legible.
-    commands.spawn((
-        ChildOf(room),
-        PointLight {
-            color: Color::srgb_u8(206, 221, 229),
-            intensity: 68_000.,
-            range: 6.,
-            ..default()
-        },
-        Transform::from_xyz(0., 1.9, 3.),
-    ));
     let box_root = commands.spawn((ChildOf(room), Transform::from_translation(XRAY), Visibility::Inherited)).id();
     block(commands, box_root, Vec3::new(0., 0., -0.07), Vec3::new(1.05, 0.79, 0.12), &frame);
     let bezel = block(commands, box_root, Vec3::ZERO, Vec3::new(1.08, 0.82, 0.03), &casing);
     commands.entity(bezel).insert(Highlight::new(Station::Diagnostics, &casing, materials));
+    screen(commands, box_root, Display::Xray, Transform::from_xyz(0., 0., 0.016),
+        vec2(1.024, 0.768), meshes, materials, images);
     commands.spawn((
-        ChildOf(box_root),
-        Mesh3d(meshes.add(Rectangle::new(1.024, 0.768))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color_texture: Some(images.add(film())),
-            unlit: true,
-            ..default()
-        })),
-        Transform::from_xyz(0., 0., 0.016),
-    ));
-    commands.spawn((
-        ChildOf(box_root),
+        ChildOf(lights),
         PointLight {
             color: Color::srgb_u8(181, 218, 228),
             intensity: 1_450.,
             range: 1.15,
             ..default()
         },
-        Transform::from_xyz(0., 0., 0.30),
+        Transform::from_translation(XRAY + Vec3::Z * 0.30),
     ));
-}
-
-fn film() -> Image {
-    let mut pixels = vec![255; 64 * 48 * 4];
-    let mut dot = |x: usize, y: usize, color: [u8; 3]| {
-        let i = (64 * y + x) * 4;
-        pixels[i..i + 3].copy_from_slice(&color);
-    };
-    for y in 0..48 {
-        for x in 0..64 {
-            let panel = (5..59).contains(&x) && (11..45).contains(&y);
-            dot(x, y, if panel { [0; 3] } else { [78, 85, 85] });
-        }
-    }
-    let header = [
-        [65, 34, 20, 8, 20, 34, 65], [0, 0, 0, 127, 0, 0, 0],
-        [126, 65, 65, 126, 72, 68, 66], [8, 20, 34, 65, 127, 65, 65],
-        [65, 34, 20, 8, 8, 8, 8],
-    ];
-    for (letter, glyph) in header.iter().enumerate() {
-        for (row, bits) in glyph.iter().enumerate() {
-            for col in 0..7 {
-                if bits & (64 >> col) != 0 {
-                    let x = 6 + letter * 11 + col;
-                    dot(x, 2 + row, [0; 3]);
-                    dot(x + 1, 2 + row, [0; 3]);
-                }
-            }
-        }
-    }
-    // Two long chalk strokes, a knuckle cluster and four stubby digits.
-    for (y, line) in [
-        "                               ##  ##",
-        "                              ##  ##  ##",
-        "                             ##  ##  ##",
-        "                            ##  ##  ##  #",
-        "                         ##   ##  ##  ##",
-        "                        ##  ##  ##  ##",
-        "                        #  ######## #",
-        "                       ## ##########",
-        "                       ###########",
-        "                       ##########",
-        "                    ## ########",
-        "                  #####  ####",
-        "                ####   ##",
-        "              ####   ####",
-        "            ####    ###",
-        "          ####    ###",
-        "        ####    ###",
-        "      ####    ###",
-        "    ####    ###",
-        "  ####    ###",
-        " ###    ###",
-        "###   ###",
-        " ## ###",
-        "  ###",
-        "  ##",
-    ].iter().enumerate() {
-        for (x, pixel) in line.bytes().enumerate() {
-            if pixel == b'#' {
-                dot(12 + x, 15 + y, [255; 3]);
-            }
-        }
-    }
-    let mut image = Image::new(
-        Extent3d { width: 64, height: 48, depth_or_array_layers: 1 },
-        TextureDimension::D2, pixels, TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.sampler = ImageSampler::nearest();
-    image
 }

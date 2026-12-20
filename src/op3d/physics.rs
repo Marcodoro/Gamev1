@@ -99,11 +99,72 @@ struct Grip {
     start: Option<Vec3>,
 }
 
+pub(super) struct FloorProp {
+    pub spawn: Vec3,
+    radius: f32,
+    height: f32,
+    mass: f32,
+    drag: f32,
+    spin_drag: f32,
+}
+
+pub(super) const FLOOR_PROPS: &[FloorProp] = &[FloorProp {
+    spawn: Vec3::new(0.25, 0., 0.73),
+    radius: 0.327, height: 0.68, mass: 5., drag: 5.8, spin_drag: 4.8,
+}];
+
+struct Caster {
+    body: RigidBodyHandle,
+    collider: ColliderHandle,
+}
+
+impl FloorProp {
+    fn install(&self, world: &mut PhysicsWorld) -> Caster {
+        // The root stays at wheel level. The caster constraint removes tilt and suspension bounce.
+        let (body, collider) = world.insert(
+            RigidBodyBuilder::dynamic().translation(self.spawn)
+                .enabled_translations(true, false, true).enabled_rotations(false, true, false)
+                .linear_damping(self.drag).angular_damping(self.spin_drag)
+                .soft_ccd_prediction(0.06).ccd_enabled(true),
+            ColliderBuilder::cylinder(self.height * 0.5, self.radius)
+                .translation(Vec3::Y * (self.height * 0.5)).mass(self.mass)
+                .friction(0.18).restitution(0.065),
+        );
+        Caster { body, collider }
+    }
+}
+
+struct FloorDrag {
+    index: usize,
+    offset: Vec3,
+    target: Vec3,
+}
+
+// Half extents of the skirting, foreground boundary, prep legs and cart plinth.
+const OBSTACLES: &[(f32, f32, f32, f32)] = &[
+    (0., -1.78, 3.25, 0.07), (0., 1.56, 3.25, 0.06),
+    (-3.22, 0., 0.06, 1.8), (3.22, 0., 0.06, 1.8),
+    (-1.218, 0.812, 0.31, 0.29), (1.63, -0.07, 0.31, 0.30),
+];
+
+fn pedestal(world: &mut PhysicsWorld, surface: Surface) -> ColliderHandle {
+    let scale = surface.half.x / 1.1255;
+    let at = surface.top * Vec3::new(1.,0.,1.)
+        + Quat::from_rotation_y(surface.yaw) * Vec3::new(-0.14 * scale, 0.22, 0.);
+    fixed(world, at, Vec3::new(0.27 * scale, 0.22, 0.27 * scale), surface.yaw)
+}
+
 pub(super) struct Bench {
     world: PhysicsWorld,
+    casters: Vec<Caster>,
+    floor_drag: Option<FloorDrag>,
+    pedestal: ColliderHandle,
+    caster_cd: f32,
+    pub caster_sound: Option<(bool, f32)>,
     items: Vec<Item>,
     patient: Surface,
     pads: [ColliderHandle; 5],
+    support: Vec<(Vec3, Vec3, ColliderHandle)>,
     grip: Option<Grip>,
     remaining: f32,
     cooldown: f32,
@@ -116,11 +177,130 @@ impl Bench {
         world.integration_parameters.max_ccd_substeps = 3;
         install(&mut world, PREP);
         let pads = install(&mut world, patient);
+        for &(x,z,hx,hz) in OBSTACLES {
+            fixed(&mut world, Vec3::new(x,0.12,z), Vec3::new(hx,0.12,hz), 0.);
+        }
+        let pedestal = pedestal(&mut world, patient);
+        let casters = FLOOR_PROPS.iter().map(|prop| prop.install(&mut world)).collect();
         for surface in [TRAY, SLIP] {
             let h = (surface.top.y - PREP.top.y) * 0.5;
             fixed(&mut world, surface.top - Vec3::Y * h, Vec3::new(surface.half.x, h, surface.half.y), 0.);
         }
-        Self { world, items: Vec::new(), patient, pads, grip: None, remaining: 0., cooldown: 0. }
+        Self { world, items: Vec::new(), patient, pads, grip: None, remaining: 0., cooldown: 0.,
+            casters, floor_drag: None, pedestal, caster_cd: 0., caster_sound: None, support: Vec::new() }
+    }
+
+    pub fn floor_pose(&self, index: usize) -> (Vec3, Quat) {
+        let body = &self.world.bodies[self.casters[index].body];
+        (body.translation(), *body.rotation())
+    }
+
+    pub fn dragging_floor(&self) -> bool { self.floor_drag.is_some() }
+
+    pub fn drop_floor(&mut self) {
+        self.floor_drag = None;
+    }
+
+    pub fn reset_floor(&mut self) {
+        self.drop_floor();
+        for (caster, prop) in self.casters.iter().zip(FLOOR_PROPS) {
+            let b = &mut self.world.bodies[caster.body];
+            b.set_translation(prop.spawn, true);
+            b.set_rotation(Quat::IDENTITY, true);
+            b.sleep();
+        }
+        self.caster_sound = None;
+    }
+
+    pub fn floor_pointer(&mut self, ray: bevy::shape::Ray3d, click: bool) -> bool {
+        use bevy::shape::{Aabb3d, RayCast3d};
+        if ray.direction.y >= -0.001 { return self.dragging_floor(); }
+        let floor = ray.get_point(-ray.origin.y / ray.direction.y);
+        if let Some(drag) = &mut self.floor_drag {
+            drag.target = floor + drag.offset;
+            return true;
+        }
+        let cast = RayCast3d::from_ray(ray, 30.);
+        let hit = FLOOR_PROPS.iter().enumerate().filter_map(|(i, prop)| {
+            let (pos, _) = self.floor_pose(i);
+            let half = Vec3::new(prop.radius, prop.height * 0.5, prop.radius);
+            let bounds = Aabb3d::new(pos + Vec3::Y * half.y, half);
+            cast.aabb_intersection_at(&bounds).map(|d| (i, pos, d))
+        }).min_by(|a, b| a.2.total_cmp(&b.2));
+        let Some((index, pos, _)) = hit else { return false };
+        if click {
+            self.floor_drag = Some(FloorDrag { index, offset: pos - floor, target: pos });
+        }
+        true
+    }
+
+    fn pull_floor(&mut self) {
+        let Some(grab) = &self.floor_drag else { return };
+        let b = &mut self.world.bodies[self.casters[grab.index].body];
+        let goal = grab.target.clamp(Vec3::new(-2.,0.,-1.42), Vec3::new(2.,0.,1.22));
+        let desired = ((goal - b.translation()) * 14.).clamp_length_max(2.5);
+        let velocity = b.linvel().lerp(desired, DT * 30.);
+        let spin = (velocity.x * 1.1 + grab.offset.cross(velocity).y * 0.5).clamp(-3.,3.);
+        b.set_linvel(velocity, true);
+        b.set_angvel(b.angvel().lerp(Vec3::Y * spin, DT * 15.), true);
+    }
+
+    fn settle_floor(&mut self) {
+        self.caster_cd = (self.caster_cd - DT).max(0.);
+        for caster in &self.casters {
+            let body = &mut self.world.bodies[caster.body];
+            if body.is_sleeping() { continue; }
+            let speed = body.linvel().length();
+            if self.caster_cd <= 0. {
+                let hit = self.world.narrow_phase.contact_pairs_with(caster.collider)
+                    .map(|pair| pair.total_impulse_magnitude() / body.mass()).fold(0., f32::max);
+                if hit > 0.45 || speed > 0.34 {
+                    self.caster_sound = Some((hit > 0.45, hit.max(speed)));
+                    self.caster_cd = 0.17;
+                }
+            }
+            if self.floor_drag.is_none() && speed < 0.025 && body.angvel().length() < 0.06 {
+                body.sleep();
+            }
+        }
+    }
+
+    pub fn support_patient(&mut self, surface: Surface, parts: [(Vec3, Vec3); 6]) {
+        self.fit_patient(surface);
+        for (_, _, handle) in self.support.drain(..) { self.world.remove_collider(handle); }
+        let rotation = Quat::from_rotation_y(surface.yaw);
+        for (center, half) in parts {
+            let handle = fixed(&mut self.world, surface.top + rotation * center, half, surface.yaw);
+            self.support.push((center, half, handle));
+        }
+    }
+
+    fn above_patient(&self, p: Vec3, half: Vec3, landing: bool) -> f32 {
+        let local = Quat::from_rotation_y(-self.patient.yaw) * (p - self.patient.top);
+        // A held tool follows the surface under its centre. On release the
+        // whole footprint has to clear any higher adjacent support.
+        let margin = if landing { half.xz() } else { Vec2::ZERO };
+        let height = self.support.iter().filter(|(center, h, _)|
+            (local - *center).xz().abs().cmple(h.xz() + margin).all())
+            .map(|(center, h, _)| center.y + h.y).fold(0., f32::max);
+        self.patient.top.y + height + half.y + 0.015
+    }
+
+    pub fn clear_patient(&mut self) {
+        self.release();
+        let tools: Vec<_> = self.items.iter().filter(|i| i.patient).map(|i| i.tool).collect();
+        for tool in tools {
+            if let Some(i) = (0..8).find(|&i| self.free(i)) {
+                self.remove(tool.id);
+                self.spawn(tool, i);
+            } else {
+                // A loose tool can straddle two docks. Keep every paid item.
+                let all: Vec<_> = self.items.iter().map(|i| i.tool).collect();
+                for t in &all { self.remove(t.id); }
+                for (i,t) in all.into_iter().enumerate() { self.spawn(t, i); }
+                break;
+            }
+        }
     }
 
     pub fn fit_patient(&mut self, surface: Surface) {
@@ -129,6 +309,8 @@ impl Bench {
             self.world.remove_collider(handle);
         }
         self.pads = install(&mut self.world, surface);
+        self.world.remove_collider(self.pedestal);
+        self.pedestal = pedestal(&mut self.world, surface);
         let delta = Quat::from_rotation_y(surface.yaw - self.patient.yaw);
         for item in self.items.iter().filter(|item| item.patient) {
             let body = &mut self.world.bodies[item.body];
@@ -182,6 +364,12 @@ impl Bench {
         self.grip.as_ref().map(|g| self.items[g.index].tool.id)
     }
 
+    pub fn in_hand(&self) -> Option<(Tool, Vec3, f32)> {
+        let grip = self.grip.as_ref()?;
+        let item = &self.items[grip.index];
+        Some((item.tool, self.world.bodies[item.body].translation(), grip.velocity.xz().length()))
+    }
+
     pub fn grab(&mut self, id: ToolId) {
         let Some(index) = self.items.iter().position(|item| item.tool.id == id) else { return };
         let body = &mut self.world.bodies[self.items[index].body];
@@ -202,13 +390,14 @@ impl Bench {
     }
 
     pub fn carry(&mut self, t: f32) {
-        let Some(grip) = &mut self.grip else { return };
+        let Some(grip) = &self.grip else { return };
         let Some(start) = grip.start else { return };
         let item = &self.items[grip.index];
-        let dest = if item.patient { self.patient.top } else { PREP.top };
-        let p = start.lerp(dest + Vec3::Y * LIFT, t) + Vec3::Y * (0.32 * t * (1. - t));
+        let mut dest = if item.patient { self.patient.top } else { PREP.top } + Vec3::Y * LIFT;
+        if item.patient { dest.y = dest.y.max(self.above_patient(dest, item.tool.half, true)); }
+        let p = start.lerp(dest, t) + Vec3::Y * (0.32 * t * (1. - t));
         self.world.bodies[item.body].set_translation(p, true);
-        if t >= 1. { grip.start = None; }
+        if t >= 1. { self.grip.as_mut().unwrap().start = None; }
     }
 
     pub fn release(&mut self) {
@@ -238,6 +427,10 @@ impl Bench {
         // Keep a fast release inside the rim even if it would otherwise fly
         // over the lip before touching down. Preserve the tangential velocity.
         let surface = if item.patient { self.patient } else { PREP };
+        if item.patient && !self.support.is_empty() {
+            p = surface.clamp(p, item.tool.half, yaw);
+            p.y = p.y.max(self.above_patient(p, item.tool.half, true));
+        }
         let landing = p + Vec3::new(v.x, 0., v.y) * 0.17;
         v = (surface.clamp(landing, item.tool.half, yaw) - p).xz() / 0.17;
         let body = &mut self.world.bodies[item.body];
@@ -250,36 +443,80 @@ impl Bench {
     }
 
     fn follow(&mut self, target: Option<Vec3>, turn: f32) {
+        let hover = self.grip.as_ref().and_then(|g| {
+            let item = &self.items[g.index];
+            (item.patient && !self.support.is_empty()).then(|| {
+                let point = target.unwrap_or(self.world.bodies[item.body].translation());
+                self.above_patient(point, item.tool.half, false)
+            })
+        });
         let Some(grip) = &mut self.grip else { return };
         if grip.start.is_some() { return; }
         let item = &self.items[grip.index];
-        let body = &mut self.world.bodies[item.body];
-        let surface = if item.patient { self.patient } else { PREP };
+        let body = &self.world.bodies[item.body];
+        let mut surface = if item.patient { self.patient } else { PREP };
+        if hover.is_some() { surface.half.y = surface.half.y.max(0.45); }
         let p = body.translation();
         grip.yaw += turn * DT * 2.5;
         let mut aim = target.unwrap_or(p);
-        aim.y = surface.top.y + LIFT;
+        aim.y = hover.unwrap_or(surface.top.y + LIFT);
         let goal = surface.clamp(aim, item.tool.half, grip.yaw);
         let stiffness = 38. - 80. * item.tool.handling.wobble;
         grip.velocity += ((goal - p) * stiffness.powi(2) - grip.velocity * (2. * stiffness)) * DT;
-        let next = surface.clamp(p + grip.velocity * DT, item.tool.half, grip.yaw);
+        let mut next = surface.clamp(p + (grip.velocity * DT).clamp_length_max(0.025), item.tool.half, grip.yaw);
         let wobble = item.tool.handling.wobble * grip.velocity.x.clamp(-1., 1.);
-        body.set_rotation(Quat::from_rotation_y(grip.yaw + wobble), true);
+        let rotation = Quat::from_rotation_y(grip.yaw + wobble);
+        if !item.patient {
+            // Project the lifted tool onto the drape. Resolve only closing motion,
+            // leaving the solver in charge of the loose neighbour and the rim.
+            let h = item.tool.half;
+            let footprint = Cuboid::new(Vec3::new(h.x, 0.18, h.z));
+            let mut pose = *body.position();
+            pose.rotation = rotation;
+            for other in &self.items {
+                if other.patient || other.body == item.body { continue; }
+                pose.translation = next;
+                let b = &mut self.world.bodies[other.body];
+                let shape = self.world.colliders[other.collider].shape();
+                let Ok(Some(hit)) = bevy_rapier3d::rapier::parry::query::contact(
+                    &pose, &footprint, b.position(), shape, 0.,
+                ) else { continue };
+                let n = hit.normal1;
+                let approach = (next - p).dot(n);
+                if approach <= 0. { continue; }
+                next -= n * (-hit.dist).min(approach);
+                let speed = (0.7 * approach / DT).clamp(0.24, 0.68);
+                let impulse = (speed - b.linvel().dot(n)).max(0.) * b.mass();
+                b.apply_impulse(n * impulse, true);
+            }
+        }
+        let body = &mut self.world.bodies[item.body];
+        body.set_rotation(rotation, true);
         body.set_translation(next, true);
     }
 
     pub fn advance(&mut self, dt: f32, target: Option<Vec3>, turn: f32) -> Option<(ToolId, f32)> {
-        if self.items.is_empty() { return None; }
+        self.caster_sound = None;
+        if self.grip.is_none() && self.floor_drag.is_none()
+            && self.casters.iter().all(|c| self.world.bodies[c.body].is_sleeping())
+            && self.items.iter().all(|i| self.world.bodies[i.body].is_sleeping())
+        {
+            self.cooldown = (self.cooldown - dt).max(0.);
+            self.caster_cd = (self.caster_cd - dt).max(0.);
+            return None;
+        }
         self.remaining += dt.min(0.1);
         let mut impact = None;
         while self.remaining >= DT {
             self.remaining -= DT;
             self.cooldown = (self.cooldown - DT).max(0.);
             self.follow(target, turn);
+            self.pull_floor();
             for item in &mut self.items {
                 item.fall_speed = -self.world.bodies[item.body].linvel().y;
             }
             self.world.step();
+            self.settle_floor();
             for item in &self.items {
                 let body = &mut self.world.bodies[item.body];
                 if !body.is_enabled() || body.is_sleeping() { continue; }
@@ -308,6 +545,32 @@ impl Bench {
 mod tests {
     use super::*;
     use crate::career::Career;
+
+    #[test]
+    fn caster_rolls_upright_hits_the_wall_and_stops() {
+        let surface = Surface { top: Vec3::Y, half: Vec2::new(1.1, 0.30), yaw: 0. };
+        let mut bench = Bench::new(surface);
+        let prop = &FLOOR_PROPS[0];
+        let handle = bench.casters[0].body;
+        let body = &mut bench.world.bodies[handle];
+        body.apply_impulse(Vec3::X * (20. * prop.mass), true);
+        body.set_angvel(Vec3::Y * 2., true);
+        let mut farthest = prop.spawn.x;
+        for _ in 0..360 {
+            bench.advance(DT, None, 0.);
+            let (p, q) = bench.floor_pose(0);
+            assert!(p.y.abs() < 0.001 && (q * Vec3::Y).distance(Vec3::Y) < 0.001);
+            assert!(p.x.abs() + prop.radius <= 3.165
+                && p.z - prop.radius >= -1.715 && p.z + prop.radius <= 1.505,
+                "wall overrun at {p:?}, speed {:?}", bench.world.bodies[handle].linvel());
+            farthest = farthest.max(p.x);
+        }
+        assert!(farthest > 2.8);
+        let body = &bench.world.bodies[handle];
+        assert!(body.is_sleeping() && body.linvel() == Vec3::ZERO && body.angvel() == Vec3::ZERO);
+        bench.reset_floor();
+        assert_eq!(bench.floor_pose(0), (prop.spawn, Quat::IDENTITY));
+    }
 
     #[test]
     fn release_brakes_on_contact_and_carry_docks_without_jitter() {

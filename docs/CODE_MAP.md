@@ -4,7 +4,8 @@ Single binary. See [AGENTS.md](../AGENTS.md) for workflow and [README.md](../REA
 
 ## Follow a frame
 
-- `src/op3d/mod.rs` switches camera and input ownership in PreUpdate on F7 or BACK. Its `scene.rs` mounts the meshes in `assets/models/OPSaal.glb`, `camera.rs` handles station picking and glides, and `ui.rs` presents the 270px target. See [Stage 1](OP3D_PROGRESS.md) for anchors and controls. The medical case simulation stays in 2D.
+- `src/op3d/mod.rs` switches input and rendering in PreUpdate. `rooms.rs` owns room roots, lights and 2D panel returns. `scene.rs` mounts the embedded `assets/models/OPSaal.glb`, `office.rs` builds the Office, `camera.rs` handles picking and glides, and `ui.rs` presents the 270px target. `physics.rs` steps tools and casters. See [OP handover](OP3D_PROGRESS.md) for controls. Medical case simulation stays in 2D.
+- `src/op3d/patient.rs` generates the seeded mannequin and socket positions. `cases.rs` drives 3D practice steps, CaseRecord and the shared pixel displays. Live orders use the existing Workspace checkpoint transaction.
 - `src/main.rs` creates the texture in `setup`. The save and preferences load through `Game::launch` on a worker while `view::loading` renders. Update runs `play → beeps → smoke_test` in order. Windows defaults to DX12 for the UHD 620. `src/sound.rs` turns `Cue` into a finite `Voice`.
 - `src/view.rs` shares `actions` and `layout` between drawing and `hit`. `play` maps window input into the 640×360 `src/pixel.rs` Canvas. Only the close-up uses `world_cursor` to undo the drawing offset `SHIFT`. Table tests already use local coordinates.
 - `src/game.rs` owns `Game` and `Page`. Buttons and keys dispatch through `choose`. `escape` closes one layer, parks in-flight cases and pauses only at Desk. `tick` routes `Hand` to `play_room`, the current table or `Counter::update` and consumes events. Tutorial suspends the live game. Pause, settings and help stop treatment time.

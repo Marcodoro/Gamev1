@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 
-use super::{AMBER, CHARCOAL, Clinic, OpRoot, TEAL, Workspace, camera::{Rig, Station},
+use super::{AMBER, CHARCOAL, Clinic, OpRoot, Room3d, TEAL, Workspace, camera::{Rig, Station},
     tools::{CATALOG, ToolId, ToolTier}};
 
 const MARGIN: f32 = 16.;
@@ -16,13 +16,25 @@ const GUTTER: f32 = 4.;
 pub(super) enum Button {
     Back,
     Overview,
+    Office,
+    Next,
 }
 
 impl Button {
+    fn visible(self, rig: &Rig, done: bool) -> bool {
+        match self {
+            Self::Back => true,
+            Self::Overview => rig.zoomed(),
+            Self::Office => rig.room == Room3d::Op && !rig.zoomed(),
+            Self::Next => done && rig.room == Room3d::Op && rig.locked(),
+        }
+    }
+
     fn rect(self) -> Rect {
         let (left, width) = match self {
             Self::Back => (MARGIN, BACK_WIDTH),
-            Self::Overview => (MARGIN + BACK_WIDTH + GAP, 104.),
+            Self::Overview | Self::Office => (MARGIN + BACK_WIDTH + GAP, 104.),
+            Self::Next => (MARGIN + BACK_WIDTH + GAP * 2. + 104., 136.),
         };
         Rect::new(left, MARGIN, left + width, MARGIN + HEIGHT)
     }
@@ -52,10 +64,10 @@ pub(super) fn offer_at(size: Vec2, cursor: Option<Vec2>) -> Option<ToolId> {
         .find_map(|(i, id)| cell(size, i).contains(point).then_some(id))
 }
 
-pub(super) fn button_at(cursor: Option<Vec2>, zoomed: bool) -> Option<Button> {
+pub(super) fn button_at(cursor: Option<Vec2>, rig: &Rig, done: bool) -> Option<Button> {
     let point = cursor?;
-    [Button::Back, Button::Overview].into_iter()
-        .find(|b| (*b == Button::Back || zoomed) && b.rect().contains(point))
+    [Button::Back, Button::Overview, Button::Office, Button::Next].into_iter()
+        .find(|b| b.visible(rig, done) && b.rect().contains(point))
 }
 
 // The built-in font subset has no euro glyph. Keep prices in the same text run.
@@ -90,7 +102,8 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
             ..default()
         },
     )).id();
-    for (button, label) in [(Button::Back, "BACK"), (Button::Overview, "OVERVIEW")] {
+    for (button, label) in [(Button::Back, "BACK"), (Button::Overview, "OVERVIEW"),
+        (Button::Office, "OFFICE"), (Button::Next, "NEXT PATIENT")] {
         let rect = button.rect();
         commands.spawn((
             ChildOf(root),
@@ -117,10 +130,18 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
         font.clone(),
         TextColor(INK),
     ));
+    #[cfg(debug_assertions)]
+    commands.spawn((
+        ChildOf(root), Fps, Text::new(""), TextFont::from_font_size(FontSize::Px(12.)), TextColor(INK),
+        Node { position_type: PositionType::Absolute, top: px(MARGIN), right: px(MARGIN),
+            padding: UiRect::axes(px(GAP), px(4)), ..default() },
+        BackgroundColor(CHARCOAL),
+    ));
     commands.spawn((
         ChildOf(root), Field::Cash, Text::new(""), font.clone(), TextColor(INK),
         children![currency.clone()],
-        Node { position_type: PositionType::Absolute, top: px(MARGIN), right: px(MARGIN),
+        Node { position_type: PositionType::Absolute, top: px(MARGIN),
+            right: px(if cfg!(debug_assertions) { 176. } else { MARGIN }),
             padding: UiRect::axes(px(12), px(GAP)), ..default() },
         BackgroundColor(CHARCOAL),
     ));
@@ -157,9 +178,9 @@ pub(super) fn update(
     mut offers: Query<(&Offer, &mut Node, &mut Visibility, &mut BackgroundColor), Without<Button>>,
     mut fields: Query<(&Field, &mut Text, &mut Node, &mut TextColor), Without<Offer>>,
 ) {
-    let hot = button_at(window.cursor_position(), rig.zoomed());
+    let hot = button_at(window.cursor_position(), &rig, work.case.done());
     for (&button, mut visibility, mut bg) in &mut buttons {
-        let visible = button == Button::Back || rig.zoomed();
+        let visible = button.visible(&rig, work.case.done());
         visibility.set_if_neq(if visible { Visibility::Inherited } else { Visibility::Hidden });
         bg.set_if_neq(BackgroundColor(if Some(button) == hot { TEAL } else { CHARCOAL }));
     }
@@ -207,5 +228,21 @@ pub(super) fn update(
             }
         };
         if text.0 != value { text.0 = value; }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[derive(Component)]
+pub(super) struct Fps;
+
+#[cfg(debug_assertions)]
+pub(super) fn fps(time: Res<Time<Real>>, mut label: Single<&mut Text, With<Fps>>,
+    mut sample: Local<(u32, f32)>) {
+    sample.0 += 1;
+    sample.1 += time.delta_secs();
+    if sample.1 >= 0.5 {
+        let hz = sample.0 as f32 / sample.1;
+        label.0 = format!("{hz:.0} FPS / {:.1} MS", 1000. / hz);
+        *sample = (0, 0.);
     }
 }

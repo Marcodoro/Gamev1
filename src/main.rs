@@ -36,7 +36,7 @@ use bevy::{
     render::{
         RenderPlugin,
         render_resource::{Extent3d, TextureDimension, TextureFormat},
-        settings::{Backends, RenderCreation, WgpuSettings},
+        settings::{Backends, InstanceFlags, RenderCreation, WgpuSettings},
     },
     window::{MonitorSelection, PresentMode, WindowMode, WindowResolution},
 };
@@ -66,24 +66,13 @@ fn main() -> AppExit {
     if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
         gpu.backends = Some(Backends::DX12);
     }
-    let mut plugins = DefaultPlugins.build();
-    #[cfg(debug_assertions)]
-    if std::env::var_os("BEVY_ASSET_ROOT").is_none()
-        && std::env::var_os("CARGO_MANIFEST_DIR").is_none()
-        && std::env::current_exe().is_ok_and(|exe| {
-            !exe.with_file_name("assets").join("models/OPSaal.glb").is_file()
-        })
-    {
-        // A directly launched target/debug executable has no Cargo asset root.
-        plugins = plugins.set(AssetPlugin {
-            file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into(),
-            ..default()
-        });
-    }
+    // Avoid driver debug-layer work on every draw. Explicit WGPU_* overrides still win.
+    gpu.instance_flags.remove(InstanceFlags::DEBUG | InstanceFlags::VALIDATION);
+    gpu.instance_flags = gpu.instance_flags.with_env();
     App::new()
         .insert_resource(ClearColor(Color::srgb_u8(16, 28, 41)))
         .add_plugins(
-            plugins
+            DefaultPlugins
                 .set(RenderPlugin {
                     render_creation: RenderCreation::Automatic(Box::new(gpu)),
                     ..default()
@@ -103,16 +92,6 @@ fn main() -> AppExit {
         .add_audio_source::<Cue>()
         .add_plugins(op3d::OpRoomPlugin)
         .add_systems(Startup, setup)
-        .add_systems(Last, |time: Res<Time<Real>>, mut samples: Local<Vec<f32>>, mut elapsed: Local<f32>| {
-            *elapsed += time.delta_secs();
-            samples.push(time.delta_secs()*1000.);
-            if *elapsed >= 1. {
-                samples.sort_by(f32::total_cmp);
-                println!("FPS {:.1} median {:.1}ms p95 {:.1}ms", samples.len() as f32 / *elapsed, samples[samples.len()/2], samples[samples.len()*95/100]);
-                *elapsed = 0.;
-                samples.clear();
-            }
-        })
         .add_systems(Update, (play, beeps, smoke_test).chain())
         .run()
 }
@@ -334,9 +313,9 @@ fn play(
         state.game.choose(9);
     } else if key(KeyCode::KeyH) {
         state.game.choose(10);
-    } else if key(KeyCode::F1) {
+    } else if key(KeyCode::F1) && !op.in_panel() {
         state.game.tutorial();
-    } else if key(KeyCode::Tab) && !state.game.paused {
+    } else if key(KeyCode::Tab) && !op.in_panel() && !state.game.paused {
         state.game.choose(7);
     } else if key(KeyCode::KeyR) {
         state.game.recover_tool();
