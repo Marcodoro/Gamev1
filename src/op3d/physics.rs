@@ -1,0 +1,346 @@
+//! Fixed-step mechanics in metres. Only pose, control targets and impact speeds cross this boundary.
+use bevy::math::{Mat3, Quat, Vec2, Vec3, Vec3Swizzles};
+use bevy_rapier3d::rapier::prelude::*;
+
+use super::tools::{Tool, ToolId};
+use crate::table::DT;
+
+// Centre of the flat support under the drape (Cube.028), not the hanging cloth bounds.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Surface {
+    pub top: Vec3,
+    pub half: Vec2,
+    pub yaw: f32,
+}
+
+pub(super) const PREP: Surface = Surface {
+    top: Vec3::new(-1.218, 0.895, 0.812),
+    half: Vec2::new(0.333, 0.300),
+    yaw: 0.,
+};
+pub(super) const TRAY: Surface = Surface {
+    top: Vec3::new(-1.372, 0.907, 0.864),
+    half: Vec2::new(0.151, 0.210),
+    yaw: 0.,
+};
+pub(super) const SLIP: Surface = Surface {
+    top: Vec3::new(-1.218, 0.905, 0.589),
+    half: Vec2::new(0.145, 0.055),
+    yaw: 0.,
+};
+pub(super) const LIFT: f32 = 0.105;
+
+impl Surface {
+    pub fn contains(self, point: Vec3) -> bool {
+        let local = Quat::from_rotation_y(-self.yaw) * (point - self.top);
+        local.xz().abs().cmple(self.half).all()
+    }
+
+    fn clamp(self, point: Vec3, half: Vec3, yaw: f32) -> Vec3 {
+        let rotation = Quat::from_rotation_y(self.yaw);
+        let mut local = rotation.inverse() * (point - self.top);
+        let size = (Mat3::from_rotation_y(yaw - self.yaw).abs() * half).xz();
+        let limit = (self.half - size - Vec2::splat(0.014)).max(Vec2::ZERO);
+        local.x = local.x.clamp(-limit.x, limit.x);
+        local.z = local.z.clamp(-limit.y, limit.y);
+        self.top + rotation * local
+    }
+
+    pub fn rails(self) -> [(Vec3, Vec3); 4] {
+        let Vec2 { x, y: z } = self.half;
+        let edge = |dx, dz, hx, hz| (
+            self.top + Quat::from_rotation_y(self.yaw) * Vec3::new(dx, 0.009, dz),
+            Vec3::new(hx, 0.011, hz),
+        );
+        [
+            edge(-x + 0.005, 0., 0.005, z),
+            edge(x - 0.005, 0., 0.005, z),
+            edge(0., -z + 0.005, x - 0.01, 0.005),
+            edge(0., z - 0.005, x - 0.01, 0.005),
+        ]
+    }
+}
+
+// Four marked dock positions and four spare positions on the cloth.
+pub(super) fn slot(i: usize) -> Vec3 {
+    let x = [-0.072, 0.072, 0.229, 0.375][(i / 4) * 2 + i % 2];
+    let z = if i % 4 < 2 { -0.10 } else { 0.10 };
+    Vec3::new(TRAY.top.x + x, if i < 4 { TRAY.top.y } else { PREP.top.y }, TRAY.top.z + z)
+}
+
+fn fixed(world: &mut PhysicsWorld, at: Vec3, half: Vec3, yaw: f32) -> ColliderHandle {
+    world.insert_collider(
+        ColliderBuilder::cuboid(half.x, half.y, half.z)
+            .translation(at).rotation(Vec3::Y * yaw)
+            .friction(1.65).restitution(0.02),
+        None,
+    )
+}
+
+fn install(world: &mut PhysicsWorld, surface: Surface) -> [ColliderHandle; 5] {
+    let top = fixed(world, surface.top - Vec3::Y * 0.025,
+        Vec3::new(surface.half.x, 0.025, surface.half.y), surface.yaw);
+    let [a, b, c, d] = surface.rails().map(|(p, h)| fixed(world, p, h, surface.yaw));
+    [top, a, b, c, d]
+}
+
+struct Item {
+    tool: Tool,
+    body: RigidBodyHandle,
+    collider: ColliderHandle,
+    patient: bool,
+    fall_speed: f32,
+}
+
+struct Grip {
+    index: usize,
+    velocity: Vec3,
+    yaw: f32,
+    start: Option<Vec3>,
+}
+
+pub(super) struct Bench {
+    world: PhysicsWorld,
+    items: Vec<Item>,
+    patient: Surface,
+    pads: [ColliderHandle; 5],
+    grip: Option<Grip>,
+    remaining: f32,
+    cooldown: f32,
+}
+
+impl Bench {
+    pub fn new(patient: Surface) -> Self {
+        let mut world = PhysicsWorld { gravity: -Vec3::Y * 9.81, ..Default::default() };
+        world.integration_parameters.dt = DT;
+        world.integration_parameters.max_ccd_substeps = 3;
+        install(&mut world, PREP);
+        let pads = install(&mut world, patient);
+        for surface in [TRAY, SLIP] {
+            let h = (surface.top.y - PREP.top.y) * 0.5;
+            fixed(&mut world, surface.top - Vec3::Y * h, Vec3::new(surface.half.x, h, surface.half.y), 0.);
+        }
+        Self { world, items: Vec::new(), patient, pads, grip: None, remaining: 0., cooldown: 0. }
+    }
+
+    pub fn fit_patient(&mut self, surface: Surface) {
+        if self.patient == surface { return; }
+        for handle in self.pads {
+            self.world.remove_collider(handle);
+        }
+        self.pads = install(&mut self.world, surface);
+        let delta = Quat::from_rotation_y(surface.yaw - self.patient.yaw);
+        for item in self.items.iter().filter(|item| item.patient) {
+            let body = &mut self.world.bodies[item.body];
+            let p = surface.top + delta * (body.translation() - self.patient.top);
+            body.set_translation(p, true);
+            body.set_rotation(delta * *body.rotation(), true);
+        }
+        self.patient = surface;
+    }
+
+    pub fn poses(&self) -> impl Iterator<Item = (Tool, Vec3, Quat, bool)> + '_ {
+        self.items.iter().map(|item| {
+            let body = &self.world.bodies[item.body];
+            (item.tool, body.translation(), *body.rotation(), item.patient)
+        })
+    }
+
+    pub fn has(&self, id: ToolId) -> bool {
+        self.items.iter().any(|item| item.tool.id == id)
+    }
+
+    pub fn free(&self, i: usize) -> bool {
+        self.poses().all(|(tool, p, q, patient)| {
+            if patient || self.held() == Some(tool.id) { return true; }
+            let extents = (Mat3::from_quat(q).abs() * tool.half).xz();
+            (p - slot(i)).xz().abs().cmpge(extents + Vec2::new(0.054, 0.088)).any()
+        })
+    }
+
+    pub fn spawn(&mut self, tool: Tool, i: usize) {
+        let h = tool.half;
+        let (body, collider) = self.world.insert(
+            RigidBodyBuilder::dynamic()
+                .translation(slot(i) + Vec3::Y * (h.y + 0.033))
+                .enabled_rotations(false, true, false)
+                .linear_damping(2.4).angular_damping(9.).ccd_enabled(true),
+            ColliderBuilder::cuboid(h.x, h.y, h.z).mass(0.24)
+                .friction(tool.handling.friction).restitution(0.035),
+        );
+        self.items.push(Item { tool, body, collider, patient: false, fall_speed: 0. });
+    }
+
+    pub fn remove(&mut self, id: ToolId) {
+        // Inventory reconciliation happens only between visits, with empty hands.
+        if let Some(i) = self.items.iter().position(|item| item.tool.id == id) {
+            self.world.remove_body(self.items.remove(i).body);
+        }
+    }
+
+    pub fn held(&self) -> Option<ToolId> {
+        self.grip.as_ref().map(|g| self.items[g.index].tool.id)
+    }
+
+    pub fn grab(&mut self, id: ToolId) {
+        let Some(index) = self.items.iter().position(|item| item.tool.id == id) else { return };
+        let body = &mut self.world.bodies[self.items[index].body];
+        let q = body.rotation();
+        let yaw = 2. * q.y.atan2(q.w);
+        // Keep the tool out of the solver while lifted, including during transfers.
+        body.set_enabled(false);
+        self.grip = Some(Grip { index, velocity: Vec3::ZERO, yaw, start: None });
+    }
+
+    pub fn transfer(&mut self) {
+        if let Some(grip) = &mut self.grip {
+            let item = &mut self.items[grip.index];
+            item.patient = !item.patient;
+            grip.start = Some(self.world.bodies[item.body].translation());
+            grip.velocity = Vec3::ZERO;
+        }
+    }
+
+    pub fn carry(&mut self, t: f32) {
+        let Some(grip) = &mut self.grip else { return };
+        let Some(start) = grip.start else { return };
+        let item = &self.items[grip.index];
+        let dest = if item.patient { self.patient.top } else { PREP.top };
+        let p = start.lerp(dest + Vec3::Y * LIFT, t) + Vec3::Y * (0.32 * t * (1. - t));
+        self.world.bodies[item.body].set_translation(p, true);
+        if t >= 1. { grip.start = None; }
+    }
+
+    pub fn release(&mut self) {
+        self.carry(1.);
+        let Some(grip) = self.grip.take() else { return };
+        let item = &self.items[grip.index];
+        let mut p = self.world.bodies[item.body].translation();
+        let mut v = grip.velocity.xz().clamp_length_max(0.48);
+        let dock = !item.patient && v.length() < 0.32 && TRAY.contains(p);
+        let mut yaw = grip.yaw;
+        if dock {
+            let nearest = (0..4).min_by(|&a, &b| {
+                slot(a).distance_squared(p).total_cmp(&slot(b).distance_squared(p))
+            }).unwrap();
+            let target = slot(nearest);
+            let close = (target - p).xz().length() < 0.095 * item.tool.handling.forgiveness;
+            if close && self.items.iter().enumerate().all(|(i, other)| {
+                i == grip.index || (self.world.bodies[other.body].translation() - target)
+                    .xz().length() > 0.132
+            }) {
+                p.x = target.x;
+                p.z = target.z;
+                yaw = 0.;
+                v = Vec2::ZERO;
+            }
+        }
+        // Keep a fast release inside the rim even if it would otherwise fly
+        // over the lip before touching down. Preserve the tangential velocity.
+        let surface = if item.patient { self.patient } else { PREP };
+        let landing = p + Vec3::new(v.x, 0., v.y) * 0.17;
+        v = (surface.clamp(landing, item.tool.half, yaw) - p).xz() / 0.17;
+        let body = &mut self.world.bodies[item.body];
+        body.set_enabled(true);
+        body.set_translation(p, true);
+        body.set_rotation(Quat::from_rotation_y(yaw), true);
+        body.set_linvel(Vec3::new(v.x, 0., v.y).clamp_length_max(0.48), true);
+        body.set_angvel(Vec3::ZERO, true);
+        body.wake_up(true);
+    }
+
+    fn follow(&mut self, target: Option<Vec3>, turn: f32) {
+        let Some(grip) = &mut self.grip else { return };
+        if grip.start.is_some() { return; }
+        let item = &self.items[grip.index];
+        let body = &mut self.world.bodies[item.body];
+        let surface = if item.patient { self.patient } else { PREP };
+        let p = body.translation();
+        grip.yaw += turn * DT * 2.5;
+        let mut aim = target.unwrap_or(p);
+        aim.y = surface.top.y + LIFT;
+        let goal = surface.clamp(aim, item.tool.half, grip.yaw);
+        let stiffness = 38. - 80. * item.tool.handling.wobble;
+        grip.velocity += ((goal - p) * stiffness.powi(2) - grip.velocity * (2. * stiffness)) * DT;
+        let next = surface.clamp(p + grip.velocity * DT, item.tool.half, grip.yaw);
+        let wobble = item.tool.handling.wobble * grip.velocity.x.clamp(-1., 1.);
+        body.set_rotation(Quat::from_rotation_y(grip.yaw + wobble), true);
+        body.set_translation(next, true);
+    }
+
+    pub fn advance(&mut self, dt: f32, target: Option<Vec3>, turn: f32) -> Option<(ToolId, f32)> {
+        if self.items.is_empty() { return None; }
+        self.remaining += dt.min(0.1);
+        let mut impact = None;
+        while self.remaining >= DT {
+            self.remaining -= DT;
+            self.cooldown = (self.cooldown - DT).max(0.);
+            self.follow(target, turn);
+            for item in &mut self.items {
+                item.fall_speed = -self.world.bodies[item.body].linvel().y;
+            }
+            self.world.step();
+            for item in &self.items {
+                let body = &mut self.world.bodies[item.body];
+                if !body.is_enabled() || body.is_sleeping() { continue; }
+                let supported = self.world.narrow_phase.contact_pairs_with(item.collider)
+                    .any(|pair| pair.total_impulse().y.abs() > 0.0001);
+                if !supported { continue; }
+                if item.fall_speed > 0.38 && self.cooldown <= 0. {
+                    impact = Some((item.tool.id, item.fall_speed));
+                    self.cooldown = 0.12;
+                }
+                let mut v = body.linvel();
+                let brake = 1. - DT * 16. * item.tool.handling.friction;
+                v.x *= brake;
+                v.z *= brake;
+                body.set_linvel(v, false);
+                if v.length_squared() < 0.035_f32.powi(2) && body.angvel().length() < 0.22 {
+                    body.sleep();
+                }
+            }
+        }
+        impact
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::career::Career;
+
+    #[test]
+    fn release_brakes_on_contact_and_carry_docks_without_jitter() {
+        let surface = Surface { top: Vec3::Y, half: Vec2::new(1.1, 0.30), yaw: 0. };
+        let mut bench = Bench::new(surface);
+        let tool = ToolId::Ice.quote(&Career::new(false));
+        bench.spawn(tool, 4);
+        let handle = bench.items[0].body;
+        let start = slot(4) + Vec3::Y * LIFT;
+        let body = &mut bench.world.bodies[handle];
+        body.set_translation(start, true);
+        body.set_linvel(Vec3::new(0.39, 0., 0.), true);
+        let mut sounds = 0;
+        for _ in 0..48 {
+            sounds += usize::from(bench.advance(DT, None, 0.).is_some());
+        }
+        let body = &bench.world.bodies[handle];
+        assert!((body.translation().y - PREP.top.y - tool.half.y).abs() < 0.003);
+        assert!(body.translation().x - start.x < 0.075);
+        assert!(body.is_sleeping());
+        assert_eq!(sounds, 1);
+        bench.grab(tool.id);
+        for _ in 0..72 {
+            bench.advance(DT, Some(slot(1) + Vec3::X * 0.02), 0.);
+        }
+        bench.release();
+        for _ in 0..48 { bench.advance(DT, None, 0.); }
+        assert!(bench.world.bodies[handle].translation().distance(slot(1) + Vec3::Y * tool.half.y) < 0.004);
+        bench.grab(tool.id);
+        bench.transfer();
+        bench.carry(1.);
+        bench.release();
+        for _ in 0..48 { bench.advance(DT, None, 0.); }
+        assert!(bench.world.bodies[handle].translation().distance(surface.top + Vec3::Y * tool.half.y) < 0.004);
+    }
+}

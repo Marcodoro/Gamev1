@@ -1,0 +1,421 @@
+use std::f32::consts::FRAC_PI_2;
+
+use bevy::{
+    asset::RenderAssetUsages,
+    camera::primitives::Aabb,
+    gltf::GltfMaterialName,
+    image::ImageSampler,
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    transform::helper::TransformHelper,
+    world_serialization::WorldInstanceReady,
+};
+
+use super::{CHARCOAL, OpRoot, TEAL, camera::{PREP, Rig, Station, XRAY}};
+
+const OP_TABLE_OFFSET: Vec3 = Vec3::ZERO;
+const OP_TABLE_SCALE: f32 = 0.30;
+const OP_TABLE_ROT_Y: f32 = -FRAC_PI_2;
+
+const CEILING_Y: f32 = 2.48;
+const MODEL_UNIT: f32 = 0.30;
+
+#[derive(Resource)]
+pub(super) struct TablePlacement {
+    offset: Vec3,
+    scale: f32,
+    yaw: f32,
+}
+
+impl Default for TablePlacement {
+    fn default() -> Self {
+        Self { offset: OP_TABLE_OFFSET, scale: OP_TABLE_SCALE, yaw: OP_TABLE_ROT_Y }
+    }
+}
+
+impl TablePlacement {
+    fn transform(&self) -> Transform {
+        Transform::from_translation(self.offset)
+            .with_rotation(Quat::from_rotation_y(self.yaw))
+            .with_scale(Vec3::splat(self.scale))
+    }
+
+    // Camera and hit volume follow live edits about the grounded pedestal.
+    pub fn point(&self, p: Vec3) -> Vec3 {
+        self.offset + Quat::from_rotation_y(self.yaw + FRAC_PI_2) * p * (self.scale / MODEL_UNIT)
+    }
+
+    pub fn pad_bounds(&self) -> Aabb3d {
+        let axes = Mat3::from_rotation_y(self.yaw + FRAC_PI_2).abs();
+        let half = axes * Vec3::new(1.126, 0.15, 0.375) * (self.scale / MODEL_UNIT);
+        Aabb3d::new(self.point(Vec3::Y * 1.045), half)
+    }
+
+    pub fn surface(&self) -> super::physics::Surface {
+        super::physics::Surface {
+            top: self.point(Vec3::new(0., 0.987, 0.007)),
+            half: Vec2::new(1.1255, 0.30) * (self.scale / MODEL_UNIT),
+            yaw: self.yaw + FRAC_PI_2,
+        }
+    }
+}
+
+#[derive(Component)]
+pub(super) struct Table;
+
+#[cfg(debug_assertions)]
+pub(super) fn adjust_table(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut table: ResMut<TablePlacement>,
+    mut root: Query<&mut Transform, With<Table>>,
+) {
+    use KeyCode::*;
+    if !keys.pressed(KeyO) {
+        return;
+    }
+    let step = |plus, minus| (keys.just_pressed(plus) as i32 - keys.just_pressed(minus) as i32) as f32;
+    let delta = Vec3::new(step(ArrowRight, ArrowLeft), step(PageUp, PageDown), step(ArrowDown, ArrowUp));
+    let turn = step(KeyE, KeyQ);
+    let scale = step(BracketRight, BracketLeft);
+    if delta == Vec3::ZERO && turn == 0. && scale == 0. {
+        return;
+    }
+    table.offset += delta * 0.01;
+    table.yaw += turn.to_radians();
+    table.scale = (table.scale + scale * 0.005).clamp(0.1, 0.6);
+    for mut pose in &mut root {
+        *pose = table.transform();
+    }
+    let Vec3 { x, y, z } = table.offset;
+    println!("const OP_TABLE_OFFSET: Vec3 = Vec3::new({x:.3}, {y:.3}, {z:.3});\n\
+              const OP_TABLE_SCALE: f32 = {:.3};\nconst OP_TABLE_ROT_Y: f32 = {:.6};",
+        table.scale, table.yaw);
+}
+
+pub(super) fn spawn(commands: &mut Commands, assets: &AssetServer) {
+    commands.spawn((
+        OpRoot,
+        WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset("models/OPSaal.glb"))),
+    )).observe(assemble);
+}
+
+// Scene 0 is a flat Blender room. Keep the authored node transforms intact below
+// a pivot per prop. The exported room floor is not the bottom of the table.
+struct Parts {
+    nodes: Vec<Entity>,
+    min: Vec3,
+    max: Vec3,
+}
+
+impl Parts {
+    fn new() -> Self {
+        Self { nodes: Vec::new(), min: Vec3::splat(f32::INFINITY), max: Vec3::splat(f32::NEG_INFINITY) }
+    }
+
+    fn add(&mut self, node: Entity, center: Vec3, half: Vec3) {
+        self.nodes.push(node);
+        self.min = self.min.min(center - half);
+        self.max = self.max.max(center + half);
+    }
+
+    fn base(&self) -> Vec3 {
+        let center = (self.min + self.max) * 0.5;
+        Vec3::new(center.x, self.min.y, center.z)
+    }
+
+    fn mount(&self, commands: &mut Commands, parent: Entity, pose: Transform, pivot: Vec3) -> Entity {
+        let root = commands.spawn((ChildOf(parent), pose, Visibility::Inherited)).id();
+        commands.spawn((ChildOf(root), Transform::from_translation(-pivot), Visibility::Inherited))
+            .add_children(&self.nodes);
+        root
+    }
+}
+
+fn assemble(
+    ready: On<WorldInstanceReady>,
+    mut commands: Commands,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    transforms: TransformHelper,
+    pieces: Query<(&ChildOf, &Aabb, &MeshMaterial3d<StandardMaterial>, Option<&GltfMaterialName>)>,
+    placement: Res<TablePlacement>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let room = ready.entity;
+    let mut table = Parts::new();
+    let mut prep = Parts::new();
+    let mut stool = Parts::new();
+    let mut cart = Parts::new();
+    let mut lamps = [Parts::new(), Parts::new()];
+
+    for mesh in children.iter_descendants(room) {
+        let Ok((parent, bounds, material, name)) = pieces.get(mesh) else { continue };
+        let node = parent.parent();
+        let node_name = names.get(node).unwrap().as_str();
+        let surface = name.map_or("", |n| n.0.as_str());
+        // WorldInstanceReady precedes transform propagation. Transform the local
+        // boxes with the full affine basis, including nonuniform Blender scales.
+        let affine = transforms.compute_global_transform(mesh).unwrap().affine();
+        let center: Vec3 = affine.transform_point3a(bounds.center).into();
+        let half: Vec3 = (affine.matrix3.abs() * bounds.half_extents).into();
+
+        // Replace the bare shell and old wall sign. Drop the stray back casters,
+        // duplicate boom and subpixel LEDs (one diffuser per head replaces them).
+        if center.x < 0. || matches!(node_name, "Boden" | "Cube.008") || surface == "Leuchte" {
+            commands.entity(node).despawn();
+            continue;
+        }
+        let is_table = matches!(node_name,
+            "Cube" | "Cube.001" | "Cube.002" | "Cube.003" | "Cube.004" | "Cube.005" | "Cube.006"
+            | "Cylinder" | "Cylinder.001" | "BézierCurve" | "BézierCurve.001"
+        );
+        let group = if is_table {
+            &mut table
+        } else if center.y > 6. {
+            &mut lamps[usize::from(center.z < 0.)]
+        } else if center.z < -4.5 {
+            &mut cart
+        } else if center.z > 0. {
+            &mut prep
+        } else {
+            &mut stool
+        };
+        group.add(node, center, half);
+
+        if let Some(mut source) = materials.get_mut(&material.0) {
+            match surface {
+                "BlauesOPTuch" => source.base_color = TEAL,
+                "Klinisch_Weiss" => source.base_color = Color::srgb_u8(156, 161, 163),
+                "Klinisch_HellBlau" => source.base_color = Color::srgb_u8(124, 130, 132),
+                "OP-Metall" => source.metallic = 0.55,
+                "OP-Tisch_Polster" => source.perceptual_roughness = source.perceptual_roughness.max(0.72),
+                _ => {}
+            }
+        }
+        let station = match surface {
+            "OP-Tisch_Polster" if is_table => Station::Patient,
+            "BlauesOPTuch" => Station::PrepTable,
+            _ => continue,
+        };
+        commands.entity(mesh).insert(Highlight::new(station, &material.0, &mut materials));
+    }
+
+    let pose = placement.transform();
+    let pivot = table.base();
+    let root = table.mount(&mut commands, room, pose, pivot);
+    commands.entity(root).insert(Table);
+    let half = Mat3::from_quat(pose.rotation).abs() * ((table.max - table.min) * pose.scale * 0.5);
+    let center = pose.translation + Vec3::Y * half.y;
+    println!("OPSaal table AABB (min, max, size) = ({:.4}, {:.4}, {:.4})",
+        center - half, center + half, half * 2.);
+
+    let prop = |at, yaw| Transform::from_translation(at)
+        .with_rotation(Quat::from_rotation_y(yaw)).with_scale(Vec3::splat(MODEL_UNIT));
+    prep.mount(&mut commands, room, prop(PREP, -FRAC_PI_2), prep.base());
+    stool.mount(&mut commands, room, prop(Vec3::new(0.25, 0., 0.73), -FRAC_PI_2), stool.base());
+    cart.mount(&mut commands, room, prop(Vec3::new(1.63, 0., -0.07), -2.29), cart.base());
+
+    for (lamp, side, head_z) in [(&lamps[0], -1., 0.56), (&lamps[1], 1., -2.22)] {
+        let mount = Vec3::new(side * 0.62, CEILING_Y, 0.68);
+        let pivot = Vec3::new(4.40, lamp.max.y, head_z);
+        let ceiling = commands.spawn((ChildOf(room), Transform::from_translation(mount), Visibility::Inherited)).id();
+        lamp.mount(&mut commands, ceiling, prop(Vec3::ZERO, -FRAC_PI_2), pivot);
+        let y = (6.575 - lamp.max.y) * MODEL_UNIT;
+        commands.spawn((
+            ChildOf(ceiling),
+            Mesh3d(meshes.add(Cylinder::new(0.128, 0.012))),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                emissive: LinearRgba::rgb(0.72, 0.79, 0.82),
+                ..default()
+            })),
+            Transform::from_xyz(0., y, 0.),
+        ));
+        commands.spawn((
+            ChildOf(ceiling),
+            SpotLight {
+                color: Color::srgb_u8(255, 249, 236),
+                intensity: 50_000.,
+                range: 4.2,
+                shadow_maps_enabled: true,
+                shadow_depth_bias: 0.003,
+                shadow_normal_bias: 1.2,
+                inner_angle: 0.40,
+                outer_angle: 1.04,
+                ..default()
+            },
+            Transform::from_xyz(0., y - 0.025, 0.)
+                .looking_at(Vec3::new(side * 0.91, 0.60, 0.48) - mount, Dir3::Y),
+        ));
+    }
+    shell(&mut commands, room, &mut meshes, &mut materials, &mut images);
+    super::tools::furnish(&mut commands, room, &mut meshes, &mut materials, &mut images);
+}
+
+#[derive(Component)]
+pub(super) struct Highlight {
+    station: Station,
+    base: Handle<StandardMaterial>,
+    lit: Handle<StandardMaterial>,
+}
+
+impl Highlight {
+    fn new(station: Station, base: &Handle<StandardMaterial>, materials: &mut Assets<StandardMaterial>) -> Self {
+        let mut lit = materials.get(base).unwrap().clone();
+        lit.emissive = LinearRgba::rgb(0.012, 0.052, 0.041);
+        Self { station, base: base.clone(), lit: materials.add(lit) }
+    }
+}
+
+pub(super) fn highlight(
+    rig: Res<Rig>,
+    mut surfaces: Query<(&Highlight, &mut MeshMaterial3d<StandardMaterial>)>,
+) {
+    for (item, mut material) in &mut surfaces {
+        let target = if rig.hover == Some(item.station) { &item.lit } else { &item.base };
+        if material.0 != *target {
+            material.0 = target.clone();
+        }
+    }
+}
+
+fn shell(
+    commands: &mut Commands,
+    room: Entity,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) {
+    let matte = |base_color| StandardMaterial { base_color, perceptual_roughness: 0.94, ..default() };
+    let concrete = materials.add(matte(Color::srgb_u8(130, 126, 120)));
+    let wall = materials.add(matte(Color::srgb_u8(165, 151, 138)));
+    let trim = materials.add(matte(Color::srgb_u8(63, 66, 65)));
+    let frame = materials.add(matte(CHARCOAL));
+    let casing = materials.add(matte(Color::srgb_u8(86, 92, 94)));
+    let cube = meshes.add(Cuboid::default());
+    let block = |c: &mut Commands, parent, pos, size, material: &Handle<StandardMaterial>| {
+        c.spawn((
+            ChildOf(parent),
+            Mesh3d(cube.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform::from_translation(pos).with_scale(size),
+        )).id()
+    };
+
+    block(commands, room, Vec3::new(0., -0.05, 2.), Vec3::new(6.6, 0.1, 7.6), &concrete);
+    block(commands, room, Vec3::new(0., CEILING_Y + 0.05, 2.), Vec3::new(6.6, 0.1, 7.6), &wall);
+    block(commands, room, Vec3::new(0., 1.5, -1.8), Vec3::new(6.6, 3., 0.1), &wall);
+    block(commands, room, Vec3::new(0., 0.055, -1.73), Vec3::new(6.6, 0.11, 0.04), &trim);
+    for side in [-1., 1.] {
+        block(commands, room, Vec3::new(side * 3.25, 1.5, 2.), Vec3::new(0.1, 3., 7.6), &wall);
+        block(commands, room, Vec3::new(side * 3.18, 0.055, 2.), Vec3::new(0.04, 0.11, 7.6), &trim);
+    }
+
+    // Broad, shadowless front-wall bounce keeps the vertical faces legible.
+    commands.spawn((
+        ChildOf(room),
+        PointLight {
+            color: Color::srgb_u8(206, 221, 229),
+            intensity: 68_000.,
+            range: 6.,
+            ..default()
+        },
+        Transform::from_xyz(0., 1.9, 3.),
+    ));
+    let box_root = commands.spawn((ChildOf(room), Transform::from_translation(XRAY), Visibility::Inherited)).id();
+    block(commands, box_root, Vec3::new(0., 0., -0.07), Vec3::new(1.05, 0.79, 0.12), &frame);
+    let bezel = block(commands, box_root, Vec3::ZERO, Vec3::new(1.08, 0.82, 0.03), &casing);
+    commands.entity(bezel).insert(Highlight::new(Station::Diagnostics, &casing, materials));
+    commands.spawn((
+        ChildOf(box_root),
+        Mesh3d(meshes.add(Rectangle::new(1.024, 0.768))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color_texture: Some(images.add(film())),
+            unlit: true,
+            ..default()
+        })),
+        Transform::from_xyz(0., 0., 0.016),
+    ));
+    commands.spawn((
+        ChildOf(box_root),
+        PointLight {
+            color: Color::srgb_u8(181, 218, 228),
+            intensity: 1_450.,
+            range: 1.15,
+            ..default()
+        },
+        Transform::from_xyz(0., 0., 0.30),
+    ));
+}
+
+fn film() -> Image {
+    let mut pixels = vec![255; 64 * 48 * 4];
+    let mut dot = |x: usize, y: usize, color: [u8; 3]| {
+        let i = (64 * y + x) * 4;
+        pixels[i..i + 3].copy_from_slice(&color);
+    };
+    for y in 0..48 {
+        for x in 0..64 {
+            let panel = (5..59).contains(&x) && (11..45).contains(&y);
+            dot(x, y, if panel { [0; 3] } else { [78, 85, 85] });
+        }
+    }
+    let header = [
+        [65, 34, 20, 8, 20, 34, 65], [0, 0, 0, 127, 0, 0, 0],
+        [126, 65, 65, 126, 72, 68, 66], [8, 20, 34, 65, 127, 65, 65],
+        [65, 34, 20, 8, 8, 8, 8],
+    ];
+    for (letter, glyph) in header.iter().enumerate() {
+        for (row, bits) in glyph.iter().enumerate() {
+            for col in 0..7 {
+                if bits & (64 >> col) != 0 {
+                    let x = 6 + letter * 11 + col;
+                    dot(x, 2 + row, [0; 3]);
+                    dot(x + 1, 2 + row, [0; 3]);
+                }
+            }
+        }
+    }
+    // Two long chalk strokes, a knuckle cluster and four stubby digits.
+    for (y, line) in [
+        "                               ##  ##",
+        "                              ##  ##  ##",
+        "                             ##  ##  ##",
+        "                            ##  ##  ##  #",
+        "                         ##   ##  ##  ##",
+        "                        ##  ##  ##  ##",
+        "                        #  ######## #",
+        "                       ## ##########",
+        "                       ###########",
+        "                       ##########",
+        "                    ## ########",
+        "                  #####  ####",
+        "                ####   ##",
+        "              ####   ####",
+        "            ####    ###",
+        "          ####    ###",
+        "        ####    ###",
+        "      ####    ###",
+        "    ####    ###",
+        "  ####    ###",
+        " ###    ###",
+        "###   ###",
+        " ## ###",
+        "  ###",
+        "  ##",
+    ].iter().enumerate() {
+        for (x, pixel) in line.bytes().enumerate() {
+            if pixel == b'#' {
+                dot(12 + x, 15 + y, [255; 3]);
+            }
+        }
+    }
+    let mut image = Image::new(
+        Extent3d { width: 64, height: 48, depth_or_array_layers: 1 },
+        TextureDimension::D2, pixels, TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::nearest();
+    image
+}

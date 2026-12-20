@@ -103,6 +103,16 @@ fn main() -> AppExit {
         .add_audio_source::<Cue>()
         .add_plugins(op3d::OpRoomPlugin)
         .add_systems(Startup, setup)
+        .add_systems(Last, |time: Res<Time<Real>>, mut samples: Local<Vec<f32>>, mut elapsed: Local<f32>| {
+            *elapsed += time.delta_secs();
+            samples.push(time.delta_secs()*1000.);
+            if *elapsed >= 1. {
+                samples.sort_by(f32::total_cmp);
+                println!("FPS {:.1} median {:.1}ms p95 {:.1}ms", samples.len() as f32 / *elapsed, samples[samples.len()/2], samples[samples.len()*95/100]);
+                *elapsed = 0.;
+                samples.clear();
+            }
+        })
         .add_systems(Update, (play, beeps, smoke_test).chain())
         .run()
 }

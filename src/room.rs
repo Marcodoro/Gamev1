@@ -700,6 +700,20 @@ for (x, y, w, h) in [
                 }
             }
         }
+        #[cfg(debug_assertions)]
+        {
+            let final_pos = xy(b.translation());
+            let bottom_y = final_pos.y + it.kind.half().y;
+            println!(
+                "[{:?}] {:?} -> center: ({:.0}, {:.0}) | bottom_y: {:.0} | rot: {:.2}",
+                self.room,
+                it.kind,
+                final_pos.x,
+                final_pos.y,
+                bottom_y,
+                rot(b)
+            );
+        }
         b.set_linvel(v(velocity), true);
     }
     // The operation close-up and the wide view share one set of instruments.
@@ -829,6 +843,47 @@ for (x, y, w, h) in [
             }
             for i in breaks {
                 self.shatter(i, &mut out);
+            }
+            for (i, it) in self.items.iter().enumerate() {
+                if it.broken || held == Some(i) {
+                    continue;
+                }
+                let impulse = self
+                    .world
+                    .contact_pairs_with(it.collider)
+                    .map(|pair| pair.total_impulse_magnitude())
+                    .fold(0., f32::max);
+                if impulse <= 0. {
+                    continue;
+                }
+                let b = &mut self.world.bodies[it.id];
+                let vel = b.linvel();
+                if vel.y.abs() * SCALE > 70.
+                    || (vel.x.abs() < 0.001 && b.angvel().z.abs() < 0.001)
+                {
+                    continue;
+                }
+                let (brake, spin_brake) = if it.kind == Ball && self.room != Room::Station {
+                    (0.9, 1.0)
+                } else if it.kind == Ice && self.room != Room::Station {
+                    (3.2, 5.0)
+                } else {
+                    match it.kind.material() {
+                        Material::Paper => (11.5, 13.0),
+                        Material::Wood | Material::Plastic => (8.5, 10.0),
+                        Material::Glass | Material::Metal => (6.8, 8.5),
+                    }
+                };
+                let mut next_vx = vel.x * (-brake * DT).exp();
+                let mut next_wz = b.angvel().z * (-spin_brake * DT).exp();
+                if next_vx.abs() * SCALE < 8. && vel.y.abs() * SCALE < 12. {
+                    next_vx = 0.;
+                }
+                if next_wz.abs() < 0.08 {
+                    next_wz = 0.;
+                }
+                b.set_linvel(Vector::new(next_vx, vel.y, 0.), false);
+                b.set_angvel(Vector::Z * next_wz, false);
             }
             for s in &mut self.shards {
                 s.life -= DT;

@@ -7,10 +7,10 @@ edition = "2024"
 bevy = "0.20.1"
 bevy_rapier3d = "0.37"
 
-# Keep the hand-drawn framebuffer responsive without rebuilding Bevy in release mode.
+# Keep game debug controls while optimizing the engine paths used by cargo run.
 [profile.dev.package.Hospitalv1]
 opt-level = 2
 
-[profile.dev.package.rapier3d]
+[profile.dev.package."*"]
 opt-level = 2
 debug = false
