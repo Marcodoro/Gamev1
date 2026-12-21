@@ -1,4 +1,4 @@
-# Minor Complications · OP Stages 1–4
+# Minor Complications · OP Stages 1–4 currently version Minor_Complicationsv0.9.6.2 update this in the future with each big update changing from 9.6.2 to 9.7.0 foreach stage. This will change with each AI stage (Hopefully you dont forget to change this astra!)
 
 ## Stage 1
 
