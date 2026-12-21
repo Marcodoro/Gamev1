@@ -41,12 +41,6 @@ enum AccessoryKind { Glasses }
 const ACCESSORIES: &[(u32, AccessoryKind)] = &[(32, AccessoryKind::Glasses)];
 
 #[derive(Clone, PartialEq, Debug)]
-pub(super) struct PatientMark {
-    zone: TreatmentZone,
-    offset: Vec3,
-}
-
-#[derive(Clone, PartialEq, Debug)]
 pub(super) struct PatientAppearance {
     pub quirk: &'static str,
     pub head_scale: Vec3,
@@ -61,7 +55,7 @@ pub(super) struct PatientAppearance {
     hair: usize,
     accessories: Vec<AccessoryKind>,
     pub appearance_summary: String,
-    pub persistent_marks: Vec<PatientMark>,
+    pub persistent_marks: Vec<super::fx::SurfaceMark>,
 }
 
 struct Dice(u64);
@@ -178,6 +172,33 @@ impl PatientSockets {
     }
 }
 
+// One finite palette and primitive set for both rooms, including rerolls.
+#[derive(Resource)]
+pub(super) struct Kit {
+    cube: Handle<Mesh>,
+    round: Handle<Mesh>,
+    pub ring: Handle<Mesh>,
+    colors: std::collections::HashMap<u32, Handle<StandardMaterial>>,
+}
+
+impl Kit {
+    pub fn new(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> Self {
+        let colors = SKIN_TONES.iter().chain(HAIR_COLORS).chain(GOWN_COLORS)
+            .chain(&[0x17191c, 0xe7ecea]).map(|&rgb| {
+                let base_color = Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+                (rgb, materials.add(StandardMaterial { base_color, perceptual_roughness: 0.94, ..default() }))
+            }).collect();
+        Self {
+            cube: meshes.add(Cuboid::default()),
+            round: meshes.add(Sphere::new(0.5).mesh().ico(1).unwrap()),
+            ring: meshes.add(Torus::new(0.033, 0.043).mesh().major_resolution(12).minor_resolution(4)),
+            colors,
+        }
+    }
+
+    pub fn linen(&self) -> Handle<StandardMaterial> { self.colors[&0xe7ecea].clone() }
+}
+
 // All pivots are rigid. Only leaf geometry receives a scale.
 struct Model<'a, 'w, 's> {
     commands: &'a mut Commands<'w, 's>,
@@ -260,25 +281,19 @@ fn face(m: &mut Model, parent: Entity, h: Vec3, a: &PatientAppearance) {
 }
 
 #[derive(Component)]
-pub(super) struct PatientRoot;
+pub(super) struct PatientRoot(pub super::Room3d);
 
 pub(super) fn spawn_patient_rig(
-    commands: &mut Commands, parent: Entity, meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>, surface: Surface, a: &PatientAppearance,
-    bench: &mut super::physics::Bench,
+    commands: &mut Commands, parent: Entity, kit: &Kit, surface: Surface, a: &PatientAppearance,
+    bench: &mut super::physics::Bench, room: super::Room3d,
 ) -> PatientSockets {
     let plan = Plan::new(a);
-    let mut matte = |rgb: u32| materials.add(StandardMaterial {
-        base_color: Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8),
-        perceptual_roughness: 0.94, ..default()
-    });
-    let root = commands.spawn((PatientRoot, ChildOf(parent), Visibility::Inherited,
+    let root = commands.spawn((PatientRoot(room), ChildOf(parent), Visibility::Inherited,
         Transform::from_translation(surface.top).with_rotation(Quat::from_rotation_y(surface.yaw)))).id();
     let mut m = Model {
-        commands, cube: meshes.add(Cuboid::default()),
-        round: meshes.add(Sphere::new(0.5).mesh().ico(1).unwrap()),
-        skin: matte(a.skin), hair: matte(a.hair_color), gown: matte(a.gown),
-        linen: matte(0xe7ecea), ink: matte(0x17191c),
+        commands, cube: kit.cube.clone(), round: kit.round.clone(),
+        skin: kit.colors[&a.skin].clone(), hair: kit.colors[&a.hair_color].clone(),
+        gown: kit.colors[&a.gown].clone(), linen: kit.linen(), ink: kit.colors[&0x17191c].clone(),
     };
     let t = plan.torso;
     let torso = m.joint(root, t.center, "TorsoPivot");
@@ -304,7 +319,15 @@ pub(super) fn spawn_patient_rig(
         pivot
     });
     for (leg, name) in plan.legs.iter().zip(["LeftLegPivot", "RightLegPivot"]) {
-        let pivot = m.joint(torso, leg.center - t.center, name);
+        let mut origin = torso;
+        let mut center = leg.center - t.center;
+        if room == super::Room3d::Exam && name == "RightLegPivot" {
+            let hip = center - Vec3::X * leg.half.x;
+            origin = m.joint(torso, hip, "ReflexPivot");
+            m.commands.entity(origin).insert(super::exam::Leg);
+            center -= hip;
+        }
+        let pivot = m.joint(origin, center, name);
         m.piece(pivot, Vec3::ZERO, leg.half*2., m.gown.clone(), false, 0.);
         m.piece(pivot, vec3(leg.half.x,0.024,0.), vec3(0.116,0.20,leg.half.z*2.),
             m.linen.clone(), false, 0.);

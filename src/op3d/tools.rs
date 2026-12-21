@@ -1,11 +1,12 @@
 use bevy::prelude::*;
 
 use crate::{career::Career, stock::{Lot, Supply, NIGHT_RISK}};
-use super::{AMBER, CHARCOAL, TEAL, physics};
+use super::{AMBER, CHARCOAL, TEAL, Room3d, exam::{self, DiagToolId}, physics};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ToolId {
     Strip, Glue, Clamp, Pliers, Film, ShadyFilm, Cryo, Ice,
+    Diagnostic(DiagToolId),
 }
 use ToolId::*;
 
@@ -33,6 +34,10 @@ pub(super) struct Tool {
 }
 
 impl ToolId {
+    pub fn room(self) -> Room3d {
+        if matches!(self, Diagnostic(_)) { Room3d::Exam } else { Room3d::Op }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Strip => "MED-STRIP",
@@ -43,6 +48,7 @@ impl ToolId {
             ShadyFilm => "SHADY FILM",
             Cryo => "CRYO PACK",
             Ice => "ICE BAG",
+            Diagnostic(id) => id.spec().name,
         }
     }
 
@@ -60,11 +66,13 @@ impl ToolId {
             Strip | Clamp | Film | Cryo => ToolTier::Proper,
             Glue | Pliers | Ice => ToolTier::Cheap,
             ShadyFilm => ToolTier::Shady,
+            Diagnostic(id) => id.spec().tier,
         }
     }
 
     pub fn quote(self, c: &Career) -> Tool {
         let (lot, cost) = match self {
+            Diagnostic(id) => (None, id.spec().cost),
             Strip => (None, 18),
             Glue => (None, 4),
             Clamp => (None, 32),
@@ -82,6 +90,7 @@ impl ToolId {
             ToolTier::Shady => (3, 0.95, 0.075, 0.68),
         };
         let half = match self {
+            Diagnostic(id) => id.spec().half,
             Glue => Vec3::new(0.032, 0.030, 0.077),
             Clamp | Pliers => Vec3::new(0.040, 0.010, 0.086),
             Cryo => Vec3::new(0.052, 0.014, 0.078),
@@ -93,7 +102,33 @@ impl ToolId {
     }
 }
 
+// The same tip coordinate drives pointer placement, contact and visual tilt.
+// Incision reserves a scalpel grip without adding a product to the catalog.
+#[derive(Clone, Copy)]
+pub(super) enum ToolCategory {
+    Pad, Jaw, Probe, Tap,
+    #[allow(dead_code)]
+    Incision,
+}
+
 impl Tool {
+    pub fn tip(self) -> Vec3 {
+        use DiagToolId::*;
+        let category = match self.id {
+            Clamp | Pliers => ToolCategory::Jaw,
+            Diagnostic(Digital | Tube | Ir) => ToolCategory::Probe,
+            Diagnostic(Hammer | Mallet) => ToolCategory::Tap,
+            _ => ToolCategory::Pad,
+        };
+        Vec3::NEG_Z * match category {
+            ToolCategory::Jaw => 0.073,
+            ToolCategory::Probe => 0.041,
+            ToolCategory::Tap => 0.059,
+            ToolCategory::Incision => self.half.z - 0.004,
+            ToolCategory::Pad => self.half.z * 0.62,
+        }
+    }
+
     pub fn risk(self) -> &'static str {
         match self.risk_weight {
             1 => "RISK: LOW",
@@ -137,7 +172,11 @@ impl Tool {
 pub(super) struct Model(pub ToolId);
 
 #[derive(Component)]
-pub(super) struct Mark(pub usize);
+pub(super) struct Mark(pub usize, pub Room3d);
+
+pub(super) fn catalog(room: Room3d, i: usize) -> ToolId {
+    if room == Room3d::Exam { Diagnostic(exam::TOOLS[i].id) } else { CATALOG[i] }
+}
 
 fn order_label() -> Image {
     use bevy::{asset::RenderAssetUsages, image::ImageSampler,
@@ -168,7 +207,7 @@ fn order_label() -> Image {
 }
 
 pub(super) fn furnish(
-    commands: &mut Commands, room: Entity, meshes: &mut Assets<Mesh>,
+    commands: &mut Commands, room: Entity, kind: Room3d, meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>,
 ) {
     use physics::{PREP, SLIP, TRAY};
@@ -195,35 +234,42 @@ pub(super) fn furnish(
         c.spawn((ChildOf(parent), Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()),
             Transform::from_translation(pos).with_scale(size).with_rotation(rot)));
     };
+    let rack = if kind == Room3d::Exam {
+        commands.spawn((ChildOf(room), Visibility::Inherited,
+            Transform::from_translation(exam::TRAY_TOP - PREP.top))).id()
+    } else { room };
     for (center, half) in PREP.rails() {
-        part(commands, room, &cube, &liner, center, half * 2., Quat::IDENTITY);
+        part(commands, rack, &cube, &liner, center, half * 2., Quat::IDENTITY);
     }
     for (surface, mat) in [(TRAY, &steel), (SLIP, &dark)] {
         let h = surface.top.y - PREP.top.y;
-        part(commands, room, &cube, mat, surface.top - Vec3::Y * (h * 0.5),
+        part(commands, rack, &cube, mat, surface.top - Vec3::Y * (h * 0.5),
             vec3(2. * surface.half.x, h, 2. * surface.half.y), Quat::IDENTITY);
     }
-    part(commands, room, &cube, &liner, TRAY.top, vec3(0.283, 0.002, 0.401), Quat::IDENTITY);
+    part(commands, rack, &cube, &liner, TRAY.top, vec3(0.283, 0.002, 0.401), Quat::IDENTITY);
     for i in 0..4 {
-        let mark = commands.spawn((ChildOf(room), Mark(i), Visibility::Inherited,
+        let mark = commands.spawn((ChildOf(rack), Mark(i, kind), Visibility::Inherited,
             Transform::from_translation(physics::slot(i) + Vec3::Y * 0.0015))).id();
         for size in [vec3(0.046, 0.001, 0.010), vec3(0.010, 0.001, 0.046)] {
             part(commands, mark, &cube, &steel, Vec3::ZERO, size, Quat::IDENTITY);
         }
     }
+    let exam = kind == Room3d::Exam;
+    let slip = if exam { super::displays::label_image("ORDER", 32, 11) } else { order_label() };
     commands.spawn((
-        ChildOf(room),
+        ChildOf(rack),
         Mesh3d(meshes.add(Rectangle::new(0.273, 0.094))),
         MeshMaterial3d(materials.add(StandardMaterial {
-            base_color_texture: Some(images.add(order_label())), perceptual_roughness: 0.96, ..default()
+            base_color_texture: Some(images.add(slip)), unlit: exam, perceptual_roughness: 0.96, ..default()
         })),
         Transform::from_translation(SLIP.top + Vec3::Y * 0.001)
             .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
     ));
-    part(commands, room, &cube, &steel, SLIP.top + vec3(0., 0.004, -0.045),
+    part(commands, rack, &cube, &steel, SLIP.top + vec3(0., 0.004, -0.045),
         vec3(0.074, 0.008, 0.022), Quat::IDENTITY);
 
-    for id in CATALOG {
+    for i in 0..CATALOG.len() {
+        let id = catalog(kind, i);
         let root = commands.spawn((ChildOf(room), Model(id), Transform::default(), Visibility::Hidden)).id();
         // Dimensions and offsets on the modelling bench are millimetres, relative to the body centre.
         let mut piece = |shape, mat, pos: [f32; 3], size: [f32; 3], yaw| {
@@ -234,6 +280,59 @@ pub(super) fn furnish(
                 Vec3::from_array(size) * 0.001, Quat::from_rotation_y(yaw) * roll);
         };
         match id {
+            Diagnostic(diag) => {
+                use DiagToolId::*;
+                let accent = if diag.spec().tier == ToolTier::Proper { &teal } else { &amber };
+                match diag {
+                    Ir | Analog => {
+                        let h = diag.spec().half.y * 1000.;
+                        piece(&cube, &white, [0.,0.,0.], [42.,h*2.,148.], 0.);
+                        if diag == Ir {
+                            piece(&cube, &dark, [0.,0.,-37.], [74.,h*2.,76.], 0.);
+                            piece(&cube, accent, [0.,h,-34.], [50.,3.,41.], 0.);
+                            piece(&cylinder, &steel, [0.,h,24.], [19.,4.,19.], 0.);
+                        } else {
+                            piece(&cube, accent, [-8.,h,5.], [8.,2.,105.], 0.);
+                            for z in -3..=3 {
+                                piece(&cube, &dark, [7.,h,z as f32*16.], [12.,2.,4.], 0.);
+                            }
+                        }
+                    }
+                    Digital | Tube => {
+                        piece(&cylinder, &steel, [0.,0.,-43.], [72.,25.,72.], 0.);
+                        piece(&cylinder, accent, [0.,12.,-43.], [49.,5.,49.], 0.);
+                        piece(&cube, &dark, [0.,0.,7.], [14.,13.,53.], 0.);
+                        if diag == Digital {
+                            piece(&cube, &white, [0.,0.,50.], [54.,28.,58.], 0.);
+                            piece(&cube, &dark, [0.,14.,50.], [36.,3.,29.], 0.);
+                        } else {
+                            for side in [-1.,1.] {
+                                piece(&cube, &steel, [side*14.,0.,48.], [9.,11.,62.], side*0.49);
+                                piece(&cylinder, &dark, [side*28.,0.,73.], [21.,18.,18.], 0.);
+                            }
+                        }
+                    }
+                    Auto | Dial => {
+                        piece(&cube, &liner, [0.,-9.,0.], [94.,26.,141.], 0.);
+                        piece(&cube, accent, [0.,5.,43.], [95.,4.,20.], 0.);
+                        if diag == Auto {
+                            piece(&cube, &white, [0.,11.,-19.], [86.,23.,86.], 0.);
+                            piece(&cube, &dark, [0.,23.,-19.], [60.,3.,46.], 0.);
+                        } else {
+                            piece(&cylinder, &steel, [0.,12.,-18.], [77.,19.,77.], 0.);
+                            piece(&cylinder, &white, [0.,22.,-18.], [62.,2.,62.], 0.);
+                            piece(&cube, &dark, [-6.,24.,-24.], [5.,2.,35.], 0.65);
+                        }
+                    }
+                    Hammer | Mallet => {
+                        piece(&cube, &steel, [0.,0.,17.], [15.,15.,130.], 0.);
+                        piece(&cube, accent, [0.,0.,52.], [24.,22.,61.], 0.);
+                        let head = if diag == Hammer { &dark } else { &tape };
+                        piece(&cube, head, [0.,0.,-59.], [98.,37.,43.], 0.);
+                        piece(&cube, accent, [0.,0.,-59.], [19.,40.,45.], 0.);
+                    }
+                }
+            }
             Strip => {
                 piece(&cube, &white, [0.,0.,0.], [98.,16.,150.], 0.);
                 piece(&cube, &teal, [0.,8.,-10.], [99.,3.,79.], 0.);

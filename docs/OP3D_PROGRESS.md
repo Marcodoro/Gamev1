@@ -1,4 +1,4 @@
-# Minor Complications · OP Stages 1–2B
+# Minor Complications · OP Stages 1–4
 
 ## Stage 1
 
@@ -13,17 +13,8 @@
 - Debug 1–4 jump in the order below. Hold O and tap arrows (X/Z), PgUp/PgDn (Y), Q/E (yaw), [/] (scale). Copy stdout constants.
 - Steps are 0.01 units, 1 degree and 0.005 scale. Live nudges stay in memory only.
 
-## Locked views
-
-- Values are eye → focus, vertical FOV, then pick AABB min → max. The 0.38 s cubic glide tracks focus and framing height.
-- Overview (0,1.95,6.85) → (0,0.97,0), 22.8°. No pick volume.
-- PrepTable (-1.13,1.90,1.45) → (-1.20,0.89,0.80), 39°. (-1.70,0.20,0.35) → (-0.70,0.90,1.25).
-- Patient (0,2.38,0.86) → (0,0.98,0), 54.5°. (-1.126,0.895,-0.375) → (1.126,1.195,0.375). Follows table edits.
-- Diagnostics (-1.94,1.72,-0.24) → (-1.94,1.72,-1.62), 38°. (-2.48,1.31,-1.68) → (-1.40,2.13,-1.56).
-- DX12 offscreen preview verified 480×270, 432×270 and 645×270, station clicks, returns, F7 and BACK.
 - F7 preserves the current window mode. Forcing fullscreen during the camera swap crashed DX12 ResizeBuffers (0x887A0001).
-- No known blocking bug. Cold shader compilation can delay the first view. A new Blender export must retain node names or update `assemble`.
-- The live 2D OP still owns the career case outcome. The 3D procedure record is separate.
+- The classic 2D OP still owns the career case outcome. The 3D procedure record is separate.
 
 ## Stage 2 · PrepTable
 
@@ -54,7 +45,6 @@
 - Add future props in `physics::FLOOR_PROPS` and mount each mesh with its PropModel index. Damped yaw only. Roll/bump cues 1014/1015 in sound.rs.
 - Held prep tools push neighbouring Rapier bodies using their rotated footprints. Transfer and docking still use the existing grip.
 - Cargo.toml optimizes dev dependencies at 3. main.rs skips hidden 2D drawing. mod.rs reuses the 270px target, refreshes on motion, interaction, pipeline readiness and resize.
-- Both lamp spots cast 512px shadows. Only the dim X-ray bounce remains. One CPU light list avoids missing lights on DX12. Direct draws for the 3D camera.
 - Debug HUD reports frame rate and frame time. Boot prints OPSaal.glb stats (220 mesh instances, 39,050 triangles, no textures).
 - Added headless caster bounds/rest and Office ↔ Op/Esc tests. Windows builds embed the model. Share just `target/release/Hospitalv1.exe`.
 
@@ -63,8 +53,6 @@
 - `patient.rs` generates PatientAppearance from a u64 seed. BODY_QUIRKS, HAIR_STYLES, ACCESSORIES and palette slices drive measurements and attachments. MIN/MAX clamps are at the top.
 - PATIENT_TABLE_OFFSET = (-0.235,0,0) relative to pad top. Unscaled pivots own the meshes. HairSlot, AccessorySlot and persistent_marks are the extension points.
 - PatientSockets maps Forearm, Shoulder and Torso to the pivot, local offset, world position and radius. Six supports in physics.rs catch released tools.
-- Click X-RAY for the next schematic. Click MONITOR for the signal, progression and step ticks. Both use the same 64×48 pixel writer as the socket marks in cases.rs.
-- Tune MONITOR / MONITOR_DISTANCE in camera.rs, MONITOR_FACE_OFFSET in scene.rs, and MARK_LIFT / PATH in cases.rs. Room lighting and stool constants unchanged.
 - ORDER on Prep. Hold left, press T and keep dragging over the marked socket. T also brings a tool back. Q/E rotates. Release to place it.
 - ALIGN with clamp or recoiling pliers. Pull the left bar into the outline. SEAL left to right with strip or sticky glue. Finished marks differ.
 - SCAN with film by following the blip left to right. Shady film locks faster and drifts. COOL by holding cryo or slippery ice on the shoulder.
@@ -72,9 +60,33 @@
 - Live orders reuse Workspace::purchase, stock offers and checkpoint handling. Packed unexpired lots retain their tier. Title and training use PREVIEW. No 2D stock consumption or second charge.
 - CaseRecord stores seed, appearance_summary, case_kind, tools_used (ID/tier), shortcuts_taken, steps_done, steps_total and execution_score in memory.
 - Check passed. Three patient tests passed. Windows debug PREVIEW verified N, NEXT PATIENT, clamp alignment, glue sealing, shady film lock, ice cooling, second-step X-ray and monitor tick. No fresh career save or release run in 2B.
-- Stage 3 should capture the record before replacement in cases::prepare, settle stock once and add results. Marks, return scheduling, fines and emails are deferred.
 
-## Title menu
-- Locked Op backdrop at launch. OFFICE ROOM and OP ROOM open their Overviews. Classic title/start stays behind debug F7.
-- SETTINGS toggles saved borderless fullscreen/windowed mode. Esc or BACK closes Settings.
-- Room BACK or Overview Esc returns to the title. Station Esc zooms out first.
+## Stage 3A · Exam
+- Click EXAM ROOM above the Office PC or in OP Overview. OFFICE returns from Exam. The OP ROOM door opens the clipboard.
+- Click tray, patient, monitor or clipboard. Esc, right-click or OVERVIEW zooms out. Overview Esc or BACK opens the title. Debug N rerolls and F7 toggles classic.
+- Drag the stool in Overview and press R to reset. Click ORDER or a +, then a quote. Same live cash and checkpoint as OP, PREVIEW at title or in training.
+- Left-drag to lift, Q/E to turn, T while holding to carry between tray and patient. Hold over a white ring to sample. Release to drop. Re-enter a ring to tap again.
+- `exam.rs` mounts scene 0 of optional `assets/models/exam.glb` as a shell via EXAM_OFFSET / EXAM_SCALE / EXAM_ROT_Y. Concrete fallback shares fixtures and anchors.
+- Tune TABLE, TRAY_TOP, MONITOR, CLIPBOARD, DOORS, BACK_Z, OBSTACLES, LAMP*, OVERVIEW and PATIENT_EYE there.
+- TOOLS pairs IR SCANNER / ANALOG STRIP (hold steady), DIGI-SCOPE / ACOUSTIC TUBE (room noise), AUTO-CUFF / MANUAL DIAL (fit and knock drift), RUBBER HAMMER / PLASTIC MALLET (leg swing).
+- DIAGNOSTIC_CLUES maps 12 hidden pairs to TMP, SND, PSI and ARC. Reference 40. Compare ARM / SHL / TOR on the monitor. Amber flags cheap or bad fit.
+- Pick ALIGN / SEAM / SCAN / HEAT and L-ARM / SHOULDER / TORSO. SEND TO OP accepts any guess. OP follows the logged protocol and zone. Direct OP retains practice.
+- Case::submit keeps seed and appearance_summary. CaseRecord adds true_kind, true_zone, diagnosed_kind, diagnosed_zone, exam_tools_used (unique ID/tier), exam_skipped and diagnosis_correct. Capture at Case::done before cases::prepare replaces it.
+
+## Stages 3B–4 · Lighting, screens and surgical views
+
+- Disabling the 3D camera between redraws dropped visibility and light clusters. A cached dark frame could stick. Keep the view registered and switch only the draw schedule (Core3d / ReuseFrame). Warm up shaders at boot.
+- Rooms::show switches roots and light parents together on room changes. One CPU cluster, shadowed overhead spots, cool unshadowed bounce and matte charcoal pads. Ambient unchanged.
+- displays.rs shares unlit 5×7 text, grids, traces, meters and dirty pixel buffers. Overview uses bold shapes. Exam scope and monitor share readings. OP cart tracks telemetry and step progress. Film follows the logged zone and finding until completion.
+- Patient wheel zooms continuously. Z toggles full / close. RMB, Esc or OVERVIEW resets. Locked socket focus, bounded cursor pan and finer tip drag. ToolCategory::Incision reserves a scalpel grip.
+- fx.rs mounts plates, fittings and SurfaceMark rows on unscaled pivots. Cached meshes and materials survive rerolls. Layer::push recycles the oldest dynamic slot, preserving initial marks.
+- SETTINGS controls window, audio, GORE FX and debug FPS. Session default OFF (GoreLevel::Minimal). MILD adds a seam spot and gauze tint. Larger 16/18/32 UI tiers.
+- BACK or Esc returns to title from Overview. Debug F7 switches to classic.
+
+| File | Tuning |
+| --- | --- |
+| scene.rs / office.rs / exam.rs | KEY_LM (OP, Office), LAMP_INTENSITY (Exam), BOUNCE_LM, BOUNCE_POS, PAD (OP, Exam) |
+| displays.rs | EXAM_SIZE 128×96, CART_SIZE 112×80, FILM_SIZE 160×120, LIVE_HZ 10 |
+| camera.rs | WHEEL_STEP, ZOOM_RESPONSE, FULL_FOV, CLOSE_DISTANCE, CLOSE_FOV, PAN_LIMIT, PATIENT_NEAR |
+| exam.rs | TRAY_EYE, CLIPBOARD_EYE, MONITOR_DISTANCE, MONITOR_FOV |
+| fx.rs / ui.rs | MARKS, MAX_MARKS_PER_PATIENT 12, UI_SCALE 1.12 |

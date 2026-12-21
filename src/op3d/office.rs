@@ -1,19 +1,25 @@
-//! A single management station flanked by the two destinations.
+//! Office desk, doors and exam referral sign.
 use bevy::prelude::*;
 use super::{camera::Station, rooms::Room, scene::Highlight, CHARCOAL, TEAL};
 
+const KEY_LM: f32 = 98_000.;
+const BOUNCE_LM: f32 = 4_300.;
+const BOUNCE_POS: Vec3 = Vec3::new(0.84, 1.94, -0.46);
 const DOORS: [(Station, f32); 2] = [(Station::OpDoor, -1.60), (Station::Storage, 1.60)];
 
-pub(super) fn stations() -> [(Station, Aabb3d); 3] {
+const EXAM_SIGN: Vec3 = Vec3::new(0., 1.77, -1.08);
+
+pub(super) fn stations() -> [(Station, Aabb3d); 4] {
     let [op, storage] = DOORS.map(|(station, x)| {
         (station, Aabb3d::new(vec3(x, 1.04, -1.08), vec3(0.52, 1.04, 0.11)))
     });
-    [op, storage, (Station::Pc, Aabb3d::new(vec3(0., 0.71, 0.28), vec3(0.92, 0.71, 0.42)))]
+    [op, storage, (Station::Pc, Aabb3d::new(vec3(0., 0.71, 0.28), vec3(0.92, 0.71, 0.42))),
+        (Station::ExamDoor, Aabb3d::new(EXAM_SIGN, vec3(0.84, 0.29, 0.11)))]
 }
 
 pub(super) fn spawn(
     commands: &mut Commands, room: &Room, meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>,
 ) {
     let cube = meshes.add(Cuboid::default());
     let mut matte = |base_color| materials.add(StandardMaterial {
@@ -89,13 +95,18 @@ pub(super) fn spawn(
     }
     block(vec3(-0.57,0.80,0.33), vec3(0.33,0.04,0.43), &teal);
     block(vec3(-0.57,0.83,0.33), vec3(0.27,0.02,0.38), &beige);
+    let plate = block(EXAM_SIGN, vec3(1.68,0.58,0.14), &steel);
+    targets.push((Station::ExamDoor, plate, &steel));
+    super::displays::sign(commands, room.root, Station::ExamDoor.label(), EXAM_SIGN + Vec3::Z*0.075,
+        1.52, meshes, materials, images);
     for (station, entity, material) in targets {
         commands.entity(entity).insert(Highlight::new(station, material, materials));
     }
+    super::rooms::bounce(commands, room.lights, BOUNCE_POS, BOUNCE_LM);
     commands.spawn((
         ChildOf(room.lights),
         SpotLight {
-            color: Color::srgb_u8(255,249,236), intensity: 95_000., range: 6.,
+            color: Color::srgb_u8(255,249,236), intensity: KEY_LM, range: 6.,
             shadow_maps_enabled: true, inner_angle: 0.42, outer_angle: 1.13, ..default()
         },
         Transform::from_xyz(-0.32,2.52,1.40).looking_at(vec3(0.,0.9,-0.35), Dir3::Y),

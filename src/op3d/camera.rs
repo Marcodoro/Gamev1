@@ -1,4 +1,5 @@
-use bevy::prelude::*;
+use bevy::{input::mouse::{AccumulatedMouseScroll, MouseScrollUnit}, prelude::*};
+use super::patient::{PatientRoot, PatientSockets, TreatmentZone};
 
 use super::{Mode, OpCamera, Room3d, Workspace, office, scene::TablePlacement, ui};
 
@@ -7,6 +8,14 @@ pub(super) const XRAY: Vec3 = Vec3::new(-1.94, 1.72, -1.62);
 const GLIDE: f32 = 0.38;
 const MONITOR: Vec3 = Vec3::new(1.6925, 1.1465, -0.124);
 const MONITOR_DISTANCE: f32 = 1.23;
+const MONITOR_FOV: f32 = 28.5;
+const FULL_FOV: f32 = 54.5;
+const CLOSE_DISTANCE: f32 = 0.54;
+const CLOSE_FOV: f32 = 31.;
+const PATIENT_NEAR: f32 = 0.035;
+const WHEEL_STEP: f32 = 0.16;
+const ZOOM_RESPONSE: f32 = 13.;
+const PAN_LIMIT: f32 = 0.042;
 const STEP_BUMP: f32 = 0.021;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -14,6 +23,9 @@ pub(super) enum Station {
     #[default]
     Overview,
     PrepTable,
+    Tray,
+    Clipboard,
+    ExamDoor,
     Patient,
     Diagnostics,
     Monitor,
@@ -28,6 +40,9 @@ impl Station {
         match self {
             Self::Overview => "OVERVIEW",
             Self::PrepTable => "PREP TABLE",
+            Self::Tray => "TRAY",
+            Self::Clipboard => "CLIPBOARD",
+            Self::ExamDoor => "EXAM ROOM",
             Self::Patient => "PATIENT",
             Self::Diagnostics => "X-RAY",
             Self::Monitor => "MONITOR",
@@ -46,17 +61,18 @@ impl Station {
 impl Room3d {
     fn view(self, station: Station, table: &TablePlacement) -> View {
         let (eye, focus, degrees) = match (self, station) {
+            (Self::Exam, _) => super::exam::view(station),
             (Self::Office, _) => (Vec3::new(0., 1.74, 5.2), Vec3::Y * 1.04, 25.5_f32),
             (Self::Op, Station::PrepTable) => (PREP + Vec3::new(0.07, 1.90, 0.65), PREP + Vec3::Y * 0.89, 39.),
             (Self::Op, Station::Patient) => (
                 table.point(Vec3::new(0., 2.38, 0.86)),
                 table.point(Vec3::Y * 0.98),
-                54.5,
+                FULL_FOV,
             ),
             (Self::Op, Station::Diagnostics) => (XRAY + Vec3::Z * 1.38, XRAY, 38.),
             (Self::Op, Station::Monitor) => (
                 MONITOR + Quat::from_rotation_y(super::scene::CART_YAW) * Vec3::NEG_Z * MONITOR_DISTANCE,
-                MONITOR, 29.,
+                MONITOR, MONITOR_FOV,
             ),
             (Self::Op, _) => (Vec3::new(0., 1.95, 6.85), Vec3::Y * 0.97, 22.8_f32),
         };
@@ -73,7 +89,9 @@ struct View {
 
 impl View {
     fn pose(self) -> Transform {
-        Transform::from_translation(self.eye).looking_at(self.focus, Dir3::Y)
+        // Straight overhead text stations keep the far edge at screen top.
+        let up = if self.eye.xz() == self.focus.xz() { Dir3::NEG_Z } else { Dir3::Y };
+        Transform::from_translation(self.eye).looking_at(self.focus, up)
     }
 
     fn fov(self, window: Vec2) -> f32 {
@@ -121,6 +139,11 @@ pub(super) struct Rig {
     elapsed: f32,
     pub hover: Option<Station>,
     pub bump: f32,
+    pub zoom: f32,
+    goal: f32,
+    anchor: TreatmentZone,
+    bias: Vec3,
+    close_view: Option<View>,
 }
 
 impl Default for Rig {
@@ -132,7 +155,8 @@ impl Default for Rig {
             start: Station::Overview.view(&TablePlacement::default()),
             elapsed: GLIDE,
             hover: None,
-            bump: 0.,
+            bump: 0., zoom: 0., goal: 0., anchor: TreatmentZone::Forearm,
+            bias: Vec3::ZERO, close_view: None,
         }
     }
 }
@@ -154,9 +178,59 @@ impl Rig {
         ease(self.elapsed)
     }
 
+    fn inspect(&mut self, full: View, sockets: &PatientSockets, target: TreatmentZone,
+        ray: Option<Ray3d>, wheel: f32, snap: bool, holding: bool, dt: f32) -> View {
+        let adjusting = snap || wheel != 0.;
+        if self.room == Room3d::Op {
+            self.anchor = target;
+        } else if adjusting && let Some(ray) = ray {
+            // Each socket has a different height, especially on the barrel torso.
+            if let Some((zone,d)) = sockets.iter().filter_map(|s| {
+                let p = super::plane(ray, s.world_pos.y)?;
+                Some((s.zone,p.distance(s.world_pos)))
+            }).min_by(|a,b| a.1.total_cmp(&b.1))
+                && (self.zoom < 0.1 || d < 0.10) {
+                self.anchor = zone;
+            }
+        }
+        let site = sockets.get(self.anchor).world_pos;
+        self.goal = if snap { if self.goal > 0.5 { 0. } else { 1. } }
+            else { (self.goal + wheel * WHEEL_STEP).clamp(0.,1.) };
+        let ease = 1.-(-ZOOM_RESPONSE*dt).exp();
+        self.zoom += (self.goal-self.zoom)*ease;
+        if (self.goal-self.zoom).abs() < 0.0005 { self.zoom = self.goal; }
+        if self.zoom == 0. {
+            self.close_view = None;
+            self.bias = Vec3::ZERO;
+            return full;
+        }
+        if (adjusting || holding) && let Some(p) = ray.and_then(|r| super::plane(r,site.y)) {
+            let bias = (p-site).clamp_length_max(PAN_LIMIT);
+            self.bias = self.bias.lerp(bias, if adjusting { 0.5 } else { ease*0.35 });
+            if self.bias.distance_squared(bias)<0.0000001 { self.bias = bias; }
+        }
+        let z = self.zoom;
+        let mut focus = full.focus.lerp(site+self.bias,z);
+        if let Some(prev) = self.close_view {
+            // Ease across sockets on the transition to a follow-up step.
+            if focus.distance_squared(prev.focus)>0.0000001 { focus = prev.focus.lerp(focus,ease); }
+        }
+        let direction = (full.eye-full.focus).normalize().lerp(Vec3::Y,0.38*z).normalize();
+        let distance = full.eye.distance(full.focus)*(1.-z) + CLOSE_DISTANCE*z;
+        let angle = full.half_height/full.eye.distance(full.focus);
+        let half_height = distance*(angle*(1.-z)+(CLOSE_FOV.to_radians()*0.5).tan()*z);
+        let view = View { eye: focus+direction*distance, focus, half_height };
+        self.close_view = Some(view);
+        view
+    }
+
     pub fn go(&mut self, station: Station, table: &TablePlacement) {
         if self.station != station {
-            self.start = self.start.glide(self.room.view(self.station, table), self.elapsed);
+            self.start = self.close_view.take().unwrap_or_else(||
+                self.start.glide(self.room.view(self.station, table), self.elapsed));
+            self.zoom = 0.;
+            self.goal = 0.;
+            self.bias = Vec3::ZERO;
             self.elapsed = 0.;
             self.hover = None;
             self.station = station;
@@ -170,16 +244,20 @@ pub(super) fn cursor_ray(window: &Window, lens: &Camera, global: &GlobalTransfor
 }
 
 impl Room3d {
-    fn pick(self, ray: Ray3d, table: &TablePlacement) -> Option<Station> {
+    pub(super) fn pick(self, ray: Ray3d, table: &TablePlacement) -> Option<Station> {
+        use std::sync::LazyLock;
+        static OFFICE: LazyLock<[(Station, Aabb3d); 4]> = LazyLock::new(office::stations);
+        static EXAM: LazyLock<[(Station, Aabb3d); 6]> = LazyLock::new(super::exam::stations);
         let cast = RayCast3d::from_ray(ray, 30.);
         let stations: &[_] = match self {
-            Self::Office => &office::stations(),
-            Self::Op => &[
+            Self::Office => OFFICE.as_slice(),
+            Self::Exam => EXAM.as_slice(),
+            Self::Op => table.stations.get_or_init(|| [
                 (Station::PrepTable, Aabb3d::new(PREP + Vec3::Y * 0.55, Vec3::new(0.50, 0.35, 0.45))),
                 (Station::Patient, table.pad_bounds()),
                 (Station::Diagnostics, Aabb3d::new(XRAY, Vec3::new(0.54, 0.41, 0.06))),
                 (Station::Monitor, Aabb3d::new(MONITOR - Vec3::Y*0.28, Vec3::new(0.44, 0.53, 0.47))),
-            ],
+            ]),
         };
         stations.iter()
             .filter_map(|(station, bounds)| cast.aabb_intersection_at(bounds).map(|d| (*station, d)))
@@ -197,6 +275,8 @@ pub(super) fn navigate(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     time: Res<Time>,
+    scroll: Option<Res<AccumulatedMouseScroll>>,
+    sockets: Query<(&PatientRoot, &PatientSockets)>,
     mut camera: Single<(&Camera, &GlobalTransform, &mut Transform, &mut Projection),
         (With<Camera3d>, With<OpCamera>)>,
 ) {
@@ -204,8 +284,9 @@ pub(super) fn navigate(
     let button = ui::button_at(&window, &rig, work.case.done());
     let click = mouse.just_pressed(MouseButton::Left);
     rig.hover = None;
+    let bench = work.bench_mut(rig.room);
     if !window.focused || !mouse.pressed(MouseButton::Left) {
-        work.bench.drop_floor();
+        bench.drop_floor();
     }
 
     if mode.menu == ui::MenuState::Hidden && !mode.is_changed() && window.focused {
@@ -217,39 +298,55 @@ pub(super) fn navigate(
             (KeyCode::Digit4, Station::Diagnostics),
         ] {
             if rig.room == Room3d::Op && keys.just_pressed(key) {
-                work.bench.drop_floor();
-                work.bench.release();
+                bench.drop_floor();
+                bench.release();
                 rig.go(station, &table);
                 rig.elapsed = GLIDE;
             }
         }
 
-        if rig.room == Room3d::Op && keys.just_pressed(KeyCode::KeyR) {
-            work.bench.reset_floor();
+        if rig.room != Room3d::Office && keys.just_pressed(KeyCode::KeyR) {
+            bench.reset_floor();
         }
         if keys.just_pressed(KeyCode::Escape) || mouse.just_pressed(MouseButton::Right)
             || (click && button == Some(ui::Button::Overview))
         {
-            work.bench.drop_floor();
+            bench.drop_floor();
             rig.go(Station::Overview, &table);
         } else if click && button == Some(ui::Button::Office) {
             rig.pending = Some(Station::Office);
-        } else if !rig.zoomed() && rig.locked() && (button.is_none() || work.bench.dragging_floor())
+        } else if click && button == Some(ui::Button::Exam) {
+            rig.pending = Some(Station::ExamDoor);
+        } else if !rig.zoomed() && rig.locked() && (button.is_none() || bench.dragging_floor())
             && let Some(ray) = cursor_ray(&window, lens, global)
         {
-            let prop = rig.room == Room3d::Op && work.bench.floor_pointer(ray, click);
+            let prop = rig.room != Room3d::Office && bench.floor_pointer(ray, click);
             if !prop {
                 rig.hover = rig.room.pick(ray, &table);
                 if click && let Some(station) = rig.hover {
-                    if rig.room == Room3d::Office { rig.pending = Some(station); }
-                    else { rig.go(station, &table); }
+                    match (rig.room, station) {
+                        (Room3d::Office, _) | (_, Station::Office) => rig.pending = Some(station),
+                        (Room3d::Exam, Station::OpDoor) => rig.go(Station::Clipboard, &table),
+                        _ => rig.go(station, &table),
+                    }
                 }
             }
         }
     }
 
     rig.elapsed = (rig.elapsed + time.delta_secs()).min(GLIDE);
-    let view = rig.start.glide(rig.room.view(rig.station, &table), rig.elapsed);
+    let mut view = rig.start.glide(rig.room.view(rig.station, &table), rig.elapsed);
+    if rig.station == Station::Patient && rig.locked()
+        && let Some((_, sites)) = sockets.iter().find(|(root,_)| root.0 == rig.room)
+    {
+        let wheel = scroll.filter(|_| window.focused).map_or(0., |s| match s.unit {
+            MouseScrollUnit::Line => s.delta.y, MouseScrollUnit::Pixel => s.delta.y / 100.,
+        });
+        let snap = window.focused && keys.just_pressed(KeyCode::KeyZ);
+        let held = bench.held().is_some();
+        let ray = if held || snap || wheel != 0. { cursor_ray(&window, lens, global) } else { None };
+        view = rig.inspect(view, sites, work.case.zone(), ray, wheel, snap, held, time.delta_secs());
+    }
     let mut current = view.pose();
     if rig.bump > 0. {
         rig.bump = (rig.bump - time.delta_secs()).max(0.);
@@ -258,8 +355,13 @@ pub(super) fn navigate(
     }
     pose.set_if_neq(current);
     let fov = view.fov(window.size());
-    if let Projection::Perspective(p) = projection.bypass_change_detection() && p.fov != fov {
+    let near = if rig.station == Station::Patient || view.eye.distance(view.focus)<1.12 {
+        PATIENT_NEAR
+    } else { 0.82 };
+    if let Projection::Perspective(p) = projection.bypass_change_detection()
+        && (p.fov != fov || p.near != near) {
         p.fov = fov;
+        p.near = near;
         projection.set_changed();
     }
 }

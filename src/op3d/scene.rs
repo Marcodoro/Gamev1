@@ -10,7 +10,12 @@ use bevy::{
 
 use super::{CHARCOAL, Room3d, Rooms, TEAL, camera::{PREP, Rig, Station, XRAY}, physics::FLOOR_PROPS};
 
-use super::cases::{Display, screen};
+use super::displays::{Display, screen};
+
+const KEY_LM: f32 = 54_000.;
+const BOUNCE_LM: f32 = 5_200.;
+const BOUNCE_POS: Vec3 = Vec3::new(0., 1.86, -0.91);
+const PAD: Color = Color::srgb_u8(57, 64, 70);
 
 const OP_TABLE_OFFSET: Vec3 = Vec3::ZERO;
 const OP_TABLE_SCALE: f32 = 0.30;
@@ -26,11 +31,12 @@ pub(super) struct TablePlacement {
     offset: Vec3,
     scale: f32,
     yaw: f32,
+    pub stations: std::sync::OnceLock<[(Station, Aabb3d); 4]>,
 }
 
 impl Default for TablePlacement {
     fn default() -> Self {
-        Self { offset: OP_TABLE_OFFSET, scale: OP_TABLE_SCALE, yaw: OP_TABLE_ROT_Y }
+        Self { offset: OP_TABLE_OFFSET, scale: OP_TABLE_SCALE, yaw: OP_TABLE_ROT_Y, stations: default() }
     }
 }
 
@@ -66,12 +72,12 @@ pub(super) struct Table;
 
 #[cfg(debug_assertions)]
 pub(super) fn adjust_table(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<KeyCode>>, rig: Res<Rig>,
     mut table: ResMut<TablePlacement>,
     mut root: Query<&mut Transform, With<Table>>,
 ) {
     use KeyCode::*;
-    if !keys.pressed(KeyO) {
+    if rig.room != Room3d::Op || !keys.pressed(KeyO) {
         return;
     }
     let step = |plus, minus| (keys.just_pressed(plus) as i32 - keys.just_pressed(minus) as i32) as f32;
@@ -81,6 +87,7 @@ pub(super) fn adjust_table(
     if delta == Vec3::ZERO && turn == 0. && scale == 0. {
         return;
     }
+    table.stations.take();
     table.offset += delta * 0.01;
     table.yaw += turn.to_radians();
     table.scale = (table.scale + scale * 0.005).clamp(0.1, 0.6);
@@ -94,7 +101,7 @@ pub(super) fn adjust_table(
 }
 
 #[derive(Component)]
-pub(super) struct PropModel(pub usize);
+pub(super) struct PropModel(pub usize, pub Room3d);
 
 pub(super) fn spawn(commands: &mut Commands, assets: &AssetServer, op: &super::rooms::Room) {
     commands.spawn((
@@ -222,11 +229,18 @@ fn assemble(
 
         if let Some(mut source) = materials.get_mut(&material.0) {
             match surface {
-                "BlauesOPTuch" => source.base_color = TEAL,
+                "OP-Tisch_Polster" => {
+                    source.base_color = PAD;
+                    source.perceptual_roughness = 0.96;
+                    source.metallic = 0.;
+                }
+                "BlauesOPTuch" => {
+                    source.base_color = TEAL;
+                    source.perceptual_roughness = 0.96;
+                }
                 "Klinisch_Weiss" => source.base_color = Color::srgb_u8(156, 161, 163),
                 "Klinisch_HellBlau" => source.base_color = Color::srgb_u8(124, 130, 132),
                 "OP-Metall" => source.metallic = 0.55,
-                "OP-Tisch_Polster" => source.perceptual_roughness = source.perceptual_roughness.max(0.72),
                 _ => {}
             }
         }
@@ -242,16 +256,19 @@ fn assemble(
     let pivot = table.base();
     let root = table.mount(&mut commands, room, pose, pivot);
     commands.entity(root).insert(Table);
-    let half = Mat3::from_quat(pose.rotation).abs() * ((table.max - table.min) * pose.scale * 0.5);
-    let center = pose.translation + Vec3::Y * half.y;
-    println!("OPSaal table AABB (min, max, size) = ({:.4}, {:.4}, {:.4})",
-        center - half, center + half, half * 2.);
+    #[cfg(debug_assertions)]
+    {
+        let half = Mat3::from_quat(pose.rotation).abs() * ((table.max - table.min) * pose.scale * 0.5);
+        let center = pose.translation + Vec3::Y * half.y;
+        println!("OPSaal table AABB (min, max, size) = ({:.4}, {:.4}, {:.4})",
+            center - half, center + half, half * 2.);
+    }
 
     let prop = |at, yaw| Transform::from_translation(at)
         .with_rotation(Quat::from_rotation_y(yaw)).with_scale(Vec3::splat(MODEL_UNIT));
     prep.mount(&mut commands, room, prop(PREP, -FRAC_PI_2), prep.base());
     let base = stool.mount(&mut commands, room, prop(FLOOR_PROPS[0].spawn, -FRAC_PI_2), stool.base());
-    commands.entity(base).insert(PropModel(0));
+    commands.entity(base).insert(PropModel(0, Room3d::Op));
     let cart_root = cart.mount(&mut commands, room, prop(Vec3::new(1.63, 0., -0.07), CART_YAW), cart.base());
     for (center, half) in monitors {
         let display = if center.x > cart.base().x { Display::Signal } else { Display::Status };
@@ -261,6 +278,7 @@ fn assemble(
             &mut meshes, &mut materials, &mut images);
     }
 
+    super::rooms::bounce(&mut commands, lights, BOUNCE_POS, BOUNCE_LM);
     for (lamp, side, head_z) in [(&lamps[0], -1., 0.56), (&lamps[1], 1., -2.22)] {
         let mount = Vec3::new(side * 0.62, CEILING_Y, 0.68);
         let pivot = Vec3::new(4.40, lamp.max.y, head_z);
@@ -280,7 +298,7 @@ fn assemble(
             ChildOf(lights),
             SpotLight {
                 color: Color::srgb_u8(255, 249, 236),
-                intensity: 50_000.,
+                intensity: KEY_LM,
                 range: 4.2,
                 shadow_maps_enabled: true,
                 shadow_depth_bias: 0.003,
@@ -294,7 +312,7 @@ fn assemble(
         ));
     }
     shell(&mut commands, room, lights, &mut meshes, &mut materials, &mut images);
-    super::tools::furnish(&mut commands, room, &mut meshes, &mut materials, &mut images);
+    super::tools::furnish(&mut commands, room, Room3d::Op, &mut meshes, &mut materials, &mut images);
 }
 
 #[derive(Component)]
@@ -314,9 +332,15 @@ impl Highlight {
 
 pub(super) fn highlight(
     rig: Res<Rig>,
+    mut previous: Local<Option<Station>>,
     mut surfaces: Query<(&Highlight, &mut MeshMaterial3d<StandardMaterial>)>,
+    added: Query<(), Added<Highlight>>,
 ) {
+    let old = *previous;
+    if old == rig.hover && (old.is_none() || added.is_empty()) { return; }
+    *previous = rig.hover;
     for (item, mut material) in &mut surfaces {
+        if old != Some(item.station) && rig.hover != Some(item.station) { continue; }
         let target = if rig.hover == Some(item.station) { &item.lit } else { &item.base };
         if material.0 != *target {
             material.0 = target.clone();

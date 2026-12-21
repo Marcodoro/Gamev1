@@ -7,6 +7,7 @@ pub(super) enum Room3d {
     #[default]
     Op,
     Office,
+    Exam,
 }
 
 pub(super) struct Room {
@@ -16,28 +17,35 @@ pub(super) struct Room {
 }
 
 #[derive(Resource)]
-pub(super) struct Rooms(pub [Room; 2]);
+pub(super) struct Rooms {
+    rooms: [Room; 3],
+    current: Option<Room3d>,
+}
 
 impl Rooms {
     pub fn spawn(commands: &mut Commands) -> Self {
-        Self([Room3d::Op, Room3d::Office].map(|kind| {
+        let rooms = [Room3d::Op, Room3d::Office, Room3d::Exam].map(|kind| {
             let root = commands.spawn((Transform::default(), Visibility::Hidden)).id();
-            let lights = commands.spawn((ChildOf(root), Transform::default(), Visibility::Inherited)).id();
+            let lights = commands.spawn((ChildOf(root), Transform::default(), Visibility::Hidden)).id();
             Room { kind, root, lights }
-        }))
+        });
+        Self { rooms, current: None }
     }
 
     pub fn get(&self, kind: Room3d) -> &Room {
-        self.0.iter().find(|room| room.kind == kind).unwrap()
+        self.rooms.iter().find(|room| room.kind == kind).unwrap()
     }
 
-    pub fn show(&self, commands: &mut Commands, selected: Option<Room3d>) {
-        for room in &self.0 {
+    pub fn show(&mut self, commands: &mut Commands, selected: Option<Room3d>) {
+        if self.current == selected { return; }
+        for room in &self.rooms {
+            if Some(room.kind) != self.current && Some(room.kind) != selected { continue; }
             let visible = if Some(room.kind) == selected { Visibility::Inherited } else { Visibility::Hidden };
             commands.entity(room.root).insert(visible);
+            commands.entity(room.lights).insert(visible);
         }
+        self.current = selected;
     }
-
 }
 
 // Reuse the actual PC and storage pages. A preview or interrupted case must
@@ -93,4 +101,12 @@ impl Panel {
         }
         work.enter(game);
     }
+}
+
+// Room-local fill, outside the shadow budget. Visibility follows just the
+// lights parent, exactly like the shadowed ceiling pools.
+pub(super) fn bounce(commands: &mut Commands, parent: Entity, position: Vec3, intensity: f32) {
+    commands.spawn((ChildOf(parent), PointLight {
+        color: Color::srgb_u8(206,221,229), intensity, range: 3.8, ..default()
+    }, Transform::from_translation(position)));
 }

@@ -161,8 +161,10 @@ pub(super) struct Bench {
     pedestal: ColliderHandle,
     caster_cd: f32,
     pub caster_sound: Option<(bool, f32)>,
+    pub hard_bump: Option<(ToolId, ToolId)>,
     items: Vec<Item>,
     patient: Surface,
+    pub prep_offset: Vec3,
     pads: [ColliderHandle; 5],
     support: Vec<(Vec3, Vec3, ColliderHandle)>,
     grip: Option<Grip>,
@@ -172,22 +174,31 @@ pub(super) struct Bench {
 
 impl Bench {
     pub fn new(patient: Surface) -> Self {
+        Self::layout(patient, Vec3::ZERO, OBSTACLES)
+    }
+
+    pub fn layout(patient: Surface, prep_offset: Vec3, obstacles: &[(f32, f32, f32, f32)]) -> Self {
         let mut world = PhysicsWorld { gravity: -Vec3::Y * 9.81, ..Default::default() };
         world.integration_parameters.dt = DT;
         world.integration_parameters.max_ccd_substeps = 3;
-        install(&mut world, PREP);
+        install(&mut world, Surface { top: PREP.top + prep_offset, ..PREP });
         let pads = install(&mut world, patient);
-        for &(x,z,hx,hz) in OBSTACLES {
+        for &(x,z,hx,hz) in obstacles {
             fixed(&mut world, Vec3::new(x,0.12,z), Vec3::new(hx,0.12,hz), 0.);
         }
         let pedestal = pedestal(&mut world, patient);
         let casters = FLOOR_PROPS.iter().map(|prop| prop.install(&mut world)).collect();
         for surface in [TRAY, SLIP] {
             let h = (surface.top.y - PREP.top.y) * 0.5;
-            fixed(&mut world, surface.top - Vec3::Y * h, Vec3::new(surface.half.x, h, surface.half.y), 0.);
+            fixed(&mut world, surface.top + prep_offset - Vec3::Y * h, Vec3::new(surface.half.x, h, surface.half.y), 0.);
         }
-        Self { world, items: Vec::new(), patient, pads, grip: None, remaining: 0., cooldown: 0.,
-            casters, floor_drag: None, pedestal, caster_cd: 0., caster_sound: None, support: Vec::new() }
+        Self { world, items: Vec::new(), patient, prep_offset, pads, grip: None, remaining: 0., cooldown: 0.,
+            casters, floor_drag: None, pedestal, caster_cd: 0., caster_sound: None,
+            hard_bump: None, support: Vec::new() }
+    }
+
+    pub fn prep(&self) -> Surface {
+        Surface { top: PREP.top + self.prep_offset, ..PREP }
     }
 
     pub fn floor_pose(&self, index: usize) -> (Vec3, Quat) {
@@ -336,7 +347,7 @@ impl Bench {
         self.poses().all(|(tool, p, q, patient)| {
             if patient || self.held() == Some(tool.id) { return true; }
             let extents = (Mat3::from_quat(q).abs() * tool.half).xz();
-            (p - slot(i)).xz().abs().cmpge(extents + Vec2::new(0.054, 0.088)).any()
+            (p - self.prep_offset - slot(i)).xz().abs().cmpge(extents + Vec2::new(0.054, 0.088)).any()
         })
     }
 
@@ -344,7 +355,7 @@ impl Bench {
         let h = tool.half;
         let (body, collider) = self.world.insert(
             RigidBodyBuilder::dynamic()
-                .translation(slot(i) + Vec3::Y * (h.y + 0.033))
+                .translation(slot(i) + self.prep_offset + Vec3::Y * (h.y + 0.033))
                 .enabled_rotations(false, true, false)
                 .linear_damping(2.4).angular_damping(9.).ccd_enabled(true),
             ColliderBuilder::cuboid(h.x, h.y, h.z).mass(0.24)
@@ -367,7 +378,9 @@ impl Bench {
     pub fn in_hand(&self) -> Option<(Tool, Vec3, f32)> {
         let grip = self.grip.as_ref()?;
         let item = &self.items[grip.index];
-        Some((item.tool, self.world.bodies[item.body].translation(), grip.velocity.xz().length()))
+        let body = &self.world.bodies[item.body];
+        let tip = if item.patient { *body.rotation()*item.tool.tip() } else { Vec3::ZERO };
+        Some((item.tool, body.translation()+tip, grip.velocity.xz().length()))
     }
 
     pub fn grab(&mut self, id: ToolId) {
@@ -393,7 +406,7 @@ impl Bench {
         let Some(grip) = &self.grip else { return };
         let Some(start) = grip.start else { return };
         let item = &self.items[grip.index];
-        let mut dest = if item.patient { self.patient.top } else { PREP.top } + Vec3::Y * LIFT;
+        let mut dest = if item.patient { self.patient.top } else { self.prep().top } + Vec3::Y * LIFT;
         if item.patient { dest.y = dest.y.max(self.above_patient(dest, item.tool.half, true)); }
         let p = start.lerp(dest, t) + Vec3::Y * (0.32 * t * (1. - t));
         self.world.bodies[item.body].set_translation(p, true);
@@ -406,13 +419,14 @@ impl Bench {
         let item = &self.items[grip.index];
         let mut p = self.world.bodies[item.body].translation();
         let mut v = grip.velocity.xz().clamp_length_max(0.48);
-        let dock = !item.patient && v.length() < 0.32 && TRAY.contains(p);
+        let local = p - self.prep_offset;
+        let dock = !item.patient && v.length() < 0.32 && TRAY.contains(local);
         let mut yaw = grip.yaw;
         if dock {
             let nearest = (0..4).min_by(|&a, &b| {
-                slot(a).distance_squared(p).total_cmp(&slot(b).distance_squared(p))
+                slot(a).distance_squared(local).total_cmp(&slot(b).distance_squared(local))
             }).unwrap();
-            let target = slot(nearest);
+            let target = slot(nearest) + self.prep_offset;
             let close = (target - p).xz().length() < 0.095 * item.tool.handling.forgiveness;
             if close && self.items.iter().enumerate().all(|(i, other)| {
                 i == grip.index || (self.world.bodies[other.body].translation() - target)
@@ -426,7 +440,7 @@ impl Bench {
         }
         // Keep a fast release inside the rim even if it would otherwise fly
         // over the lip before touching down. Preserve the tangential velocity.
-        let surface = if item.patient { self.patient } else { PREP };
+        let surface = if item.patient { self.patient } else { self.prep() };
         if item.patient && !self.support.is_empty() {
             p = surface.clamp(p, item.tool.half, yaw);
             p.y = p.y.max(self.above_patient(p, item.tool.half, true));
@@ -450,15 +464,19 @@ impl Bench {
                 self.above_patient(point, item.tool.half, false)
             })
         });
+        let prep = self.prep();
         let Some(grip) = &mut self.grip else { return };
         if grip.start.is_some() { return; }
         let item = &self.items[grip.index];
         let body = &self.world.bodies[item.body];
-        let mut surface = if item.patient { self.patient } else { PREP };
-        if hover.is_some() { surface.half.y = surface.half.y.max(0.45); }
+        let mut surface = if item.patient { self.patient } else { prep };
+        if hover.is_some() { surface.half.y = surface.half.y.max(0.45) + item.tool.tip().length(); }
         let p = body.translation();
         grip.yaw += turn * DT * 2.5;
         let mut aim = target.unwrap_or(p);
+        if item.patient && target.is_some() {
+            aim -= Quat::from_rotation_y(grip.yaw)*item.tool.tip();
+        }
         aim.y = hover.unwrap_or(surface.top.y + LIFT);
         let goal = surface.clamp(aim, item.tool.half, grip.yaw);
         let stiffness = 38. - 80. * item.tool.handling.wobble;
@@ -486,6 +504,9 @@ impl Bench {
                 if approach <= 0. { continue; }
                 next -= n * (-hit.dist).min(approach);
                 let speed = (0.7 * approach / DT).clamp(0.24, 0.68);
+                if approach / DT > 1.4 && b.linvel().dot(n) < 0.1 {
+                    self.hard_bump = Some((item.tool.id, other.tool.id));
+                }
                 let impulse = (speed - b.linvel().dot(n)).max(0.) * b.mass();
                 b.apply_impulse(n * impulse, true);
             }
@@ -497,6 +518,7 @@ impl Bench {
 
     pub fn advance(&mut self, dt: f32, target: Option<Vec3>, turn: f32) -> Option<(ToolId, f32)> {
         self.caster_sound = None;
+        self.hard_bump = None;
         if self.grip.is_none() && self.floor_drag.is_none()
             && self.casters.iter().all(|c| self.world.bodies[c.body].is_sleeping())
             && self.items.iter().all(|i| self.world.bodies[i.body].is_sleeping())
