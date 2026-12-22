@@ -7,15 +7,14 @@ use Kind::*;
 use TreatmentZone::*;
 
 const FILM_SIZE: (u32,u32) = (160,120);
-const EXAM_SIZE: (u32,u32) = (128,96);
-const CART_SIZE: (u32,u32) = (112,80); // Authored faces are 2.1 by 1.5.
+const EXAM_SIZE: (u32,u32) = (192,144);
+const CART_SIZE: (u32,u32) = (140,100); // Authored faces are 2.1 by 1.5.
 const LIVE_HZ: f64 = 10.;
 
 type Ink = [u8; 4];
 const TEAL: Ink = [42,105,91,255];
 const PALE: Ink = [162,213,201,255];
 const HOT: Ink = [201,139,50,255];
-const BLACK: Ink = [0,0,0,255];
 const DIM: Ink = [51,65,66,255];
 const GRID: Ink = [26,39,41,255];
 const CHALK: Ink = [232,230,220,255];
@@ -133,7 +132,7 @@ impl Canvas<'_> {
                     let amp = match k { 3 => -8, 4 => -3, 5 => 5, 7 => -2, 10 => -4, 11 => 2, _ => 0 };
                     amp*value/80
                 }
-                Trace::Drift(loud) => pulse/2 + if loud { noise*2 } else { noise/2 },
+                Trace::Drift(gain) => pulse/2 + noise*gain/6,
                 Trace::Cooling(fill) => 6 - (15-x/7).max(0)*(100-fill)/100,
             };
             let next = (x,y+v.clamp(-8,7));
@@ -145,35 +144,48 @@ impl Canvas<'_> {
     fn overview(&mut self, w: i32, h: i32, phase: u32, ink: Ink, value: i32) {
         self.rect(0,0,w,h,DARK);
         self.rect(6,6,w-12,6,ink);
-        let mid = h/2-3;
+        let mid = h/2-6;
         let mut prev = (6,mid);
         for x in 6..w-10 {
             let p = (x+phase as i32*3)%52;
             let v = match p { 8..=15 => (8-p)*3, 16..=21 => (p-16)*6-18,
                 22..=27 => (28-p)*2, 30..=42 => (36-p).abs()-6, _ => 0 };
-            let next = (x,mid+v);
-            self.line(prev,next,ink);
-            self.line((prev.0,prev.1+2),(x,next.1+2),ink);
+            let next = (x,mid+v*h/80);
+            for dy in (0..h/16).step_by(2) {
+                self.line((prev.0,prev.1+dy),(x,next.1+dy),ink);
+            }
             prev = next;
         }
         let bw = (w-12)/5;
-        for i in 0..5 { self.rect(6+i*bw,h-19,bw-4,12,if i*20 < value { CHALK } else { DIM }); }
+        for i in 0..5 {
+            self.rect(6+i*bw,h-h/5,bw-4,h/7,if i*20 >= value { DIM } else if i==0 { CHALK } else { ink });
+        }
     }
 
-    fn bp(&mut self, v: &VitalsStrip, x: i32, y: i32) {
-        self.label("BP",x+6,y);
-        self.number(v.sys,x+34,y);
-        self.label("/",x+37,y);
-        self.number(v.dia,x+52,y);
+    fn vitals(&mut self, v: &VitalsStrip) {
+        for (x,name) in [(20,"HR"),(68,"BP MMHG"),(121,"SPO2"),(166,"TEMP")] {
+            self.label(name,x,44);
+        }
+        for x in [38,97,145] { self.rect(x,44,1,20,DIM); }
+        self.number(v.hr,28,57);
+        self.pressure(v,68,57);
+        self.number(v.o2,124,57);
+        self.label("%",132,57);
+        self.temperature(v,166,57);
     }
 
-    fn temp(&mut self, v: &VitalsStrip, x: i32, y: i32) {
-        self.label("TEMP",x+12,y);
-        self.number(v.temp/10,x+40,y);
-        self.label(".",x+42,y);
-        self.number(v.temp%10,x+51,y);
-        self.outline(x+52,y,3,3,CHALK);
-        self.label("C",x+59,y);
+    fn pressure(&mut self, v: &VitalsStrip, x: i32, y: i32) {
+        self.number(v.sys,x-3,y);
+        self.label("/",x,y);
+        self.number(v.dia,x+if v.dia>=100 { 21 } else { 15 },y);
+    }
+
+    fn temperature(&mut self, v: &VitalsStrip, x: i32, y: i32) {
+        self.number(v.temp/10,x-6,y);
+        self.label(".",x-3,y);
+        self.number(v.temp%10,x+6,y);
+        self.outline(x+7,y,3,3,CHALK);
+        self.label("C",x+15,y);
     }
 
     fn exam(&mut self, case: &Case, f: Stamp) {
@@ -181,98 +193,100 @@ impl Canvas<'_> {
         let last = chart.last;
         let ink = last.map_or(TEAL,reading_ink);
         let v = VitalsStrip::new(case,true,f.phase);
-        if f.distant { return self.overview(128,96,f.phase,ink,v.hr); }
-        self.rect(0,0,128,96,DARK);
-        self.frame(128,96,DIM);
-        self.rect(5,5,3,7,ink);
+        if f.distant { return self.overview(192,144,v.phase,ink,v.hr); }
+        self.rect(0,0,192,144,DARK);
+        self.frame(192,144,DIM);
         let zones = ["ARM","SHL","TOR"];
         let channels = ["TMP","SND","PSI","ARC"];
         let trace = if let Some(r) = last {
-            self.label(zones[r.zone as usize],23,5);
-            self.label(channels[r.id.spec().check as usize],53,5);
-            self.status(97,5,r.flag,ink);
-            if r.id.spec().tier != ToolTier::Proper { Trace::Drift(r.flag=="NOISE") }
+            self.label(zones[r.zone as usize],20,8);
+            self.label(channels[r.id.spec().check as usize],52,8);
+            self.status(160,8,r.flag,ink);
+            if ink == HOT { Trace::Drift(v.jitter + if r.flag=="NOISE" { 6 } else { 0 }) }
             else if r.id.spec().check == Check::Sound { Trace::Sound(r.value+18) }
             else { Trace::Pleth }
         } else {
-            self.label("ECG",23,5);
-            self.label("II",50,5);
-            self.status(100,5,"OK",TEAL);
+            self.label("ECG  II",30,8);
+            self.status(160,8,"LIVE",TEAL);
             Trace::Ecg
         };
-        self.trace(23,128,f.phase,trace,ink);
-        self.label("HR",11,34);
-        self.number(v.hr,40,34);
-        self.bp(&v,43,34);
-        self.label("MMHG",110,34);
-        self.label("SPO2",17,44);
-        self.number(v.o2,48,44);
-        self.label("%",52,44);
-        self.temp(&v,62,44);
-        self.rect(4,53,120,1,DIM);
-        self.label("32-48",19,54);
+        self.trace(29,192,v.phase,trace,ink);
+        self.vitals(&v);
+        self.rect(8,70,176,1,DIM);
+        self.label("32-48",24,76);
         for (i,z) in zones.iter().enumerate() {
-            let x = 49+i as i32*30;
-            if last.is_some_and(|r| r.zone as usize == i) { self.outline(x-14,53,29,41,ink); }
-            self.label(z,x,54);
+            let x = 68+i as i32*48;
+            if last.is_some_and(|r| r.zone as usize == i) {
+                self.rect(x-22,73,44,66,GRID);
+                self.rect(x-22,73,44,13,TEAL);
+            }
+            self.label(z,x,76);
         }
         for (i,channel) in channels.iter().enumerate() {
-            let y = 63+i as i32*8;
+            let y = 91+i as i32*13;
             self.label(channel,18,y);
             for (j,cell) in chart.chart[i].iter().enumerate() {
-                let x = 49+j as i32*30;
+                let x = 68+j as i32*48;
                 if let Some(r) = cell {
-                    let color = reading_ink(*r);
-                    if last == Some(*r) { self.rect(x-13,y-1,27,9,if color==HOT { DIM } else { color }); }
-                    self.number(r.value,x+1,y);
-                    self.rect(x+3,y+2,9,3,DIM);
-                    self.rect(x+3,y+2,(r.value*9/100).max(1),3,if last == Some(*r) { CHALK } else { color });
-                } else { self.rect(x-6,y+3,12,1,DIM); }
+                    let active = last == Some(*r);
+                    let bar = if !(32..=48).contains(&r.value) { HOT } else { reading_ink(*r) };
+                    if active { self.outline(x-22,y-3,44,13,TEAL); }
+                    self.number(r.value,x-3,y);
+                    self.rect(x+1,y+2,16,3,DIM);
+                    self.rect(x+1,y+2,(r.value*16/100).max(1),3,bar);
+                } else { self.rect(x-8,y+3,16,1,DIM); }
             }
         }
     }
 
     fn cart(&mut self, case: &Case, f: Stamp, telemetry: bool) {
         let v = VitalsStrip::new(case,false,f.phase);
-        let ink = if !telemetry && f.action==Heat && !case.done() { HOT } else { TEAL };
         let progress = f.fill*100/52;
-        if f.distant { return self.overview(112,80,f.phase,ink,if telemetry { v.hr } else { progress.max(20) }); }
-        self.rect(0,0,112,80,DARK);
-        self.frame(112,80,DIM);
-        self.rect(5,5,3,7,ink);
-        self.label(if telemetry { "ECG II" } else { f.action.label() },32,5);
-        let status = if case.done() { "OK" } else if telemetry { short_zone(f.zone) }
-            else if f.action==Heat { "WARN" } else if f.fill==0 { "HOLD" } else { "LOCK" };
-        self.status(84,5,status,ink);
+        let hot = f.action==Heat && progress < 80;
+        let noisy = case.record.decisions.path == super::chart::Path::Cheap || f.noisy;
+        let ink = if noisy || (!telemetry && hot) { HOT } else { TEAL };
+        if f.distant { return self.overview(140,100,v.phase,ink,if telemetry { v.hr } else { progress.max(20) }); }
+        self.rect(0,0,140,100,DARK);
+        self.frame(140,100,DIM);
         if telemetry {
-            self.trace(23,112,f.phase,Trace::Ecg,TEAL);
-            self.label("HR",12,35);
-            self.number(v.hr,40,35);
-            self.label("SPO2",62,35);
-            self.number(v.o2,99,35);
-            self.label("%",103,35);
-            self.bp(&v,6,46);
-            self.label("MMHG",80,46);
-            self.temp(&v,6,57);
-            self.rect(5,66,102,1,DIM);
-            self.label(if case.done() { "POST" } else { "INTRA" },23,69);
-            self.label(f.zone.label(),78,69);
+            self.label("ECG  II",30,8);
+            self.status(104,8,if noisy { "DRIFT" } else { "LIVE" },ink);
+            let trace = if noisy { Trace::Drift(v.jitter+3) } else { Trace::Ecg };
+            self.trace(29,140,v.phase,trace,ink);
+            self.label("HR",16,44);
+            self.number(v.hr,54,44);
+            self.label("SPO2",82,44);
+            self.number(v.o2,120,44);
+            self.label("%",126,44);
+            self.label("BP MMHG",31,58);
+            self.pressure(&v,108,58);
+            self.label("TEMP",22,72);
+            self.temperature(&v,109,72);
+            self.rect(8,83,124,1,DIM);
+            self.label("ZONE",22,88);
+            self.label(f.zone.label(),104,88);
         } else {
+            let status = if case.placebo() { "FILED" } else if case.done() { "DONE" }
+                else if hot { "HOT" } else if f.fill==0 { "HOLD" } else { "LOCK" };
+            self.label(if case.placebo() { "PLACEBO" } else { f.action.label() },32,8);
+            self.status(108,8,status,ink);
             let trace = match f.action { Heat => Trace::Cooling(progress), Scan => Trace::Sound(64+progress/4),
                 Align => Trace::Pleth, Seam => Trace::Ecg };
-            self.trace(23,112,f.phase,trace,ink);
-            self.label(match f.action { Align => "OFFSET", Seam => "SEAL", Scan => "ECHO", Heat => "COOL" },26,35);
-            self.number(if f.action == Align {100-progress} else {progress},96,35);
-            self.label("%",100,35);
-            self.meter(7,46,20,if f.action==Align {100-progress} else {progress}, ink);
-            if f.action==Align { self.rect(6+(100-progress)*96/100,44,2,9,CHALK); }
-            if f.action==Scan { self.rect(54+f.offset*2,44,2,9,CHALK); }
-            self.label("STEP",19,57);
+            self.trace(29,140,v.phase,if noisy { Trace::Drift(v.jitter+3) } else { trace },ink);
+            let name = match f.action { Align => "OFFSET", Seam => "SEAL", Scan => "ECHO LOCK", Heat => "THERMAL" };
+            self.label(if case.placebo() { "FILE" } else { name },36,45);
+            let remaining = matches!(f.action,Align | Heat) && !case.placebo();
+            self.number(if remaining {100-progress} else {progress},120,45);
+            self.label("%",126,45);
+            self.meter(10,58,24,progress,ink);
+            if !case.done() && f.action==Scan { self.rect(70+f.offset*2,56,2,9,CHALK); }
+            self.label("STEP",22,72);
             for i in 0..case.record.steps_total as i32 {
-                self.rect(42+i*16,58,12,5,if i < f.step as i32 { TEAL } else { DIM });
+                self.rect(88+i*24,72,20,7,if i < f.step as i32 { TEAL } else { DIM });
             }
-            self.label(f.zone.label(),32,68);
-            self.label(if case.done() { "DONE" } else { "ACTIVE" },86,68);
+            self.rect(8,83,124,1,DIM);
+            self.label(short_zone(f.zone),19,88);
+            self.label(if case.done() { "CLOSED" } else { "ACTIVE" },108,88);
         }
     }
 
@@ -304,21 +318,22 @@ impl Canvas<'_> {
         self.rect(3,3,154,114,[19,32,38,255]);
         self.outline(3,3,154,114,DIM);
         self.frame(160,120,CORE);
+        let treated = case.done() && !case.placebo();
         if f.distant {
             // At overview scale a full film header would be three pixels tall.
             self.rect(8,8,24,6,CORE);
             self.rect(37,8,9,6,CORTEX);
-            self.rect(133,8,17,6,if case.done() { TEAL } else { HOT });
+            self.rect(133,8,17,6,if treated { TEAL } else { HOT });
         } else {
             self.label("RAD //",26,8);
-            self.label(f.zone.label(),80,8);
-            let tag = if case.done() { if f.action==Align { "ALIGNED" } else { "CLEAR" } }
-                else { f.action.label() };
+            self.label(if f.zone == Shoulder { "SHLDR" } else { f.zone.label() },76,8);
+            let tag = if case.done() && !case.placebo() { if f.action==Align { "ALIGNED" } else { "CLEAR" } }
+                else if f.action==Align { "OFFSET" } else { f.action.label() };
             self.label(tag,131,8);
         }
         self.rect(7,19,146,1,DIM);
         for x in [9,150] { self.disk((x,110),2,CORE); }
-        let offset = if !case.done() && f.action==Align { 5 } else { 0 };
+        let offset = if !treated && f.action==Align { 5 } else { 0 };
         let (x,y) = match f.zone {
             Forearm => {
                 self.stroke((26,82),(94,61),19,TISSUE);
@@ -386,7 +401,7 @@ impl Canvas<'_> {
                 (118,66)
             }
         };
-        if !case.done() {
+        if !treated {
             let r = if f.distant { 16 } else { 12 };
             let thick = if f.distant { 4 } else { 2 };
             for side in [-1,1] {
@@ -396,8 +411,8 @@ impl Canvas<'_> {
                     self.rect(if side==1 { u-6 } else { u }, v, 6+thick, thick,HOT);
                     self.rect(u,if edge==1 { v-6 } else { v },thick,6+thick,HOT);
                 }
-                self.rect(x+side*18-3,y,7,1,CHALK);
-                self.rect(x,y+side*18-3,1,7,CHALK);
+                self.rect(x+side*18-3,y,7,1,CORE);
+                self.rect(x,y+side*18-3,1,7,CORE);
             }
             match f.action {
                 Heat => { self.disk((x,y),4,HOT); self.disk((x,y),2,CORE); }
@@ -414,28 +429,57 @@ impl Canvas<'_> {
         let x = 32 + stamp.offset;
         match case.action() {
             Align => {
-                for edge in [27,36] { self.rect(edge,11,2,26,CHALK); }
-                self.rect(27,11,11,2,CHALK);
-                self.rect(27,35,11,2,CHALK);
-                self.rect(x-3,13,7,22,TEAL);
-                self.rect(x-1,13,3,22,PALE);
+                self.outline(28,5,9,10,CHALK);
+                self.rect(x-2,5,5,10,TEAL);
+                self.rect(x,6,1,8,CHALK);
             }
-            Seam | Scan => {
-                for i in 0..9 { self.rect(11+i*5,22,3,4,CHALK); }
-                self.rect(10,21,stamp.fill*44/52,6,TEAL);
-                self.rect(x-3,15,7,18,PALE);
-                self.rect(x-1,17,3,14,BLACK);
+            Seam => {
+                for i in 0..11 { self.rect(11+i*4,9,3,2,CHALK); }
+                self.rect(11,9,stamp.fill*42/52,2,TEAL);
+                self.rect(x-1,6,3,8,PALE);
+            }
+            Scan => {
+                for x in [11,53] {
+                    let start = if x == 11 { x } else { x-4 };
+                    for y in [4,15] { self.rect(start,y,5,1,CHALK); }
+                    self.rect(x,5,1,3,CHALK);
+                    self.rect(x,12,1,3,CHALK);
+                }
+                self.disk((x,10),3,TEAL);
+                self.disk((x,10),2,PALE);
+                self.disk((x,10),1,[0;4]);
             }
             Heat => {
-                let r = 11 + stamp.phase as i32;
-                self.rect(32-r,24-r,2*r,2*r,HOT);
-                self.rect(35-r,27-r,2*r-6,2*r-6,DIM);
-                self.rect(30,17,4,14,HOT);
-                self.rect(26,22,12,4,HOT);
+                let ink = if stamp.fill < 36 { HOT } else { TEAL };
+                self.disk((32,10),6,ink);
+                self.disk((32,10),4,[0;4]);
+                self.rect(31,7,2,6,ink);
+                self.rect(29,9,6,2,ink);
             }
         }
-        self.rect(6,40,52,4,DIM);
-        self.rect(6,40,stamp.fill,4,PALE);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patient_baselines_vary_and_stay_in_range() {
+        let mut rows = std::collections::BTreeSet::new();
+        let mut clues = std::collections::BTreeSet::new();
+        for seed in 0..512 {
+            let case = Case::first(seed);
+            let v = VitalsStrip::new(&case,true,0);
+            assert_eq!(v,VitalsStrip::new(&case,true,0));
+            assert!((54..=118).contains(&v.hr) && (95..=175).contains(&v.sys));
+            assert!((60..=105).contains(&v.dia) && (91..=99).contains(&v.o2));
+            assert!((361..=394).contains(&v.temp));
+            rows.insert((v.hr,v.sys,v.dia,v.o2,v.temp));
+            clues.insert((case.record.true_kind as usize,case.record.true_zone as usize));
+        }
+        assert_eq!(clues.len(),12);
+        assert!(rows.len()>500);
     }
 }
 
@@ -452,6 +496,8 @@ struct Stamp {
     offset: i32,
     phase: u32,
     distant: bool,
+    noisy: bool,
+    placebo: bool,
 }
 
 #[derive(Component)]
@@ -462,7 +508,7 @@ pub(super) struct Screen {
     vitals: Option<Vitals>,
 }
 
-enum Trace { Ecg, Pleth, Sound(i32), Drift(bool), Cooling(i32) }
+enum Trace { Ecg, Pleth, Sound(i32), Drift(i32), Cooling(i32) }
 
 fn short_zone(zone: TreatmentZone) -> &'static str { ["ARM","SHL","TOR"][zone as usize] }
 
@@ -471,23 +517,37 @@ fn reading_ink(r: Reading) -> Ink {
 }
 
 // Synthetic telemetry only. After referral the cart follows the signed plan.
-struct VitalsStrip { hr: i32, sys: i32, dia: i32, o2: i32, temp: i32 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct VitalsStrip {
+    hr: i32, sys: i32, dia: i32, o2: i32, temp: i32,
+    phase: u32, jitter: i32,
+}
 
 impl VitalsStrip {
     fn new(case: &Case, exam: bool, phase: u32) -> Self {
-        let seed = case.record.seed;
-        let kind = if exam { case.record.true_kind } else { case.action() };
-        let bias = if exam { case.exam.vitals.last.filter(|r| r.id.spec().tier != ToolTier::Proper)
-            .map_or(0, |r| (r.value-40)/5) } else { 0 };
-        let warm = !case.done() && kind==Heat;
-        let fit = match case.exam.quirk { "BIG ARMS" | "BIG L-ARM" => 4, "LANKY" => -4, _ => 0 };
-        let beat = (phase/8%3) as i32-1;
+        let chart = case.record.chart;
+        let mut rng = super::patient::Dice(case.record.seed ^ 0xb403_5726_ce37_16a9);
+        let mut draw = |range| (rng.next() % range) as i32;
+        let fit: i32 = match case.exam.quirk {
+            "BIG ARMS" | "BIG L-ARM" | "BARREL TORSO" => 4, "LANKY" => -4, _ => 0,
+        };
+        let severity = if !exam && case.done() && !case.placebo() { 0 } else { chart.severity };
+        let age = (chart.age-19)/6;
+        let warm = i32::from(case.record.true_kind==Heat) * severity;
+        let jitter = chart.jitter + fit.abs()/2 + severity;
+        let cheap = if exam {
+            case.exam.vitals.last.is_some_and(|r| r.id.spec().tier != ToolTier::Proper)
+        } else { case.record.decisions.path == super::chart::Path::Cheap };
+        let mut noise = super::patient::Dice(case.record.seed.wrapping_add((phase/5) as u64));
+        let shift = (noise.next()%9) as i32 - 4;
+        let drift = if cheap { shift*jitter/3 } else { shift*jitter/14 };
+        let hr = (52 + draw(45) + severity*5 + warm*2 + drift).clamp(54,118);
+        let sys = (94 + draw(49) + age*2 + severity*3 + fit + drift).clamp(95,175);
         Self {
-            hr: 68+(seed%19) as i32+beat+bias+if warm { 6 } else { 0 },
-            sys: 110+((seed>>8)%16) as i32+fit+bias,
-            dia: 69+((seed>>16)%12) as i32+fit/2+bias/2,
-            o2: 97+((seed>>24)%3) as i32-bias.abs()/4,
-            temp: 364+((seed>>32)%7) as i32+bias/2+if warm { 10 } else { 0 },
+            hr, sys, dia: (sys/2 + draw(17) + 5).clamp(60,105),
+            o2: (100-draw(5)-severity+drift/4).clamp(91,99),
+            temp: (360+draw(13)+severity+warm*6+drift/3).clamp(361,394),
+            jitter, phase: (phase*(hr as u32+30)/100 + chart.id)%256,
         }
     }
 }
@@ -537,7 +597,7 @@ pub(super) fn screen(
 ) -> Handle<Image> {
     let (width, height) = match display {
         Display::Xray => FILM_SIZE, Display::Vitals | Display::Hud => EXAM_SIZE,
-        Display::Signal | Display::Status => CART_SIZE, Display::Mark(_) => (64,48),
+        Display::Signal | Display::Status => CART_SIZE, Display::Mark(_) => (64,20),
     };
     let image = blank_image((width,height),images);
     let mark = matches!(display, Display::Mark(_));
@@ -558,7 +618,7 @@ pub(super) fn screen(
 pub(super) fn spawn_marks(commands: &mut Commands, parent: Entity, meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) {
     for zone in exam::ZONES {
-        screen(commands, parent, Display::Mark(zone), Transform::default(), vec2(0.268, 0.136),
+        screen(commands, parent, Display::Mark(zone), Transform::default(), vec2(0.267, 0.0834),
             meshes, materials, images);
     }
 }
@@ -567,7 +627,7 @@ pub(super) fn spawn_marks(commands: &mut Commands, parent: Entity, meshes: &mut 
 pub(super) struct Buffer(Vec<u8>);
 
 impl Default for Buffer {
-    fn default() -> Self { Self(vec![0; (FILM_SIZE.0*FILM_SIZE.1*4) as usize]) }
+    fn default() -> Self { Self(vec![0; [EXAM_SIZE,FILM_SIZE,CART_SIZE].map(|(w,h)| (w*h*4) as usize).into_iter().max().unwrap()]) }
 }
 
 pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>,
@@ -583,7 +643,10 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>,
     let distant = !rig.zoomed();
     let mut stamp = Stamp {
         seed: case.record.seed, action: case.action(), zone: case.zone(),
-        step: case.record.steps_done, distant, phase: tick % 48,
+        step: case.record.steps_done, distant, phase: tick % 240,
+        noisy: work.bench.held().is_some_and(|t| t.tier()!=ToolTier::Proper)
+            || case.record.decisions.path==super::chart::Path::Cheap,
+        placebo: case.placebo(),
         fill: (case.progress*52.).round() as i32, offset: 0,
     };
     if case.done() { stamp.fill = 52; }
@@ -604,14 +667,12 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>,
         if !matches!(display, Display::Mark(_) | Display::Xray)
             && screen.last.is_some_and(|last| last.phase==f.phase && last.seed==f.seed
                 && last.step==f.step && last.zone==f.zone && last.action==f.action
-                && last.distant==f.distant) && (!vitals || screen.vitals==Some(case.exam.vitals)) {
+                && last.distant==f.distant && last.noisy==f.noisy && last.placebo==f.placebo) && (!vitals || screen.vitals==Some(case.exam.vitals)) {
             continue;
         }
         match display {
             Display::Mark(zone) => {
-                f.phase = if case.action()==Heat && !case.done() && zone==case.zone() {
-                    ((tick as f32 * 0.5).sin()*3.+3.) as u32
-                } else { 0 };
+                f.phase = 0;
                 f.distant = false;
                 if zone != case.zone() { f.fill = 0; f.offset = 0; }
             }

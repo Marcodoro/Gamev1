@@ -1,7 +1,7 @@
 //! Exam fixtures, diagnostic responses and the editable referral.
 use bevy::prelude::*;
 use super::{
-    Room3d, camera::Station,
+    Room3d, camera::Station, chart::Decisions,
     cases::CaseRecord, displays::{self, Display},
     patient::{PatientSockets, TreatmentZone::{self, *}},
     physics::{self, Bench, Surface}, rooms::Room, scene::{Highlight, PropModel},
@@ -33,7 +33,7 @@ const CLIPBOARD_EYE: Vec3 = Vec3::new(0., 1.20, 0.);
 const CLIPBOARD_FOV: f32 = 33.;
 const PATIENT_EYE: Vec3 = Vec3::new(0., 1.49, 0.82);
 const MONITOR_DISTANCE: f32 = 1.24;
-const MONITOR_FOV: f32 = 30.45158; // 192 target rows, two per bitmap row at 270p.
+const MONITOR_FOV: f32 = 27.20074; // 216 rows at 270p, 288 at 360p.
 const OBSTACLES: &[(f32, f32, f32, f32)] = &[
     (0., BACK_Z, 3.25, 0.07), (0., 1.56, 3.25, 0.06),
     (-3.22, 0., 0.06, 1.8), (3.22, 0., 0.06, 1.8),
@@ -139,7 +139,8 @@ const DIAGNOSTIC_CLUES: [Clue; 12] = [
 
 pub(super) fn truth(seed: u64) -> (Kind, TreatmentZone) {
     // Independent of the default direct-entry OP practice rotation.
-    let index = seed.wrapping_mul(0xd1342543de82ef95) >> 32;
+    let mut dice = super::patient::Dice(seed ^ 0x7d39_8ecc_2375_6d10);
+    let index = dice.next() ^ dice.next().rotate_left(11);
     let clue = &DIAGNOSTIC_CLUES[index as usize % DIAGNOSTIC_CLUES.len()];
     (clue.0, clue.1)
 }
@@ -151,6 +152,9 @@ struct Noise {
     loud: bool,
     drift: i32,
     steady: f32,
+    offset: i32,
+    amplitude: i32,
+    lock_time: f32,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
@@ -166,7 +170,9 @@ fn sample(truth: (Kind, TreatmentZone), zone: TreatmentZone, id: DiagToolId,
     let channel = id.spec().check as usize;
     let signal = DIAGNOSTIC_CLUES.iter().find(|row| (row.0, row.1) == truth && row.1 == zone)
         .map_or(NORMAL, |row| row.2)[channel];
-    let jitter = ((noise.phase.wrapping_mul(7919).rotate_left(7) % 23) as i32) - 11;
+    let signal = signal + noise.offset;
+    let jitter = ((noise.phase.wrapping_mul(7919).rotate_left(7) % 23) as i32 - 11)
+        * (8 + noise.amplitude) / 8;
     let skew = match quirk {
         "BIG ARMS" | "BIG L-ARM" => 28,
         "LANKY" => -26,
@@ -174,13 +180,14 @@ fn sample(truth: (Kind, TreatmentZone), zone: TreatmentZone, id: DiagToolId,
     };
     let (value, flag) = match id {
         Analog => {
-            let gain = (noise.steady / 1.6).min(1.);
+            let gain = (noise.steady / (1.3 + noise.lock_time)).min(1.);
             let lag = ((signal - 31) as f32 * gain).round() as i32;
             (31 + lag + if noise.moving { 2*jitter } else { jitter/4 },
                 if noise.moving { "DRIFT" } else if gain < 1. { "WAIT" } else { "STRIP" })
         }
         Tube if noise.loud || noise.moving => (49 + 3*jitter, "NOISE"),
         Tube => (signal * 3 / 4 + jitter, "TUBE"),
+        Ir | Digital | Auto if noise.steady < noise.lock_time => (signal + jitter/3, "WAIT"),
         Auto if skew != 0 => (signal, "BAD FIT"),
         Dial => (signal + skew + noise.drift + jitter/3, if noise.drift != 0 { "DRIFT" } else { "DIAL" }),
         Mallet if quirk == "LONG LEGS" => (88 + jitter, "KICK"),
@@ -212,6 +219,8 @@ pub(super) struct Exam {
     pub kind: Kind,
     pub zone: TreatmentZone,
     pub submitted: bool,
+    pub asked: [bool; 2],
+    pub decisions: Decisions,
     pub quirk: &'static str,
     pub vitals: Vitals,
     used: Vec<(DiagToolId, ToolTier)>,
@@ -229,12 +238,15 @@ impl Exam {
     pub fn new(seed: u64) -> Self {
         Self {
             kind: Align, zone: Forearm, submitted: false, quirk: "", vitals: Vitals::default(),
+            asked: [false;2], decisions: Decisions::default(),
             used: Vec::new(), contact: None, steady: 0., interval: 0., phase: seed as u32,
             noise_time: 0., tap_cd: 0., kick: 0., age: 1.,
         }
     }
 
     pub fn record(&self, record: &mut CaseRecord) {
+        record.decisions = self.decisions;
+        record.decisions.over_60_joint &= record.chart.age >= 60;
         record.diagnosed_kind = self.kind;
         record.diagnosed_zone = self.zone;
         record.diagnosis_correct = (self.kind, self.zone) == (record.true_kind, record.true_zone);
@@ -273,7 +285,18 @@ impl Exam {
         if self.interval <= 0. && (entering || !tap) {
             self.interval = 0.1;
             self.phase = self.phase.wrapping_add(1);
-            let noise = Noise { phase: self.phase, moving, loud: self.noise_time > 0., drift, steady: self.steady };
+            let chart = record.chart;
+            let fit = i32::from(matches!(self.quirk, "LANKY" | "BIG ARMS" | "BIG L-ARM"));
+            let channel = id.spec().check as u32 * 3 + zone as u32;
+            let roll = record.seed.rotate_right(channel*5) as u32;
+            let severity = if zone == record.true_zone { chart.severity-2 } else { 0 };
+            let noise = Noise {
+                phase: self.phase, moving, loud: self.noise_time > 0., drift, steady: self.steady,
+                offset: (roll%7) as i32-3 + severity*2,
+                amplitude: chart.jitter + 2*fit + chart.severity,
+                lock_time: 0.12 + ((roll>>8)%20) as f32*0.01
+                    + (chart.age/20 + fit + chart.severity) as f32*0.035,
+            };
             let r = sample((record.true_kind, record.true_zone), zone, id, self.quirk, noise);
             self.vitals.log(r);
             if entering && self.tap_cd == 0. {

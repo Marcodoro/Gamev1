@@ -1,5 +1,6 @@
 //! One record drives both instruments, the marks on the dummy and the current task.
 use bevy::prelude::*;
+use super::chart::{Decisions, Fees, Invoice, Path, PatientChart};
 use super::displays::{Display, Screen};
 use super::{Room3d, Rooms, Workspace, camera::Rig, patient::{self, PatientRoot,
     PatientSockets, TreatmentZone}, scene::TablePlacement, tools::{Tool, ToolId, ToolTier}, ui};
@@ -7,7 +8,7 @@ use super::exam::{self, Exam, Kind};
 use TreatmentZone::*;
 use ToolId::*;
 
-const MARK_LIFT: f32 = 0.014;
+const MARK_LIFT: f32 = 0.0045;
 const PATH: f32 = 0.085;
 const BLIP_TRAVEL: f32 = 0.018;
 
@@ -44,6 +45,9 @@ const CASES: &[Protocol] = &[
 
 pub(super) struct CaseRecord {
     pub seed: u64,
+    pub chart: PatientChart,
+    pub decisions: Decisions,
+    pub receipt: Option<Invoice>,
     pub appearance_summary: String,
     pub case_kind: &'static str,
     pub true_kind: Kind,
@@ -73,6 +77,19 @@ pub(super) struct Case {
     click_cd: f32,
 }
 
+fn next_seed(seed: u64) -> u64 {
+    let previous = exam::truth(seed);
+    let mut next = seed.wrapping_add(0x9e3779b97f4a7c15);
+    while exam::truth(next) == previous { next = next.wrapping_add(1); }
+    next
+}
+
+// Resume at the same admission without storing an extra queue in the save.
+pub(super) fn admission(c: &crate::career::Career) -> u64 {
+    let first = ((c.seed as u64) << 32) ^ (c.day as u64).wrapping_mul(65537);
+    (0..c.cases).fold(first, |seed,_| next_seed(seed))
+}
+
 impl Case {
     pub fn first(seed: u64) -> Self {
         Self::new(seed, (seed ^ (seed >> 32)) as usize % CASES.len())
@@ -83,7 +100,8 @@ impl Case {
         let (true_kind, true_zone) = exam::truth(seed);
         Self {
             record: CaseRecord {
-                seed, appearance_summary: String::new(), case_kind: plan.name,
+                seed, chart: PatientChart::new(seed), decisions: Decisions::default(), receipt: None,
+                appearance_summary: String::new(), case_kind: plan.name,
                 true_kind, true_zone, diagnosed_kind: plan.steps[0],
                 diagnosed_zone: TASKS[plan.steps[0] as usize].zone,
                 exam_tools_used: Vec::new(), exam_skipped: true, diagnosis_correct: false,
@@ -95,11 +113,38 @@ impl Case {
         }
     }
 
-    pub fn done(&self) -> bool { self.record.steps_done == self.record.steps_total }
+    pub fn placebo(&self) -> bool {
+        self.exam.submitted && self.record.decisions.path == Path::Placebo
+    }
+
+    pub fn done(&self) -> bool { self.placebo() || self.record.steps_done == self.record.steps_total }
+
+    pub fn settle(&mut self, c: &mut crate::career::Career, fees: Fees) -> bool {
+        if !self.done() || !self.exam.submitted || self.record.receipt.is_some() || c.cases >= 3 {
+            return false;
+        }
+        let r = &mut self.record;
+        let invoice = r.decisions.outcome(r.chart, fees, r.diagnosis_correct);
+        invoice.post(c);
+        r.receipt = Some(invoice);
+        true
+    }
+
+    // A referral includes a temporary kit. Direct OP practice keeps the open catalog.
+    pub fn kit(&self) -> impl Iterator<Item=ToolId> + '_ {
+        let cheap = usize::from(self.record.decisions.path == Path::Cheap);
+        CASES[self.protocol].steps.iter().map(move |kind| TASKS[*kind as usize].pair[cheap])
+            .filter(|_| self.exam.submitted && !self.placebo())
+    }
+
+    fn accepts(&self, id: ToolId) -> bool {
+        self.task().pair.contains(&id) && (!self.exam.submitted || self.kit().any(|t| t == id))
+    }
 
     pub fn submit(&mut self) {
-        let changed = !self.exam.submitted || self.record.diagnosed_kind != self.exam.kind
-            || self.record.diagnosed_zone != self.exam.zone;
+        if self.record.receipt.is_some() { return; }
+        let changed = !self.exam.submitted || self.record.decisions != self.exam.decisions
+            || self.record.diagnosed_kind != self.exam.kind || self.record.diagnosed_zone != self.exam.zone;
         self.exam.record(&mut self.record);
         self.exam.submitted = true;
         if !changed { return; }
@@ -129,7 +174,18 @@ impl Case {
     pub fn hint(&self, held: Option<ToolId>) -> &'static str {
         if self.done() { return "COMPLETE"; }
         let task = self.task();
-        if held.is_some_and(|id| task.pair.contains(&id)) { task.instruction } else { task.request }
+        if held.is_some_and(|id| self.accepts(id)) { return task.instruction; }
+        match self.kit().nth(self.record.steps_done as usize) {
+            Some(Clamp) => "ALIGN   /   STEEL CLAMP",
+            Some(Pliers) => "ALIGN   /   SHOP PLIERS",
+            Some(Strip) => "SEAL   /   MED-STRIP",
+            Some(Glue) => "SEAL   /   BARGAIN GLUE",
+            Some(Film) => "SCAN   /   ECHO-FILM",
+            Some(ShadyFilm) => "SCAN   /   SHADY FILM",
+            Some(Cryo) => "COOL   /   CRYO PACK",
+            Some(Ice) => "COOL   /   ICE BAG",
+            _ => task.request,
+        }
     }
 
     pub fn zone(&self) -> TreatmentZone {
@@ -146,7 +202,7 @@ impl Case {
             Align => PATH * (self.progress - 1.),
             Seal => PATH * (2. * self.progress - 1.),
             Scan => PATH * (2. * self.progress - 1.) + BLIP_TRAVEL
-                * (elapsed * 4.).sin() * if held == Some(ShadyFilm) { 1.6 } else { 1. },
+                * (elapsed * (3.4 + self.record.chart.jitter as f32 * 0.25)).sin() * if held == Some(ShadyFilm) { 1.6 } else { 1. },
             Cool => 0.,
         }
     }
@@ -156,7 +212,7 @@ impl Case {
     }
 
     pub fn steer(&self, id: ToolId, point: Vec3, goal: Vec3, right: Vec3) -> Vec3 {
-        if self.done() || !self.task().pair.contains(&id) { return goal; }
+        if self.done() || !self.accepts(id) { return goal; }
         match id {
             Glue if self.touching => point.lerp(goal, 0.47),
             Ice => goal + (goal - point).clamp_length_max(0.035) * 0.50,
@@ -173,7 +229,7 @@ impl Case {
         if self.done() { return false; }
         self.elapsed += dt;
         self.click_cd = (self.click_cd - dt).max(0.);
-        let Some((tool, position, speed)) = held.filter(|(tool, _, _)| self.task().pair.contains(&tool.id))
+        let Some((tool, position, speed)) = held.filter(|(tool, _, _)| self.accepts(tool.id))
             else { self.touching = false; return false };
         let socket = sockets.get(self.zone());
         let delta = Quat::from_rotation_y(-yaw) * (position - socket.world_pos);
@@ -222,7 +278,7 @@ impl Case {
 }
 
 pub(super) fn prepare(
-    mut commands: Commands, rooms: Res<Rooms>, rig: Res<Rig>, mut work: ResMut<Workspace>,
+    mut commands: Commands, mut clinic: ResMut<super::Clinic>, rooms: Res<Rooms>, mut rig: ResMut<Rig>, mut work: ResMut<Workspace>,
     kit: Res<patient::Kit>, fx: Res<super::fx::Kit>, screens: Query<(Entity, &Screen)>,
     table: Res<TablePlacement>, old: Query<Entity, With<PatientRoot>>,
     window: Single<&Window>, mouse: Res<ButtonInput<MouseButton>>,
@@ -234,8 +290,15 @@ pub(super) fn prepare(
     #[cfg(debug_assertions)]
     let next = next || (window.focused && keys.just_pressed(KeyCode::KeyN));
     if next {
-        let seed = work.case.record.seed.wrapping_add(0x9e3779b97f4a7c15);
+        let signed = work.case.record.receipt.is_some();
+        let mut seed = next_seed(work.case.record.seed);
+        if signed {
+            work.advance_day(&mut clinic.game);
+            if work.preview.is_none() { seed = admission(&clinic.game.c); }
+            rig.pending = Some(super::camera::Station::ExamDoor);
+        }
         let index = (work.case.protocol + 1) % CASES.len();
+        work.return_kit();
         work.bench.clear_patient();
         work.exam_bench.clear_patient();
         work.case = Case::new(seed, index);

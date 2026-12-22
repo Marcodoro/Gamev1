@@ -13,6 +13,8 @@ const FULL_FOV: f32 = 54.5;
 const CLOSE_DISTANCE: f32 = 0.54;
 const CLOSE_FOV: f32 = 31.;
 const PATIENT_NEAR: f32 = 0.035;
+const FULL: f32 = 0.;
+const CLOSE: f32 = 1.;
 const WHEEL_STEP: f32 = 0.16;
 const ZOOM_RESPONSE: f32 = 13.;
 const PAN_LIMIT: f32 = 0.042;
@@ -161,6 +163,11 @@ impl Default for Rig {
     }
 }
 
+fn zoom_goal(current: f32, wheel: f32, snap: bool) -> f32 {
+    if snap { if current > 0.5 { FULL } else { CLOSE } }
+    else { (current + wheel * WHEEL_STEP).clamp(FULL,CLOSE) }
+}
+
 impl Rig {
     pub fn enter(&mut self, room: Room3d) {
         *self = Self { room, ..default() };
@@ -194,8 +201,7 @@ impl Rig {
             }
         }
         let site = sockets.get(self.anchor).world_pos;
-        self.goal = if snap { if self.goal > 0.5 { 0. } else { 1. } }
-            else { (self.goal + wheel * WHEEL_STEP).clamp(0.,1.) };
+        self.goal = zoom_goal(self.goal, wheel, snap);
         let ease = 1.-(-ZOOM_RESPONSE*dt).exp();
         self.zoom += (self.goal-self.zoom)*ease;
         if (self.goal-self.zoom).abs() < 0.0005 { self.zoom = self.goal; }
@@ -210,7 +216,8 @@ impl Rig {
             if self.bias.distance_squared(bias)<0.0000001 { self.bias = bias; }
         }
         let z = self.zoom;
-        let mut focus = full.focus.lerp(site+self.bias,z);
+        // Reach the working zone before the last part of the dolly.
+        let mut focus = full.focus.lerp(site+self.bias, 1.-(1.-z).powi(2));
         if let Some(prev) = self.close_view {
             // Ease across sockets on the transition to a follow-up step.
             if focus.distance_squared(prev.focus)>0.0000001 { focus = prev.focus.lerp(focus,ease); }
@@ -239,7 +246,10 @@ impl Rig {
 }
 
 pub(super) fn cursor_ray(window: &Window, lens: &Camera, global: &GlobalTransform) -> Option<Ray3d> {
-    let pixel = window.cursor_position()? / window.size().max(Vec2::ONE) * lens.logical_viewport_size()?;
+    let bounds = super::viewport(window.size());
+    let cursor = window.cursor_position()?;
+    if !bounds.contains(cursor) { return None; }
+    let pixel = (cursor - bounds.min) / bounds.size() * lens.logical_viewport_size()?;
     lens.viewport_to_world(global, pixel).ok()
 }
 
@@ -354,7 +364,7 @@ pub(super) fn navigate(
         current.translation += current.rotation * Vec3::Y * STEP_BUMP * (-17.*t).exp() * (34.*t).cos();
     }
     pose.set_if_neq(current);
-    let fov = view.fov(window.size());
+    let fov = view.fov(super::viewport(window.size()).size());
     let near = if rig.station == Station::Patient || view.eye.distance(view.focus)<1.12 {
         PATIENT_NEAR
     } else { 0.82 };
@@ -369,6 +379,18 @@ pub(super) fn navigate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_clamps_snaps_and_resets_on_exit() {
+        assert_eq!(zoom_goal(0.1,-40.,false), FULL);
+        assert_eq!(zoom_goal(0.9,40.,false), CLOSE);
+        assert_eq!(zoom_goal(0.,1.,false), WHEEL_STEP);
+        assert_eq!(zoom_goal(0.4,0.,true), CLOSE);
+        assert_eq!(zoom_goal(1.,0.,true), FULL);
+        let mut rig = Rig { station: Station::Patient, zoom: CLOSE, goal: CLOSE, ..default() };
+        rig.go(Station::Overview, &TablePlacement::default());
+        assert_eq!((rig.goal,rig.zoom),(FULL,FULL));
+    }
 
     #[test]
     fn office_door_returns_to_op_and_escape_only_leaves_the_station() {

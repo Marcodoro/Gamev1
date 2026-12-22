@@ -49,7 +49,7 @@ pub(super) struct Kit {
     cube: Handle<Mesh>,
     disc: Handle<Mesh>,
     colors: [Handle<StandardMaterial>; MARKS.len()],
-    plate: Handle<StandardMaterial>,
+    ring: Handle<Mesh>,
     rail: Handle<StandardMaterial>,
     liner: Handle<StandardMaterial>,
 }
@@ -64,7 +64,8 @@ impl Kit {
             cube: meshes.add(Cuboid::default()),
             disc: meshes.add(Cylinder::new(0.5,1.).mesh().resolution(10)),
             colors: MARKS.map(|spec| matte(spec.color)),
-            plate: matte(0x485354), rail: matte(0xa6acaa), liner: matte(0x202929),
+            ring: meshes.add(Torus::new(0.021,0.025).mesh().major_resolution(16).minor_resolution(4)),
+            rail: matte(0xc5c5b8), liner: matte(0x6a8984),
         }
     }
 }
@@ -77,7 +78,7 @@ pub(super) struct Layer {
     slots: [Entity; MAX_MARKS_PER_PATIENT],
     marks: std::collections::VecDeque<SurfaceMark>,
     persistent: usize,
-    plan: Option<(Kind,TreatmentZone,u8,GoreLevel)>,
+    plan: Option<(Kind,TreatmentZone,u8,GoreLevel,bool)>,
     plate: Entity,
     fittings: [Entity; 4],
 }
@@ -104,20 +105,20 @@ pub(super) fn mount(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets
         commands.spawn((ChildOf(parent), Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()),
             Transform::from_translation(p).with_scale(size)));
     };
-    piece(plate,vec3(0.,0.004,0.),vec3(0.258,0.008,0.108),&kit.plate,false);
-    piece(plate,vec3(0.,0.008,0.),vec3(0.228,0.003,0.086),&kit.liner,false);
+    // Each fitting meets the socket face at y=0. The moving ink lies just
+    // above it and the empty area between the fittings stays transparent.
+    let [align,seam,scan,thermal] = fittings;
     for side in [-1.,1.] {
-        piece(plate,vec3(side*0.12,0.009,0.),vec3(0.012,0.004,0.070),&kit.rail,false);
-        for z in [-0.038,0.038] {
-            piece(fittings[Kind::Align as usize],vec3(side*0.094,0.011,z),
-                vec3(0.015,0.005,0.015),&kit.rail,true);
-        }
-        piece(fittings[Kind::Seam as usize],vec3(0.,0.011,side*0.031),
-            vec3(0.204,0.004,0.008),&kit.rail,false);
-        piece(fittings[Kind::Scan as usize],vec3(side*0.091,0.010,0.),
-            vec3(0.004,0.004,0.074),&kit.rail,false);
+        piece(align,vec3(side*0.047,0.0015,0.),vec3(0.024,0.003,0.048),&kit.liner,false);
+        piece(align,vec3(side*0.047,0.004,0.),vec3(0.012,0.004,0.012),&kit.rail,true);
+        piece(seam,vec3(0.,0.0015,side*0.014),vec3(0.18,0.003,0.006),&kit.rail,false);
+        piece(seam,vec3(side*0.088,0.002,0.),vec3(0.008,0.004,0.034),&kit.liner,false);
     }
-    piece(fittings[Kind::Heat as usize],vec3(0.,0.011,0.),vec3(0.087,0.004,0.087),&kit.rail,true);
+    piece(seam,vec3(0.,0.001,0.),vec3(0.18,0.002,0.018),&kit.liner,false);
+    piece(thermal,vec3(0.,0.001,0.),vec3(0.060,0.002,0.060),&kit.rail,true);
+    piece(thermal,vec3(0.,0.0025,0.),vec3(0.052,0.001,0.052),&kit.liner,true);
+    commands.spawn((ChildOf(scan),Mesh3d(kit.ring.clone()),MeshMaterial3d(kit.rail.clone()),
+        Transform::from_xyz(0.,0.002,0.)));
     let mut layer = Layer { slots, marks: std::collections::VecDeque::with_capacity(MAX_MARKS_PER_PATIENT),
         persistent: 0, plan: None, plate, fittings };
     for mark in initial.iter().take(MAX_MARKS_PER_PATIENT) { layer.push(*mark); }
@@ -132,7 +133,7 @@ pub(super) fn sync(mut commands: Commands, level: Res<GoreLevel>, kit: Res<Kit>,
     let case = &work.case;
     let zone = case.zone();
     let action = case.action();
-    let key = (action,zone,case.record.steps_done,*level);
+    let key = (action,zone,case.record.steps_done,*level,case.placebo());
     if layer.plan != Some(key) {
         let persistent = layer.persistent;
         layer.marks.truncate(persistent);

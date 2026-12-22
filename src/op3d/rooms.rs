@@ -58,7 +58,7 @@ pub(super) enum Panel {
 impl Panel {
     pub fn open(game: &mut Game, work: &Workspace, target: Station) -> Self {
         game.release_input();
-        let parked = if !game.training() && matches!(game.page,
+        let parked = if work.preview.is_none() && !game.training() && matches!(game.page,
             Page::Desk | Page::Computer | Page::Office | Page::Lobby | Page::Storage | Page::Projects | Page::Ledger)
         {
             Self::Desk {

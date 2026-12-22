@@ -58,9 +58,9 @@ pub(super) struct PatientAppearance {
     pub persistent_marks: Vec<super::fx::SurfaceMark>,
 }
 
-struct Dice(u64);
+pub(super) struct Dice(pub u64);
 impl Dice {
-    fn next(&mut self) -> u32 {
+    pub fn next(&mut self) -> u32 {
         self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (self.0 >> 32) as u32
     }
@@ -141,14 +141,16 @@ impl Plan {
     fn sockets(&self, torso: Entity, left: Entity, surface: Surface) -> PatientSockets {
         let arm = self.arms[0];
         let socket = |zone, pivot, part: Part, fraction: f32, lift: f32| {
-            let local_offset = vec3(part.half.x * fraction, part.half.y + lift, 0.);
+            // The sleeve meets the torso with 12 mm of overlap.
+            let inset = if zone == TreatmentZone::Torso { 0. } else { 0.006 };
+            let local_offset = vec3(part.half.x * fraction, part.half.y + lift, inset);
             let world_pos = surface.top + Quat::from_rotation_y(surface.yaw) * (part.center + local_offset);
             Socket { zone, pivot, local_offset, world_pos, radius: (part.half.z * 1.2).clamp(0.06, 0.105) }
         };
         use TreatmentZone::*;
         PatientSockets([
-            socket(Forearm, left, arm, 0.46, 0.),
-            socket(Shoulder, left, arm, -0.61, 0.006),
+            socket(Forearm, left, arm, 0.39, 0.),
+            socket(Shoulder, left, arm, -0.55, 0.006),
             socket(Torso, torso, self.torso, 0.14, 0.),
         ])
     }

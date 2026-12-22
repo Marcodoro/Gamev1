@@ -1,5 +1,6 @@
 mod camera;
 mod cases;
+mod chart;
 mod displays;
 mod exam;
 mod fx;
@@ -31,7 +32,6 @@ use physics::Bench;
 use rooms::{Panel, Room3d, Rooms};
 use tools::{Tool, ToolId};
 
-const HEIGHT: u32 = 270;
 const TEAL: Color = Color::srgb_u8(0x2a, 0x69, 0x5b);
 const AMBER: Color = Color::srgb_u8(0xc9, 0x8b, 0x32);
 const CHARCOAL: Color = Color::srgb_u8(0x0e, 0x13, 0x14);
@@ -52,7 +52,6 @@ pub struct Mode {
     active: bool,
     pub(crate) loaded: bool,
     menu: ui::MenuState,
-    #[cfg(debug_assertions)]
     hide_fps: bool,
     panel: Option<Panel>,
 }
@@ -92,21 +91,28 @@ impl Plugin for OpRoomPlugin {
             .add_systems(PreUpdate, switch.after(InputSystems))
             .add_systems(Update, (resize, ui::resize))
             .add_systems(Update, (camera::navigate,
-                (cases::prepare, interact, sync_models, ui::clipboard, ui::update).chain().run_if(playing),
-                fx::sync, displays::refresh, ui::menu, ui::feedback, scene::highlight, cache_view)
+                (cases::prepare, interact, sync_models, ui::clipboard, ui::accounts, ui::update).chain().run_if(playing),
+                fx::sync, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
+        app.add_systems(Update, ui::fps.run_if(playing));
         #[cfg(debug_assertions)]
-        app.add_systems(Update, ui::fps.run_if(playing))
-            .add_systems(Update, scene::adjust_table.before(camera::navigate)
+        app.add_systems(Update, scene::adjust_table.before(camera::navigate)
                 .run_if(playing));
     }
 }
 
 fn playing(mode: Res<Mode>) -> bool { mode.playing() }
 
-fn target_size(window: Vec2) -> UVec2 {
-    let width = (window.x * HEIGHT as f32 / window.y.max(1.)).round();
-    UVec2::new(width.max(1.) as u32, HEIGHT)
+fn target_size(high: bool) -> UVec2 {
+    if high { UVec2::new(640, 360) } else { UVec2::new(480, 270) }
+}
+
+// Fit whole 16:9 units. Drawing and all pointer paths use this same rectangle.
+fn viewport(window: Vec2) -> Rect {
+    let unit = (window.x / 16.).min(window.y / 9.).floor().max(1.);
+    let size = vec2(16., 9.) * unit;
+    let origin = ((window - size) * 0.5).floor();
+    Rect::from_corners(origin, origin + size)
 }
 
 fn canvas(size: UVec2) -> Image {
@@ -128,7 +134,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
     let vitals = exam::spawn(&mut commands, &assets, rooms.get(Room3d::Exam),
         &mut meshes, &mut materials, &mut images);
     commands.insert_resource(rooms);
-    let target = images.add(canvas(target_size(window.size())));
+    let target = images.add(canvas(target_size(crate::options::DEFAULT_360P)));
     commands.spawn((
         OpCamera,
         Camera3d::default(),
@@ -146,7 +152,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
             brightness: 475.,
             ..default()
         },
-        camera::overview(window.size()),
+        camera::overview(viewport(window.size()).size()),
     ));
 
     // Only the UI image and its three labels belong to this window camera.
@@ -161,16 +167,16 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
 }
 
 fn resize(
-    mut events: MessageReader<WindowResized>,
-    window: Single<&Window>,
+    clinic: Res<Clinic>, mut previous: Local<Option<bool>>,
     target: Single<&RenderTarget, (With<OpCamera>, With<Camera3d>)>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    if events.read().last().is_none() || window.width() < 1. || window.height() < 1. {
-        return;
-    }
+    // The window only changes the presentation rectangle, never the texture dimensions.
+    let high = clinic.game.prefs.res_360;
+    if *previous == Some(high) { return; }
+    *previous = Some(high);
     let RenderTarget::Image(target) = *target else { return };
-    let size = target_size(window.size());
+    let size = target_size(high);
     if images.get(&target.handle).is_some_and(|image| image.size() != size) {
         *images.get_mut(&target.handle).unwrap() = canvas(size);
     }
@@ -251,7 +257,7 @@ fn switch(
         scene::spawn(&mut commands, &assets, rooms.get(Room3d::Op));
         mode.loaded = true;
         mode.active = true;
-        mode.menu = MenuState::Main;
+        mode.menu = ui::title(&clinic.game);
         work.enter(&clinic.game);
     } else if !window.focused {
         return;
@@ -273,7 +279,7 @@ fn switch(
     } else if back {
         work.leave_room(rig.room);
         rig.enter(Room3d::Op);
-        mode.menu = MenuState::Main;
+        mode.menu = ui::title(&clinic.game);
     } else if mode.menu != MenuState::Hidden {
         if !warm.ready { return; }
         let action = if escape && mode.menu == MenuState::Settings {
@@ -286,15 +292,28 @@ fn switch(
                 rig.enter(room);
                 mode.menu = MenuState::Hidden;
             }
+            Some(MenuAction::Continue) => {
+                let game = &mut clinic.game;
+                game.page = Page::Start;
+                game.choose(3);
+                if game.page == Page::Report { game.choose(2); }
+                work.enter(game);
+                rig.enter(Room3d::Exam);
+                mode.menu = MenuState::Hidden;
+            }
             Some(MenuAction::Settings) => mode.menu = MenuState::Settings,
-            Some(MenuAction::Back) => mode.menu = MenuState::Main,
+            Some(MenuAction::Back) => mode.menu = ui::title(&clinic.game),
             Some(MenuAction::Gore) => gore.toggle(),
-            #[cfg(debug_assertions)]
             Some(MenuAction::Fps) => mode.hide_fps = !mode.hide_fps,
             Some(MenuAction::Audio) => clinic.muted = !clinic.muted,
-            Some(MenuAction::Window) => {
+            Some(setting @ (MenuAction::Window | MenuAction::Resolution)) => {
                 let game = &mut clinic.game;
-                game.prefs.fullscreen = !game.prefs.fullscreen;
+                if setting == MenuAction::Resolution {
+                    game.prefs.res_360 = !game.prefs.res_360;
+                    mode.set_changed();
+                } else {
+                    game.prefs.fullscreen = !game.prefs.fullscreen;
+                }
                 game.options_error = !game.prefs.save(game.path.as_deref());
             }
             None => return,
@@ -305,7 +324,9 @@ fn switch(
             mode.panel = Some(Panel::open(&mut clinic.game, &work, action));
             mode.active = false;
         } else {
+            let sending = rig.room == Room3d::Exam && action == Station::OpDoor;
             work.through_door(&mut rig, action);
+            if sending && !work.case.done() { work.issue_kit(&clinic.game); }
             rooms.show(&mut commands, Some(rig.room));
             return;
         }
@@ -331,6 +352,7 @@ struct Workspace {
     session: Option<(bool, bool, u32, i32)>,
     preview: Option<Career>,
     issued: Vec<Lot>,
+    loaned: Vec<ToolId>,
     order: Option<usize>,
     hint: &'static str,
     notice: (&'static str, f32),
@@ -343,7 +365,7 @@ impl Default for Workspace {
             bench: Bench::new(scene::TablePlacement::default().surface()),
             exam_bench: exam::bench(), dial_drift: 0,
             case: cases::Case::new(0, 0),
-            session: None, preview: None, issued: Vec::new(), order: None,
+            session: None, preview: None, issued: Vec::new(), loaned: Vec::new(), order: None,
             hint: "", notice: ("", 0.), cash_flash: (CHARCOAL, 0.),
         }
     }
@@ -375,6 +397,7 @@ impl Workspace {
         };
         self.leave_room(rig.room);
         if rig.room == Room3d::Exam && room == Room3d::Op {
+            self.return_kit();
             self.case.submit();
             self.bench.clear_patient();
             self.exam_bench.clear_patient();
@@ -384,8 +407,11 @@ impl Workspace {
 
     fn enter(&mut self, game: &Game) {
         // A title-screen visit must never replace a saved hospital.
-        let preview = game.training() || matches!(game.page, Page::Title | Page::Start | Page::Replace
-            | Page::Letter | Page::Ending | Page::Tutorial | Page::Graduated);
+        let closed = game.page == Page::Report && self.case.record.receipt.is_some();
+        let preview = game.training() || game.parked.is_some() || game.c.paid != 0
+            || (game.c.cases >= 3 && !closed)
+            || !matches!(game.page, Page::Desk | Page::Computer | Page::Office | Page::Lobby
+                | Page::Storage | Page::Projects | Page::Ledger | Page::Report);
         let key = (preview, game.training(), game.c.seed, game.c.day);
         if self.session != Some(key) {
             *self = Self::default();
@@ -394,11 +420,12 @@ impl Workspace {
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default().as_nanos() as u64
             } else {
-                ((game.c.seed as u64) << 32) ^ (game.c.day as u64).wrapping_mul(65537) ^ game.c.cases as u64
+                cases::admission(&game.c)
             };
             self.case = cases::Case::first(seed);
             self.preview = preview.then(|| {
                 let mut c = Career::new(false);
+                c.assigned = true;
                 c.rack = true;
                 c.stock.slots.fill(None);
                 c
@@ -409,7 +436,7 @@ impl Workspace {
         let c = self.preview.as_ref().unwrap_or(&game.c);
         self.issued.retain(|lot| lot.until >= c.day && c.stock.slots.contains(&Some(*lot)));
         for id in [ToolId::Film, ToolId::ShadyFilm, ToolId::Cryo, ToolId::Ice] {
-            if !self.issued.iter().any(|&lot| ToolId::from_lot(lot) == id)
+            if !self.loaned.contains(&id) && !self.issued.iter().any(|&lot| ToolId::from_lot(lot) == id)
                 && c.packed().map(ToolId::from_lot) != Some(id)
             {
                 self.bench.remove(id);
@@ -435,6 +462,62 @@ impl Workspace {
 
     fn career<'a>(&'a self, game: &'a Game) -> &'a Career {
         self.preview.as_ref().unwrap_or(&game.c)
+    }
+
+    fn return_kit(&mut self) {
+        self.bench.release();
+        for id in self.loaned.drain(..) { self.bench.remove(id); }
+    }
+
+    fn issue_kit(&mut self, game: &Game) {
+        let c = self.preview.as_ref().unwrap_or(&game.c);
+        for id in self.case.kit() {
+            if self.bench.has(id) { continue; }
+            // Eight unique catalog items, eight positions. Re-seat loose items if
+            // one straddles the last two docks. Never consume a packed stock lot.
+            let slot = (0..8).find(|&i| self.bench.free(i)).unwrap_or_else(|| {
+                let tools: Vec<_> = self.bench.poses().map(|(tool,..)| tool).collect();
+                for tool in &tools { self.bench.remove(tool.id); }
+                for (i,&tool) in tools.iter().enumerate() { self.bench.spawn(tool, i); }
+                tools.len()
+            });
+            self.bench.spawn(id.quote(c), slot);
+            self.loaned.push(id);
+        }
+    }
+
+    fn settle(&mut self, game: &mut Game) {
+        if !self.case.exam.submitted || self.case.record.receipt.is_some() { return; }
+        let fees = chart::Fees::new(game, self.career(game), self.case.record.chart);
+        let c = self.preview.as_mut().unwrap_or(&mut game.c);
+        if !self.case.settle(c, fees) { return; }
+        if c.cases == 3 && c.ending().is_none() { c.finish_day(); }
+        if self.preview.is_none() {
+            if game.c.ending().is_some() { game.page = Page::Ending; }
+            else if game.c.cases == 3 { game.page = Page::Report; }
+            game.save();
+        }
+    }
+
+    fn advance_day(&mut self, game: &mut Game) {
+        if self.preview.is_none() && game.page == Page::Ending {
+            self.enter(game);
+            return;
+        }
+        if self.career(game).cases < 3 { return; }
+        if let Some(c) = &mut self.preview {
+            if c.lost() {
+                self.session = None;
+            } else {
+                c.next_day();
+            }
+            c.assigned = true;
+        } else if game.c.lost() || game.c.ending().is_some() {
+            game.page = Page::Ending;
+        } else {
+            game.choose(2); // Report → next day at the desk.
+        }
+        self.enter(game);
     }
 
     fn purchase(&mut self, game: &mut Game, id: ToolId) -> Result<(), &'static str> {
@@ -643,7 +726,9 @@ fn interact(
         rig.bump = 0.24;
         work.notice = (if work.case.done() { work.case.record.case_kind } else { "STEP COMPLETE" }, 0.75);
     }
-    if work.hint.is_empty() && rig.locked() && rig.zoomed() && work.bench.held().is_none() {
+    if work.case.done() { work.settle(game); }
+    if work.hint.is_empty() && rig.locked() && (rig.zoomed() || work.case.exam.submitted)
+        && work.bench.held().is_none() && work.case.record.receipt.is_none() {
         work.hint = work.case.hint(None);
     }
 }
@@ -761,9 +846,116 @@ mod tests {
     }
 
     #[test]
-    fn target_tracks_window_aspect() {
-        for (x, y, width) in [(1280, 720, 480), (1920, 1200, 432), (3440, 1440, 645)] {
-            assert_eq!(target_size(Vec2::new(x as f32, y as f32)), UVec2::new(width, 270));
+    fn referral_uses_the_quoted_kit_and_posts_once() {
+        let mut game = Game::new(None);
+        game.page = Page::Desk;
+        game.c.assigned = true;
+        game.save();
+        let mut work = Workspace::default();
+        work.enter(&game);
+        let seed = (0..100).find(|&n| chart::PatientChart::new(n).age >= 60).unwrap();
+        work.case = cases::Case::first(seed);
+        let chart = work.case.record.chart;
+        let fees = chart::Fees::new(&game,&game.c,chart);
+        let draft = chart::Decisions { path: chart::Path::Cheap, extra_scan: true,
+            reha_referral: true, over_60_joint: true };
+        work.case.exam.decisions = draft;
+        work.case.exam.kind = work.case.record.true_kind;
+        work.case.exam.zone = work.case.record.true_zone;
+        work.case.submit();
+        work.issue_kit(&game);
+        assert!(work.case.kit().all(|id| work.bench.has(id) && id.tier() != ToolTier::Proper));
+        assert_eq!(work.case.record.chart, chart);
+        assert_eq!(work.case.record.decisions, draft);
+        let before = game.c.clone();
+        work.settle(&mut game);
+        assert_eq!(game.c,before);
+        work.case.record.steps_done = work.case.record.steps_total;
+        work.settle(&mut game);
+        let gross = fees.base + fees.extras.iter().map(|e| e.0).sum::<i32>();
+        assert_eq!(game.c.cash,before.cash+gross-6);
+        assert_eq!((game.c.receipts,game.c.expenses,game.c.stock.spent),(gross,6,6));
+        assert_eq!(game.c.heat,9+12+fees.extras[1].1+46);
+        assert_eq!(game.checkpoint.as_ref(),Some(&game.c));
+        let once = game.c.clone();
+        work.case.submit();
+        work.settle(&mut game);
+        assert_eq!(game.c,once);
+        work.return_kit();
+        assert_eq!(work.bench.poses().count(),0);
+    }
+
+    #[test]
+    fn placebo_resolves_in_preview_and_closes_bills_once() {
+        let mut game = Game::new(None);
+        let untouched = game.c.clone();
+        let mut work = Workspace::default();
+        work.enter(&game);
+        let mut expected = work.career(&game).clone();
+        for seed in 0..3 {
+            work.case = cases::Case::first(seed);
+            work.case.exam.decisions.path = chart::Path::Placebo;
+            work.case.submit();
+            assert!(work.case.done() && work.case.kit().next().is_none());
+            work.settle(&mut game);
+            work.settle(&mut game);
+            let bill = work.case.record.receipt.unwrap();
+            expected.receive(bill.payout);
+            expected.spend(1);
+            expected.add_heat(bill.risk);
+            expected.complaints += i32::from(bill.complaint);
+            if seed == 2 { expected.finish_day(); }
+            assert_eq!(work.career(&game).cash,expected.cash);
+            assert_eq!(work.career(&game).heat,expected.heat);
+        }
+        assert_eq!(work.career(&game).cases,3);
+        assert_eq!(game.c,untouched);
+        assert!(game.checkpoint.is_none());
+    }
+
+    #[test]
+    fn live_day_survives_resume_and_advances_after_three_referrals() {
+        let mut game = Game::new(None);
+        game.page = Page::Desk;
+        game.c.assigned = true;
+        let mut work = Workspace::default();
+        work.enter(&game);
+        let mut cash = game.c.cash;
+        for slot in 0..3 {
+            let seed = cases::admission(&game.c);
+            work.case = cases::Case::first(seed);
+            work.case.exam.kind = work.case.record.true_kind;
+            work.case.exam.zone = work.case.record.true_zone;
+            work.case.submit();
+            work.case.record.steps_done = work.case.record.steps_total;
+            cash += game.base_fee(slot) - 24;
+            work.settle(&mut game);
+            assert_eq!(game.c.cases,slot+1);
+            if slot < 2 {
+                let mut resumed = Workspace::default();
+                resumed.enter(&game);
+                assert_ne!(exam::truth(seed),exam::truth(resumed.case.record.seed));
+            }
+        }
+        assert_eq!(game.c.cash,cash-game.c.bills());
+        assert_eq!(game.page,Page::Report);
+        work.advance_day(&mut game);
+        assert_eq!((game.c.day,game.c.cases,game.page),(2,0,Page::Desk));
+        assert_eq!(game.checkpoint.as_ref(),Some(&game.c));
+    }
+
+    #[test]
+    fn square_pixels_and_pointer_share_the_centered_viewport() {
+        for high in [false,true] {
+            let size = target_size(high);
+            assert_eq!(size.y, if high { 360 } else { 270 });
+            for window in [vec2(1280.,720.), vec2(1920.,1200.), vec2(3440.,1440.), vec2(999.,771.)] {
+                let rect = viewport(window);
+                let ratio = rect.size() / size.as_vec2();
+                assert_eq!(ratio.x, ratio.y);
+                assert!((rect.center() - window*0.5).length() < 1.);
+                assert!(rect.max.cmple(window).all());
+            }
         }
     }
 }

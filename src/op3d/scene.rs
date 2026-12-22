@@ -183,6 +183,7 @@ fn assemble(
         println!("assets/models/OPSaal.glb: {count} meshes, {triangles} triangles, textures {textures:?}");
     }
     let mut table = Parts::new();
+    let mut table_tops = Vec::new();
     let mut prep = Parts::new();
     let mut stool = Parts::new();
     let mut cart = Parts::new();
@@ -211,6 +212,7 @@ fn assemble(
             | "Cylinder" | "Cylinder.001" | "BézierCurve" | "BézierCurve.001"
         );
         let group = if is_table {
+            table_tops.push((mesh,center.y+half.y));
             &mut table
         } else if center.y > 6. {
             &mut lamps[usize::from(center.z < 0.)]
@@ -254,6 +256,11 @@ fn assemble(
 
     let pose = placement.transform();
     let pivot = table.base();
+    // The exported upper guards cross the wrist sightline. Retract only
+    // geometry above the pad in Patient view, leaving the table and picks intact.
+    for (mesh, top) in table_tops {
+        if (top-pivot.y)*MODEL_UNIT > 1.01 { commands.entity(mesh).insert(UpperGuard); }
+    }
     let root = table.mount(&mut commands, room, pose, pivot);
     commands.entity(root).insert(Table);
     #[cfg(debug_assertions)]
@@ -313,6 +320,19 @@ fn assemble(
     }
     shell(&mut commands, room, lights, &mut meshes, &mut materials, &mut images);
     super::tools::furnish(&mut commands, room, Room3d::Op, &mut meshes, &mut materials, &mut images);
+}
+
+#[derive(Component)]
+pub(super) struct UpperGuard;
+
+pub(super) fn guard_view(rig: Res<Rig>, mut previous: Local<bool>,
+    mut guards: Query<&mut Visibility, With<UpperGuard>>, added: Query<(),Added<UpperGuard>>) {
+    let hidden = rig.room==Room3d::Op && rig.station==Station::Patient;
+    if *previous == hidden && added.is_empty() { return; }
+    *previous = hidden;
+    for mut visibility in &mut guards {
+        visibility.set_if_neq(if hidden { Visibility::Hidden } else { Visibility::Inherited });
+    }
 }
 
 #[derive(Component)]

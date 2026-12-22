@@ -2,12 +2,15 @@ use crate::{game::Game, pixel::*, props, table::Task};
 use bevy::math::{Vec2, vec2};
 use std::{fs, path::Path};
 
+pub(crate) const DEFAULT_360P: bool = true;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Prefs {
     pub volume: u8,
     pub fullscreen: bool,
     pub guides: bool,
     pub zoom: bool,
+    pub res_360: bool,
 }
 impl Default for Prefs {
     fn default() -> Self {
@@ -16,6 +19,7 @@ impl Default for Prefs {
             fullscreen: false,
             guides: true,
             zoom: false,
+            res_360: DEFAULT_360P,
         }
     }
 }
@@ -44,6 +48,11 @@ impl Prefs {
                 fullscreen: f == "1",
                 guides: g == "1",
                 zoom: z == "1",
+                res_360: match words.next() {
+                    Some("270") => false,
+                    Some("360") => true,
+                    _ => DEFAULT_360P,
+                },
             },
             _ => Self::default(),
         }
@@ -53,8 +62,9 @@ impl Prefs {
             fs::write(
                 p.with_extension("cfg"),
                 format!(
-                    "SK1 {} {} {} {}\n",
-                    self.volume, self.fullscreen as u8, self.guides as u8, self.zoom as u8
+                    "SK1 {} {} {} {} {}\n",
+                    self.volume, self.fullscreen as u8, self.guides as u8, self.zoom as u8,
+                    if self.res_360 { 360 } else { 270 }
                 ),
             )
             .is_ok()
