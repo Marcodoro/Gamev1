@@ -319,7 +319,7 @@ fn assemble(
         ));
     }
     shell(&mut commands, room, lights, &mut meshes, &mut materials, &mut images);
-    super::tools::furnish(&mut commands, room, Room3d::Op, &mut meshes, &mut materials, &mut images);
+    super::tools::furnish(&mut commands, room, Room3d::Op, &mut meshes, &mut materials);
 }
 
 #[derive(Component)]

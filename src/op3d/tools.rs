@@ -70,6 +70,30 @@ impl ToolId {
         }
     }
 
+    fn half(self) -> Vec3 {
+        match self {
+            Diagnostic(id) => id.spec().half,
+            Glue => Vec3::new(0.032, 0.030, 0.077),
+            Clamp | Pliers => Vec3::new(0.040, 0.010, 0.086),
+            Cryo => Vec3::new(0.052, 0.014, 0.078),
+            Ice => Vec3::new(0.052, 0.026, 0.078),
+            _ => Vec3::new(0.049, 0.008, 0.075),
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Diagnostic(id) => id as usize,
+            _ => CATALOG.iter().position(|&id| id == self).unwrap(),
+        }
+    }
+
+    // Each tool has a unique return position. Keep the four sterile sources clear.
+    pub fn dock(self) -> usize {
+        let i = self.index();
+        i/2 + (i%2)*4
+    }
+
     pub fn quote(self, c: &Career) -> Tool {
         let (lot, cost) = match self {
             Diagnostic(id) => (None, id.spec().cost),
@@ -89,14 +113,7 @@ impl ToolId {
             ToolTier::Cheap => (2, if self == Ice { 0.65 } else { 1.1 }, 0.055, 0.80),
             ToolTier::Shady => (3, 0.95, 0.075, 0.68),
         };
-        let half = match self {
-            Diagnostic(id) => id.spec().half,
-            Glue => Vec3::new(0.032, 0.030, 0.077),
-            Clamp | Pliers => Vec3::new(0.040, 0.010, 0.086),
-            Cryo => Vec3::new(0.052, 0.014, 0.078),
-            Ice => Vec3::new(0.052, 0.026, 0.078),
-            _ => Vec3::new(0.049, 0.008, 0.075),
-        };
+        let half = self.half();
         Tool { id: self, tier, cost, risk_weight, lot, half,
             handling: Handling { friction, wobble, forgiveness } }
     }
@@ -129,6 +146,7 @@ impl Tool {
         }
     }
 
+    #[cfg(test)]
     pub fn risk(self) -> &'static str {
         match self.risk_weight {
             1 => "RISK: LOW",
@@ -145,7 +163,7 @@ impl Tool {
         c.order_block(self.cost, lot.shady).map(|_| {
             if lot.shady && c.embargo { "EMBARGO" }
             else if c.stock.count() >= c.capacity() { "STOCK FULL" }
-            else { "HEAT LIMIT" }
+            else { "SUSPICION LIMIT" }
         })
     }
 
@@ -172,45 +190,70 @@ impl Tool {
 pub(super) struct Model(pub ToolId);
 
 #[derive(Component)]
-pub(super) struct Mark(pub usize, pub Room3d);
+pub(super) struct DrawerModel(pub Room3d);
 
 pub(super) fn catalog(room: Room3d, i: usize) -> ToolId {
     if room == Room3d::Exam { Diagnostic(exam::TOOLS[i].id) } else { CATALOG[i] }
 }
 
-fn order_label() -> Image {
-    use bevy::{asset::RenderAssetUsages, image::ImageSampler,
-        render::render_resource::{Extent3d, TextureDimension, TextureFormat}};
-    let mut image = Image::new_fill(
-        Extent3d { width: 40, height: 12, depth_or_array_layers: 1 },
-        TextureDimension::D2, &[224, 214, 175, 255], TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    let data = image.data.as_mut().unwrap();
-    let letters = [
-        [14, 17, 17, 17, 17, 17, 14], [30, 17, 17, 30, 20, 18, 17],
-        [30, 17, 17, 17, 17, 17, 30], [31, 16, 16, 30, 16, 16, 31],
-        [30, 17, 17, 30, 20, 18, 17],
-    ];
-    for (i, glyph) in letters.iter().enumerate() {
-        for (row, bits) in glyph.iter().enumerate() {
-            for x in 0..5 {
-                if bits & (16 >> x) != 0 {
-                    let p = ((row + 3) * 40 + 3 + i * 7 + x) * 4;
-                    data[p..p + 3].copy_from_slice(&[21, 45, 40]);
-                }
-            }
-        }
+const DRAWER_OFFSET: Vec3 = Vec3::new(-0.190,-0.112,0.036);
+pub(super) const DRAWER_TRAVEL: f32 = 0.368;
+const DRAWER_SPEED: f32 = 3.8;
+const HANDLE: Vec3 = Vec3::new(-0.208,0.056,0.);
+const HANDLE_HALF: Vec3 = Vec3::new(0.054,0.058,0.190);
+
+#[derive(Default)]
+pub(super) struct Drawer {
+    pub open: bool,
+    slide: f32,
+}
+
+impl Drawer {
+    pub fn close(&mut self) { self.open = false; }
+
+    pub fn tick(&mut self, dt: f32) {
+        let travel = dt*DRAWER_SPEED;
+        self.slide = (self.slide + if self.open { travel } else { -travel }).clamp(0.,1.);
     }
-    image.sampler = ImageSampler::nearest();
-    image
+
+    pub fn position(&self) -> Vec3 {
+        let t = self.slide*self.slide*(3.-2.*self.slide);
+        physics::PREP.top + DRAWER_OFFSET - Vec3::X*(DRAWER_TRAVEL*t)
+    }
+
+    pub fn handle(&self, ray: Ray3d) -> bool {
+        static BOUNDS: std::sync::LazyLock<Aabb3d> = std::sync::LazyLock::new(|| Aabb3d::new(HANDLE,HANDLE_HALF));
+        let local = Ray3d::new(ray.origin-self.position(),ray.direction);
+        RayCast3d::from_ray(local,5.).aabb_intersection_at(&BOUNDS).is_some()
+    }
+
+    // The top inserts and drawer slots share the same two-by-two spacing.
+    pub fn source(&self, id: ToolId) -> Option<Vec3> {
+        let index = id.index();
+        let mut p = physics::slot(index/2);
+        if index%2!=0 {
+            if self.slide==0. { return None; }
+            p += self.position()-physics::TRAY.top;
+        }
+        Some(p + Vec3::Y*(id.half().y+0.003))
+    }
+
+    pub fn pick(&self, ray: Ray3d, room: Room3d, bench: &physics::Bench) -> Option<ToolId> {
+        (0..8).filter_map(|i| {
+            let id = catalog(room,i);
+            if bench.has(id) || (i%2!=0 && (!self.open || self.slide < 0.98)) { return None; }
+            let p = self.source(id)?;
+            let bounds = Aabb3d::new(p, id.half()+Vec3::splat(0.007));
+            RayCast3d::from_ray(ray,5.).aabb_intersection_at(&bounds).map(|d| (id,d))
+        }).min_by(|a,b| a.1.total_cmp(&b.1)).map(|(id,_)| id)
+    }
 }
 
 pub(super) fn furnish(
     commands: &mut Commands, room: Entity, kind: Room3d, meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>,
+    materials: &mut Assets<StandardMaterial>,
 ) {
-    use physics::{PREP, SLIP, TRAY};
+    use physics::{PREP, TRAY};
     let cube = meshes.add(Cuboid::default());
     let cylinder = meshes.add(Cylinder::new(0.5, 1.).mesh().resolution(10));
     let ring = meshes.add(Torus::new(0.265, 0.5).mesh().major_resolution(12).minor_resolution(6));
@@ -241,32 +284,27 @@ pub(super) fn furnish(
     for (center, half) in PREP.rails() {
         part(commands, rack, &cube, &liner, center, half * 2., Quat::IDENTITY);
     }
-    for (surface, mat) in [(TRAY, &steel), (SLIP, &dark)] {
-        let h = surface.top.y - PREP.top.y;
-        part(commands, rack, &cube, mat, surface.top - Vec3::Y * (h * 0.5),
-            vec3(2. * surface.half.x, h, 2. * surface.half.y), Quat::IDENTITY);
+    let t = TRAY.top;
+    part(commands,rack,&cube,&steel,t-Vec3::Y*0.006,vec3(0.302,0.012,0.420),Quat::IDENTITY);
+    part(commands,rack,&cube,&teal,t,vec3(0.288,0.002,0.406),Quat::IDENTITY);
+    for side in [-1.,1.] {
+        part(commands,rack,&cube,&steel,t+vec3(side*0.148,0.006,0.),vec3(0.006,0.012,0.42),Quat::IDENTITY);
+        part(commands,rack,&cube,&steel,t+vec3(0.,0.006,side*0.207),vec3(0.29,0.012,0.006),Quat::IDENTITY);
     }
-    part(commands, rack, &cube, &liner, TRAY.top, vec3(0.283, 0.002, 0.401), Quat::IDENTITY);
-    for i in 0..4 {
-        let mark = commands.spawn((ChildOf(rack), Mark(i, kind), Visibility::Inherited,
-            Transform::from_translation(physics::slot(i) + Vec3::Y * 0.0015))).id();
-        for size in [vec3(0.046, 0.001, 0.010), vec3(0.010, 0.001, 0.046)] {
-            part(commands, mark, &cube, &steel, Vec3::ZERO, size, Quat::IDENTITY);
-        }
+    for size in [vec3(0.286,0.004,0.006),vec3(0.006,0.004,0.4)] {
+        part(commands,rack,&cube,&steel,t,size,Quat::IDENTITY);
     }
-    let exam = kind == Room3d::Exam;
-    let slip = if exam { super::displays::label_image("ORDER", 32, 11) } else { order_label() };
-    commands.spawn((
-        ChildOf(rack),
-        Mesh3d(meshes.add(Rectangle::new(0.273, 0.094))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color_texture: Some(images.add(slip)), unlit: exam, perceptual_roughness: 0.96, ..default()
-        })),
-        Transform::from_translation(SLIP.top + Vec3::Y * 0.001)
-            .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
-    ));
-    part(commands, rack, &cube, &steel, SLIP.top + vec3(0., 0.004, -0.045),
-        vec3(0.074, 0.008, 0.022), Quat::IDENTITY);
+    let drawer = commands.spawn((ChildOf(rack), DrawerModel(kind), Visibility::Inherited,
+        Transform::from_translation(PREP.top+DRAWER_OFFSET))).id();
+    part(commands,drawer,&cube,&liner,vec3(0.,-0.007,0.),vec3(0.322,0.014,0.462),Quat::IDENTITY);
+    part(commands,drawer,&cube,&steel,vec3(-0.164,0.042,0.),vec3(0.022,0.112,0.490),Quat::IDENTITY);
+    for side in [-1.,1.] {
+        part(commands,drawer,&cube,&steel,vec3(0.,0.018,side*0.226),vec3(0.318,0.052,0.01),Quat::IDENTITY);
+        part(commands,drawer,&cube,&dark,vec3(-0.19,0.054,side*0.115),vec3(0.04,0.028,0.025),Quat::IDENTITY);
+    }
+    part(commands,drawer,&cube,&steel,HANDLE,vec3(0.036,0.038,0.27),Quat::IDENTITY);
+    part(commands,drawer,&cube,&teal,HANDLE+Vec3::Y*0.020,vec3(0.028,0.003,0.16),Quat::IDENTITY);
+    part(commands,drawer,&cube,&steel,vec3(0.155,0.014,0.),vec3(0.01,0.038,0.444),Quat::IDENTITY);
 
     for i in 0..CATALOG.len() {
         let id = catalog(kind, i);

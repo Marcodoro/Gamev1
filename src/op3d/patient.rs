@@ -28,17 +28,17 @@ const BODY_QUIRKS: &[(u32, &str, [f32; 6])] = &[
     (5, "BOBBLE HEAD",   [1.73, 0.86, 1., 1., 0.98, 0.07]),
     (5, "BIG ARMS",      [0.89, 1., 1.72, 1.72, 0.96, 0.05]),
 ];
-const SKIN_TONES: &[u32] = &[0xdcb799, 0xae8265, 0x805941, 0xe7c7ad, 0x644539, 0xc99572];
-const HAIR_COLORS: &[u32] = &[0x362e2b, 0x594637, 0x988470, 0x844c32, 0x272429, 0xb9b5a9];
-const GOWN_COLORS: &[u32] = &[0x668984, 0x708798, 0x809482, 0x827d92, 0x839d9c];
+const SKIN_TONES: &[u32] = &[0xdcb799, 0xae8265, 0x805941, 0xe7c7ad, 0x644539, 0xc99572, 0xb17351, 0x8e5842, 0xe9b38e, 0x523a30];
+const HAIR_COLORS: &[u32] = &[0x362e2b, 0x594637, 0x988470, 0x844c32, 0x272429, 0xb9b5a9, 0x604037, 0xd1b795, 0x56352a];
+const GOWN_COLORS: &[u32] = &[0x668984, 0x708798, 0x809482, 0x827d92, 0x839d9c, 0x617890, 0x879497, 0x577d77];
 const HAIR_STYLES: &[(u32, &str, fn(&mut Model, Entity, Vec3))] = &[
     (17, "BALD", bald), (24, "SHORT", short), (22, "SIDE PART", side_part),
     (16, "BUN", bun), (21, "MESSY", messy),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum AccessoryKind { Glasses }
-const ACCESSORIES: &[(u32, AccessoryKind)] = &[(32, AccessoryKind::Glasses)];
+enum AccessoryKind { Glasses, EarStuds }
+const ACCESSORIES: &[(u32, AccessoryKind)] = &[(32, AccessoryKind::Glasses), (22, AccessoryKind::EarStuds)];
 
 #[derive(Clone, PartialEq, Debug)]
 pub(super) struct PatientAppearance {
@@ -50,6 +50,8 @@ pub(super) struct PatientAppearance {
     pub right_arm_scale: Vec3,
     pub leg_scale: Vec3,
     skin: u32,
+    site_shift: f32,
+    site_yaw: f32,
     hair_color: u32,
     gown: u32,
     hair: usize,
@@ -79,6 +81,10 @@ impl Dice {
     }
 }
 
+pub(super) fn quirk(seed: u64) -> &'static str {
+    BODY_QUIRKS[Dice(seed).weighted(BODY_QUIRKS, |row| row.0)].1
+}
+
 pub(super) fn generate_appearance(seed: u64) -> PatientAppearance {
     let mut rng = Dice(seed);
     let (_, quirk, [head, width, left, right, legs, neck]) =
@@ -88,10 +94,13 @@ pub(super) fn generate_appearance(seed: u64) -> PatientAppearance {
         (rng.next() % 100 < chance).then_some(kind)).collect();
     let mut appearance_summary = format!("{quirk} / {}", HAIR_STYLES[hair].1);
     for kind in &accessories {
-        appearance_summary.push_str(match kind { AccessoryKind::Glasses => " / GLASSES" });
+        appearance_summary.push_str(match kind { AccessoryKind::Glasses => " / GLASSES",
+            AccessoryKind::EarStuds => " / STUDS" });
     }
     PatientAppearance {
         quirk, hair, accessories, appearance_summary, persistent_marks: Vec::new(),
+        site_shift: ((rng.next()%17) as f32-8.)*0.001,
+        site_yaw: ((rng.next()%17) as f32-8.)*0.008,
         skin: rng.color(SKIN_TONES), hair_color: rng.color(HAIR_COLORS), gown: rng.color(GOWN_COLORS),
         head_scale: rng.scale(head, head, head, MIN_HEAD, MAX_HEAD),
         neck_len: rng.vary(neck).clamp(MIN_NECK, MAX_NECK),
@@ -127,8 +136,11 @@ impl Plan {
             + vec3(-half.x - a.neck_len - h.x, h.y, 0.) };
         let arms = [(a.left_arm_scale, 1.), (a.right_arm_scale, -1.)].map(|(scale, side)| {
             let r = vec3(0.285, 0.058, 0.055) * scale;
+            // A low rear arm disappeared behind the gown at the front camera.
+            // Rest both arms beside the torso, with a small rise on the far board.
+            let surface = half.y*2. + if side < 0. { 0.018 } else { -0.042 };
             Part { half: r, center: PATIENT_TABLE_OFFSET
-                + vec3(-half.x + r.x, r.y, side * (half.z + r.z - 0.012)) }
+                + vec3(-half.x + r.x, (surface-r.y).max(r.y), side*(half.z+r.z+0.008)) }
         });
         let legs = [-1., 1.].map(|side| {
             let r = vec3(0.406, 0.072, 0.064) * a.leg_scale;
@@ -138,22 +150,37 @@ impl Plan {
         Self { torso, head, arms, legs }
     }
 
-    fn sockets(&self, torso: Entity, left: Entity, surface: Surface) -> PatientSockets {
+    fn sockets(&self, torso: Entity, arms: [Entity;2], legs: [Entity;2], surface: Surface,
+        appearance: &PatientAppearance) -> PatientSockets {
         let arm = self.arms[0];
         let socket = |zone, pivot, part: Part, fraction: f32, lift: f32| {
-            // The sleeve meets the torso with 12 mm of overlap.
-            let inset = if zone == TreatmentZone::Torso { 0. } else { 0.006 };
-            let local_offset = vec3(part.half.x * fraction, part.half.y + lift, inset);
+            // Let the folded rim clear the taller chest panel on narrow arms.
+            let inset = (0.062-part.half.z).clamp(0.,0.016);
+            let local_offset = vec3(part.half.x*fraction + appearance.site_shift, part.half.y + lift, inset);
             let world_pos = surface.top + Quat::from_rotation_y(surface.yaw) * (part.center + local_offset);
-            Socket { zone, pivot, local_offset, world_pos, radius: (part.half.z * 1.2).clamp(0.06, 0.105) }
+            Socket { zone, pivot, local_offset, world_pos, yaw: appearance.site_yaw,
+                radius: (part.half.z * 1.2).clamp(0.06, 0.105) }
         };
         use TreatmentZone::*;
-        PatientSockets([
-            socket(Forearm, left, arm, 0.39, 0.),
-            socket(Shoulder, left, arm, -0.55, 0.006),
-            socket(Torso, torso, self.torso, 0.14, 0.),
-        ])
+        let face = |pivot,part: Part| Face { pivot, half: part.half };
+        PatientSockets {
+            sites: [
+                socket(Forearm, arms[0], arm, 0.32, 0.),
+                socket(Shoulder, arms[0], arm, -0.51, 0.006),
+                socket(Torso, torso, self.torso, 0.14, 0.),
+            ],
+            torso: face(torso,self.torso),
+            arms: std::array::from_fn(|i| face(arms[i],self.arms[i])),
+            legs: std::array::from_fn(|i| face(legs[i],self.legs[i])),
+            skin: appearance.skin,
+        }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Face {
+    pub pivot: Entity,
+    pub half: Vec3,
 }
 
 #[derive(Clone, Debug)]
@@ -163,14 +190,21 @@ pub(super) struct Socket {
     pub local_offset: Vec3,
     pub world_pos: Vec3,
     pub radius: f32,
+    pub yaw: f32,
 }
 
 #[derive(Component, Clone, Debug)]
-pub(super) struct PatientSockets([Socket; 3]);
+pub(super) struct PatientSockets {
+    sites: [Socket; 3],
+    pub torso: Face,
+    pub arms: [Face;2],
+    pub legs: [Face;2],
+    pub skin: u32,
+}
 impl PatientSockets {
-    pub fn iter(&self) -> impl Iterator<Item=&Socket> { self.0.iter() }
+    pub fn iter(&self) -> impl Iterator<Item=&Socket> { self.sites.iter() }
     pub fn get(&self, zone: TreatmentZone) -> &Socket {
-        self.0.iter().find(|s| s.zone == zone).unwrap()
+        self.sites.iter().find(|s| s.zone == zone).unwrap()
     }
 }
 
@@ -266,6 +300,9 @@ fn face(m: &mut Model, parent: Entity, h: Vec3, a: &PatientAppearance) {
     let slot = m.joint(parent, Vec3::ZERO, "AccessorySlot");
     for accessory in &a.accessories {
         match accessory {
+            AccessoryKind::EarStuds => for side in [-1.,1.] {
+                m.piece(slot,h * vec3(0.18,0.12,side*1.025),Vec3::splat(0.014),m.linen.clone(),true,0.);
+            },
             AccessoryKind::Glasses => {
                 for side in [-1., 1.] {
                     for edge in [-1., 1.] {
@@ -310,9 +347,14 @@ pub(super) fn spawn_patient_rig(
     m.piece(torso, neck, vec3(a.neck_len+0.082,0.09,0.10), m.skin.clone(), false, 0.);
     let head = m.joint(torso, plan.head.center - t.center, "HeadPivot");
     face(&mut m, head, plan.head.half, a);
-    let [left, _] = [(plan.arms[0], "LeftArmPivot"), (plan.arms[1], "RightArmPivot")].map(|(arm, name)| {
+    let arms = [(plan.arms[0], "LeftArmPivot"), (plan.arms[1], "RightArmPivot")].map(|(arm, name)| {
         let h = arm.half;
         let pivot = m.joint(torso, arm.center - t.center, name);
+        let rise = arm.center.y - h.y;
+        if rise > 0.001 {
+            m.piece(pivot,vec3(0.,-h.y-rise*0.5,0.),vec3(h.x*2.05,rise,h.z*2.04),
+                m.ink.clone(),false,0.);
+        }
         m.piece(pivot, Vec3::ZERO, h * 2., m.skin.clone(), false, 0.);
         m.piece(pivot, vec3(-h.x*0.63,0.003,0.), vec3(h.x*0.78,h.y*2.+0.006,h.z*2.+0.012),
             m.gown.clone(), false, 0.);
@@ -320,7 +362,7 @@ pub(super) fn spawn_patient_rig(
         m.piece(pivot, Vec3::X*h.x, vec3(0.132,h.y*1.98,h.z*2.05), m.skin.clone(), true, 0.);
         pivot
     });
-    for (leg, name) in plan.legs.iter().zip(["LeftLegPivot", "RightLegPivot"]) {
+    let legs = [(plan.legs[0],"LeftLegPivot"),(plan.legs[1],"RightLegPivot")].map(|(leg,name)| {
         let mut origin = torso;
         let mut center = leg.center - t.center;
         if room == super::Room3d::Exam && name == "RightLegPivot" {
@@ -335,10 +377,11 @@ pub(super) fn spawn_patient_rig(
             m.linen.clone(), false, 0.);
         m.piece(pivot, vec3(leg.half.x+0.056,0.024,0.), vec3(0.024,0.20,leg.half.z*2.),
             m.ink.clone(), false, 0.);
-    }
+        pivot
+    });
     bench.support_patient(surface, [t, plan.head, plan.arms[0], plan.arms[1], plan.legs[0], plan.legs[1]]
         .map(|part| (part.center, part.half)));
-    let sockets = plan.sockets(torso, left, surface);
+    let sockets = plan.sockets(torso, arms, legs, surface, a);
     m.commands.entity(root).insert(sockets.clone());
     sockets
 }
@@ -376,12 +419,52 @@ mod tests {
     }
 
     #[test]
+    fn both_arms_have_visible_geometry_and_rigid_sockets_for_every_build() {
+        let table = super::super::scene::TablePlacement::default().surface();
+        let mut world = World::new();
+        let parent = world.spawn_empty().id();
+        let kit = Kit::new(&mut Assets::default(), &mut Assets::default());
+        let mut bench = super::super::physics::Bench::new(table);
+        for index in 0..BODY_QUIRKS.len() {
+            let seed = (0..4096).find(|&s| Dice(s).weighted(BODY_QUIRKS, |row| row.0) == index).unwrap();
+            let a = generate_appearance(seed);
+            let plan = Plan::new(&a);
+            for room in [super::super::Room3d::Exam, super::super::Room3d::Op] {
+                let sockets = spawn_patient_rig(&mut world.commands(), parent, &kit, table, &a, &mut bench, room);
+                world.flush();
+                for (i, face) in sockets.arms.iter().enumerate() {
+                    let part = plan.arms[i];
+                    assert!(face.half.is_finite() && face.half.min_element()>0.);
+                    assert!(part.center.z.abs()-face.half.z > plan.torso.half.z);
+                    assert!(part.center.y >= face.half.y);
+                    let pivot = world.entity(face.pivot);
+                    assert_eq!(pivot.get::<Name>().unwrap().as_str(),["LeftArmPivot","RightArmPivot"][i]);
+                    assert_eq!(pivot.get::<Visibility>(),Some(&Visibility::Inherited));
+                    assert_eq!(pivot.get::<Transform>().unwrap().scale, Vec3::ONE);
+                    let children = pivot.get::<Children>().unwrap();
+                    assert!(children.len() >= 4);
+                    for child in children.iter() {
+                        let entity = world.entity(child);
+                        let scale = entity.get::<Transform>().unwrap().scale;
+                        assert!(entity.contains::<Mesh3d>() && scale.is_finite() && scale.min_element()>0.);
+                    }
+                }
+                assert_ne!(sockets.arms[0].pivot,sockets.arms[1].pivot);
+                for zone in [TreatmentZone::Shoulder,TreatmentZone::Forearm] {
+                    assert_eq!(sockets.get(zone).pivot,sockets.arms[0].pivot);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn sockets_follow_the_top_faces() {
         let table = super::super::scene::TablePlacement::default().surface();
         for seed in 0..512 {
-            let p = Plan::new(&generate_appearance(seed));
-            let sockets = p.sockets(Entity::PLACEHOLDER, Entity::PLACEHOLDER, table);
-            for s in sockets.0 {
+            let a = generate_appearance(seed);
+            let p = Plan::new(&a);
+            let sockets = p.sockets(Entity::PLACEHOLDER, [Entity::PLACEHOLDER;2], [Entity::PLACEHOLDER;2], table, &a);
+            for s in sockets.sites {
                 let part = if s.zone == TreatmentZone::Torso { p.torso } else { p.arms[0] };
                 let top = table.top.y + part.center.y + part.half.y;
                 assert!(s.world_pos.y > table.top.y && (s.world_pos.y - top).abs() < 0.007);

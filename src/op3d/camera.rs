@@ -65,10 +65,10 @@ impl Room3d {
         let (eye, focus, degrees) = match (self, station) {
             (Self::Exam, _) => super::exam::view(station),
             (Self::Office, _) => (Vec3::new(0., 1.74, 5.2), Vec3::Y * 1.04, 25.5_f32),
-            (Self::Op, Station::PrepTable) => (PREP + Vec3::new(0.07, 1.90, 0.65), PREP + Vec3::Y * 0.89, 39.),
+            (Self::Op, Station::PrepTable) => (PREP + Vec3::new(-0.22, 2.135, 0.442), PREP + vec3(-0.22,0.895,0.012), 38.),
             (Self::Op, Station::Patient) => (
-                table.point(Vec3::new(0., 2.38, 0.86)),
-                table.point(Vec3::Y * 0.98),
+                table.point(Vec3::new(0., 2.40, 0.58)),
+                table.point(Vec3::Y * 1.10),
                 FULL_FOV,
             ),
             (Self::Op, Station::Diagnostics) => (XRAY + Vec3::Z * 1.38, XRAY, 38.),
@@ -76,7 +76,7 @@ impl Room3d {
                 MONITOR + Quat::from_rotation_y(super::scene::CART_YAW) * Vec3::NEG_Z * MONITOR_DISTANCE,
                 MONITOR, MONITOR_FOV,
             ),
-            (Self::Op, _) => (Vec3::new(0., 1.95, 6.85), Vec3::Y * 0.97, 22.8_f32),
+            (Self::Op, _) => (Vec3::new(0., 2.40, 6.85), Vec3::Y * 1.02, 22.8_f32),
         };
         View { eye, focus, half_height: eye.distance(focus) * (degrees.to_radians() * 0.5).tan() }
     }

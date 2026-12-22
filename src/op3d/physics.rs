@@ -23,11 +23,6 @@ pub(super) const TRAY: Surface = Surface {
     half: Vec2::new(0.151, 0.210),
     yaw: 0.,
 };
-pub(super) const SLIP: Surface = Surface {
-    top: Vec3::new(-1.218, 0.905, 0.589),
-    half: Vec2::new(0.145, 0.055),
-    yaw: 0.,
-};
 pub(super) const LIFT: f32 = 0.105;
 
 impl Surface {
@@ -188,10 +183,8 @@ impl Bench {
         }
         let pedestal = pedestal(&mut world, patient);
         let casters = FLOOR_PROPS.iter().map(|prop| prop.install(&mut world)).collect();
-        for surface in [TRAY, SLIP] {
-            let h = (surface.top.y - PREP.top.y) * 0.5;
-            fixed(&mut world, surface.top + prep_offset - Vec3::Y * h, Vec3::new(surface.half.x, h, surface.half.y), 0.);
-        }
+        let h = (TRAY.top.y - PREP.top.y) * 0.5;
+        fixed(&mut world, TRAY.top + prep_offset - Vec3::Y*h, Vec3::new(TRAY.half.x,h,TRAY.half.y),0.);
         Self { world, items: Vec::new(), patient, prep_offset, pads, grip: None, remaining: 0., cooldown: 0.,
             casters, floor_drag: None, pedestal, caster_cd: 0., caster_sound: None,
             hard_bump: None, support: Vec::new() }
@@ -299,18 +292,21 @@ impl Bench {
 
     pub fn clear_patient(&mut self) {
         self.release();
-        let tools: Vec<_> = self.items.iter().filter(|i| i.patient).map(|i| i.tool).collect();
-        for tool in tools {
-            if let Some(i) = (0..8).find(|&i| self.free(i)) {
-                self.remove(tool.id);
-                self.spawn(tool, i);
-            } else {
-                // A loose tool can straddle two docks. Keep every paid item.
-                let all: Vec<_> = self.items.iter().map(|i| i.tool).collect();
-                for t in &all { self.remove(t.id); }
-                for (i,t) in all.into_iter().enumerate() { self.spawn(t, i); }
-                break;
-            }
+        if self.items.iter().any(|i| i.patient) { self.restock(); }
+    }
+
+    // Only at a room boundary. Returning a loose tool must not cover an
+    // unissued sterile insert (which has no rigid body until first pickup).
+    pub fn restock(&mut self) {
+        for item in &mut self.items {
+            let body = &mut self.world.bodies[item.body];
+            let p = slot(item.tool.id.dock()) + self.prep_offset + Vec3::Y*(item.tool.half.y+0.003);
+            body.set_translation(p,true);
+            body.set_rotation(Quat::IDENTITY,true);
+            body.set_linvel(Vec3::ZERO,true);
+            body.set_angvel(Vec3::ZERO,true);
+            item.patient = false;
+            item.fall_speed = 0.;
         }
     }
 
@@ -393,6 +389,13 @@ impl Bench {
         self.grip = Some(Grip { index, velocity: Vec3::ZERO, yaw, start: None });
     }
 
+    pub fn lift_from_drawer(&mut self, local: Vec3) {
+        let Some(grip) = &self.grip else { return };
+        let body = self.items[grip.index].body;
+        let p = Vec3::new(local.x, PREP.top.y+LIFT, local.z) + self.prep_offset;
+        self.world.bodies[body].set_translation(p, true);
+    }
+
     pub fn transfer(&mut self) {
         if let Some(grip) = &mut self.grip {
             let item = &mut self.items[grip.index];
@@ -422,7 +425,14 @@ impl Bench {
         let local = p - self.prep_offset;
         let dock = !item.patient && v.length() < 0.32 && TRAY.contains(local);
         let mut yaw = grip.yaw;
-        if dock {
+        // Once the drawer closes, a dropped tool needs a real support.
+        if !item.patient && !PREP.contains(local) {
+            let home = item.tool.id.dock();
+            let free = std::iter::once(home).chain(4..8).find(|&i| self.free(i)).unwrap_or(home);
+            p = slot(free) + self.prep_offset + Vec3::Y*LIFT;
+            yaw = 0.;
+            v = Vec2::ZERO;
+        } else if dock {
             let nearest = (0..4).min_by(|&a, &b| {
                 slot(a).distance_squared(local).total_cmp(&slot(b).distance_squared(local))
             }).unwrap();
@@ -441,8 +451,8 @@ impl Bench {
         // Keep a fast release inside the rim even if it would otherwise fly
         // over the lip before touching down. Preserve the tangential velocity.
         let surface = if item.patient { self.patient } else { self.prep() };
+        p = surface.clamp(p, item.tool.half, yaw);
         if item.patient && !self.support.is_empty() {
-            p = surface.clamp(p, item.tool.half, yaw);
             p.y = p.y.max(self.above_patient(p, item.tool.half, true));
         }
         let landing = p + Vec3::new(v.x, 0., v.y) * 0.17;
@@ -470,6 +480,12 @@ impl Bench {
         let item = &self.items[grip.index];
         let body = &self.world.bodies[item.body];
         let mut surface = if item.patient { self.patient } else { prep };
+        // A lifted drawer tool can track the cursor over the open drawer.
+        if !item.patient && item.tool.id.dock() >= 4 {
+            let extra = super::tools::DRAWER_TRAVEL * 0.5;
+            surface.top.x -= extra;
+            surface.half.x += extra;
+        }
         if hover.is_some() { surface.half.y = surface.half.y.max(0.45) + item.tool.tip().length(); }
         let p = body.translation();
         grip.yaw += turn * DT * 2.5;

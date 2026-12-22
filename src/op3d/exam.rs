@@ -26,12 +26,12 @@ const LAMP_INTENSITY: f32 = 96_000.;
 const BOUNCE_LM: f32 = 4_800.;
 const BOUNCE_POS: Vec3 = Vec3::new(0.52, 1.88, -0.88);
 const PAD: Color = Color::srgb_u8(55, 62, 69);
-const OVERVIEW: Vec3 = Vec3::new(0., 2.56, 6.85);
-const TRAY_EYE: Vec3 = Vec3::new(0., 1.22, 0.);
+const OVERVIEW: Vec3 = Vec3::new(0., 3.65, 6.46);
+const TRAY_EYE: Vec3 = Vec3::new(0., 1.24, 0.43);
 const TRAY_FOV: f32 = 38.;
 const CLIPBOARD_EYE: Vec3 = Vec3::new(0., 1.20, 0.);
 const CLIPBOARD_FOV: f32 = 33.;
-const PATIENT_EYE: Vec3 = Vec3::new(0., 1.49, 0.82);
+const PATIENT_EYE: Vec3 = Vec3::new(0., 1.60, 0.55);
 const MONITOR_DISTANCE: f32 = 1.24;
 const MONITOR_FOV: f32 = 27.20074; // 216 rows at 270p, 288 at 360p.
 const OBSTACLES: &[(f32, f32, f32, f32)] = &[
@@ -46,8 +46,8 @@ pub(super) fn bench() -> Bench {
 
 pub(super) fn view(station: Station) -> (Vec3, Vec3, f32) {
     match station {
-        Station::Tray => (TRAY_TOP + TRAY_EYE, TRAY_TOP, TRAY_FOV),
-        Station::Patient => (TABLE.top + PATIENT_EYE, TABLE.top + Vec3::Y * 0.08, 54.5),
+        Station::Tray => (TRAY_TOP + TRAY_EYE - Vec3::X*0.20, TRAY_TOP - Vec3::X*0.20, TRAY_FOV),
+        Station::Patient => (TABLE.top + PATIENT_EYE, TABLE.top + Vec3::Y * 0.14, 54.5),
         Station::Monitor => (MONITOR + Vec3::Z * MONITOR_DISTANCE, MONITOR, MONITOR_FOV),
         Station::Clipboard => (CLIPBOARD + CLIPBOARD_EYE, CLIPBOARD, CLIPBOARD_FOV),
         _ => (OVERVIEW, Vec3::Y * 1.00, 25.),
@@ -90,7 +90,7 @@ const fn spec(id: DiagToolId, name: &'static str, tier: ToolTier, cost: i32, che
 }
 
 pub(super) const TOOLS: [Spec; 8] = [
-    spec(Ir,      "IR SCANNER",    Proper, 24, Temp,     0.037, 0.021, 0.075),
+    spec(Ir,      "THERMOMETER",    Proper, 24, Temp,     0.037, 0.021, 0.075),
     spec(Analog,  "ANALOG STRIP",  Cheap,   3, Temp,     0.021, 0.005, 0.075),
     spec(Digital, "DIGI-SCOPE",    Proper, 28, Sound,    0.036, 0.015, 0.080),
     spec(Tube,    "ACOUSTIC TUBE", Cheap,   5, Sound,    0.039, 0.015, 0.083),
@@ -111,14 +111,14 @@ pub(super) const KINDS: [Kind; 4] = [Align, Seam, Scan, Heat];
 pub(super) const ZONES: [TreatmentZone; 3] = [Forearm, Shoulder, Torso];
 
 impl Kind {
-    pub fn label(self) -> &'static str { ["ALIGN", "SEAM", "SCAN", "HEAT"][self as usize] }
+    pub fn label(self) -> &'static str { ["ALIGN", "SEAL", "SCAN", "COOL"][self as usize] }
 }
 
 impl TreatmentZone {
-    pub fn label(self) -> &'static str { ["L-ARM", "SHOULDER", "TORSO"][self as usize] }
+    pub fn label(self) -> &'static str { ["LEFT ARM", "SHOULDER", "CHEST"][self as usize] }
 }
 
-// Normalized bench signals in TMP / SND / PSI / ARC order. The largest
+// Normalized temperature, sound, pressure and reflex signals. The largest
 // departure from the reference band identifies the faulty mechanism.
 struct Clue(Kind, TreatmentZone, [i32; 4]);
 const NORMAL: [i32; 4] = [40, 40, 40, 40];
@@ -192,7 +192,7 @@ fn sample(truth: (Kind, TreatmentZone), zone: TreatmentZone, id: DiagToolId,
         Dial => (signal + skew + noise.drift + jitter/3, if noise.drift != 0 { "DRIFT" } else { "DIAL" }),
         Mallet if quirk == "LONG LEGS" => (88 + jitter, "KICK"),
         Mallet => (signal / 2 + jitter, "TAP"),
-        _ => (signal, "LOCK"),
+        _ => (signal, "LOCKED"),
     };
     Reading { id, zone, value: value.clamp(1, 99), flag }
 }
@@ -219,7 +219,7 @@ pub(super) struct Exam {
     pub kind: Kind,
     pub zone: TreatmentZone,
     pub submitted: bool,
-    pub asked: [bool; 2],
+    pub asked: [bool; 3],
     pub decisions: Decisions,
     pub quirk: &'static str,
     pub vitals: Vitals,
@@ -238,7 +238,7 @@ impl Exam {
     pub fn new(seed: u64) -> Self {
         Self {
             kind: Align, zone: Forearm, submitted: false, quirk: "", vitals: Vitals::default(),
-            asked: [false;2], decisions: Decisions::default(),
+            asked: [false;3], decisions: Decisions::default(),
             used: Vec::new(), contact: None, steady: 0., interval: 0., phase: seed as u32,
             noise_time: 0., tap_cd: 0., kick: 0., age: 1.,
         }
@@ -289,10 +289,10 @@ impl Exam {
             let fit = i32::from(matches!(self.quirk, "LANKY" | "BIG ARMS" | "BIG L-ARM"));
             let channel = id.spec().check as u32 * 3 + zone as u32;
             let roll = record.seed.rotate_right(channel*5) as u32;
-            let severity = if zone == record.true_zone { chart.severity-2 } else { 0 };
+            let severity = if zone == record.true_zone { chart.severity-3 } else { 0 };
             let noise = Noise {
                 phase: self.phase, moving, loud: self.noise_time > 0., drift, steady: self.steady,
-                offset: (roll%7) as i32-3 + severity*2,
+                offset: (roll%7) as i32-3 + severity,
                 amplitude: chart.jitter + 2*fit + chart.severity,
                 lock_time: 0.12 + ((roll>>8)%20) as f32*0.01
                     + (chart.age/20 + fit + chart.severity) as f32*0.035,
@@ -395,7 +395,7 @@ pub(super) fn spawn(commands: &mut Commands, assets: &AssetServer, room: &Room,
         block(commands, TRAY_TOP + vec3(0.,y,0.35), vec3(0.20,0.03,0.03), &steel);
     }
     block(commands, TRAY_TOP + vec3(0.,-0.10,-0.37), vec3(0.60,0.32,0.12), &trim);
-    tools::furnish(commands, root, Room3d::Exam, meshes, materials, images);
+    tools::furnish(commands, root, Room3d::Exam, meshes, materials);
 
     block(commands, CLIPBOARD + vec3(0.,-0.08,-0.34), vec3(0.76,0.08,1.24), &steel);
     block(commands, CLIPBOARD + vec3(0.,-0.55,-0.34), vec3(0.67,0.86,1.14), &trim);

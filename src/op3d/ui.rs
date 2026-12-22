@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use bevy::ui::{DeprecatedInteraction as Interaction, FocusPolicy};
 
 use super::{AMBER, CHARCOAL, Clinic, OpRoot, Room3d, TEAL, Workspace, camera::{Rig, Station},
-    chart::{Fees, Path}, viewport, exam::{self, Kind}, patient::TreatmentZone, tools::{catalog, CATALOG, ToolId, ToolTier}};
+    chart::{Fees, Path}, viewport, exam::{self, Kind}, patient::TreatmentZone, tools::ToolTier};
 
 const MARGIN: f32 = 16.;
 const GAP: f32 = 8.;
@@ -12,11 +12,7 @@ const BACK_WIDTH: f32 = 96.;
 const NAV_WIDTH: f32 = 136.;
 const NEXT_WIDTH: f32 = 164.;
 const INK: Color = Color::srgb_u8(232, 230, 220);
-const CELL_W: f32 = 184.;
-const CELL_H: f32 = 72.;
-const GUTTER: f32 = 4.;
-
-// Keep a minimum logical work area for the header, order grid and cue row.
+// Keep the work area wide enough for the chart and cue row.
 fn scale(size: Vec2) -> f32 {
     (UI_SCALE * (size.x / 1280.).min(size.y / 720.)).clamp(0.9, 3.0)
         .min(size.x / 1144.).min(size.y / 496.).max(0.01)
@@ -37,20 +33,16 @@ pub(super) fn resize(window: Single<&Window>, mut ui: ResMut<UiScale>,
 }
 
 pub(super) fn feedback(
-    mut clinic: ResMut<Clinic>, work: Res<Workspace>, rig: Res<Rig>,
-    mut controls: Query<(Ref<Interaction>, &mut BackgroundColor, Option<&Offer>),
-        Or<(With<MenuRow>, With<Button>, With<Offer>)>>,
+    mut clinic: ResMut<Clinic>,
+    mut controls: Query<(Ref<Interaction>, &mut BackgroundColor), Or<(With<MenuRow>,With<Button>)>>,
 ) {
-    for (state, mut bg, offer) in &mut controls {
+    for (state, mut bg) in &mut controls {
         let fill = match *state {
             Interaction::Pressed => {
                 if state.is_changed() { clinic.game.effects.push((401, 0.38)); }
                 Color::srgb_u8(22, 62, 53)
             }
             Interaction::Hovered => TEAL,
-            Interaction::None if offer.is_some_and(|o| work.bench(rig.room).has(catalog(rig.room, o.0))) =>
-                Color::srgb_u8(22, 62, 53),
-            Interaction::None if offer.is_some_and(|o| o.0 % 2 == 1) => Color::srgb_u8(34, 37, 42),
             Interaction::None => CHARCOAL,
         };
         bg.set_if_neq(BackgroundColor(fill));
@@ -194,30 +186,12 @@ pub(super) enum Field {
     Close,
     Exit,
     Cash,
-    Name(usize),
-    Price(usize),
-    Risk(usize),
+    Price,
+    Tier,
 }
 
 #[derive(Component)]
 pub(super) struct Keycap;
-
-#[derive(Component)]
-pub(super) struct Offer(usize);
-
-fn cell(size: Vec2, i: usize) -> Rect {
-    let right = size.x - MARGIN - (1 - i % 2) as f32 * (CELL_W + GUTTER);
-    let top = (size.y * 0.5 - 2. * (CELL_H + GUTTER)).max(64.)
-        + (i / 2) as f32 * (CELL_H + GUTTER);
-    Rect::new(right - CELL_W, top, right, top + CELL_H)
-}
-
-pub(super) fn offer_at(room: Room3d, size: Vec2, cursor: Option<Vec2>) -> Option<ToolId> {
-    let bounds = viewport(size);
-    let s = scale(bounds.size());
-    let point = (cursor? - bounds.min) / s;
-    (0..CATALOG.len()).find_map(|i| cell(bounds.size() / s, i).contains(point).then(|| catalog(room, i)))
-}
 
 pub(super) fn button_at(window: &Window, rig: &Rig, done: bool) -> Option<Button> {
     let bounds = viewport(window.size());
@@ -291,7 +265,7 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
     spawn_clipboard(commands, root, &font, &small, &currency);
     let account = commands.spawn((ChildOf(root), Ledger, BackgroundColor(CHARCOAL), Node {
         position_type: PositionType::Absolute, top: px(24), right: px(212),
-        column_gap: px(16), padding: UiRect::axes(px(12),px(4)), ..default()
+        column_gap: px(8), padding: UiRect::axes(px(8),px(4)), ..default()
     })).id();
     for field in [Balance::Cash, Balance::Due, Balance::Suspicion] {
         let mut label = commands.spawn((ChildOf(account),field,Text::new(""),small.clone(),
@@ -304,7 +278,7 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
             padding: UiRect::axes(px(16),px(8)), ..default() }));
     commands.spawn((ChildOf(root), VitalsPanel, ImageNode::new(vitals),
         Node { display: Display::None, position_type: PositionType::Absolute,
-            right: px(MARGIN), bottom: px(64), width: px(320), height: px(240), ..default() }));
+            right: px(MARGIN), bottom: px(64), width: px(384), height: px(288), ..default() }));
     for (button, label) in [(Button::Back, "BACK"), (Button::Overview, "OVERVIEW"),
         (Button::Office, "OFFICE"), (Button::Exam, "EXAM ROOM"), (Button::Next, "NEXT PATIENT")] {
         let rect = button.rect(false);
@@ -337,6 +311,10 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
     })).id();
     commands.spawn((ChildOf(cues), Field::Hint, Text::new(""), font.clone(), TextColor(INK),
         Node { padding: UiRect::axes(px(GAP), px(4)), ..default() }));
+    commands.spawn((ChildOf(cues),Field::Price,Text::new(""),font.clone(),TextColor(INK),
+        children![currency.clone()],Node { display: Display::None, ..default() }));
+    commands.spawn((ChildOf(cues),Field::Tier,Text::new(""),small.clone(),TextColor(INK),
+        BackgroundColor(TEAL),Node { display: Display::None, padding: UiRect::axes(px(8),px(4)), ..default() }));
     for (field, key) in [(Field::Turn,"Q/E"), (Field::Transfer,"T"), (Field::Zoom,"SCROLL"),
         (Field::Close,"Z"), (Field::Exit,"ESC / RMB")] {
         commands.spawn((
@@ -361,27 +339,6 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
             padding: UiRect::axes(px(12), px(GAP)), ..default() },
         BackgroundColor(CHARCOAL),
     ));
-    for (i, id) in CATALOG.into_iter().enumerate() {
-        let rect = cell(Vec2::ZERO, i);
-        let button = commands.spawn((
-            ChildOf(root), Offer(i), Interaction::None, Visibility::Hidden, BackgroundColor(CHARCOAL),
-            Node {
-                position_type: PositionType::Absolute,
-                right: px(-rect.max.x), width: px(CELL_W), height: px(CELL_H),
-                padding: UiRect::all(px(12)), ..default()
-            },
-        )).id();
-        commands.spawn((ChildOf(button), Field::Name(i), Text::new(id.name()), font.clone(), TextColor(INK), FocusPolicy::Pass));
-        commands.spawn((
-            ChildOf(button), Field::Price(i), Text::new(""), small.clone(), TextColor(INK), FocusPolicy::Pass,
-            children![currency.clone()],
-            Node { position_type: PositionType::Absolute, left: px(GAP), bottom: px(GAP), ..default() },
-        ));
-        commands.spawn((
-            ChildOf(button), Field::Risk(i), Text::new(""), small.clone(), TextColor(INK), FocusPolicy::Pass,
-            Node { position_type: PositionType::Absolute, right: px(GAP), bottom: px(GAP), ..default() },
-        ));
-    }
 }
 
 #[derive(Component)]
@@ -410,15 +367,14 @@ fn spawn_clipboard(commands: &mut Commands, root: Entity, font: &TextFont, small
         justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default()
     })).id();
     let paper = commands.spawn((ChildOf(layer), BackgroundColor(INK),
-        Node { width: px(944), height: px(424), ..default() })).id();
+        Node { width: px(1056), height: px(488), ..default() })).id();
     let bar = |c: &mut Commands, y, h| c.spawn((ChildOf(paper), BackgroundColor(CHARCOAL),
-        Node { width: px(944), height: px(h), ..at(0,y) })).id();
+        Node { width: px(1056), height: px(h), ..at(0,y) })).id();
     let header = bar(commands,0,48);
-    let footer = bar(commands,360,64);
+    let footer = bar(commands,424,64);
     commands.spawn((ChildOf(header),Entry::Patient,Text::new(""),font.clone(),TextColor(INK),at(24,12)));
-    commands.spawn((ChildOf(header),Entry::Insurance,Text::new(""),font.clone(),TextColor(INK),at(488,12)));
-    for (x,y,label) in [(24,64,"INTERVIEW"),(24,272,"ZONE"),
-        (488,64,"SUPPLIES"),(488,164,"OPTIONAL SERVICES")] {
+    commands.spawn((ChildOf(header),Entry::Insurance,Text::new(""),font.clone(),TextColor(INK),at(584,12)));
+    for (x,y,label) in [(584,64,"TREATMENT"),(584,164,"OPTIONAL SERVICES"),(584,340,"TREATMENT SITE")] {
         commands.spawn((ChildOf(paper), Text::new(label),small.clone(),TextColor(CHARCOAL),at(x,y)));
     }
     let button = |c: &mut Commands, parent, choice, x,y,w| c.spawn((ChildOf(parent), choice,
@@ -428,32 +384,34 @@ fn spawn_clipboard(commands: &mut Commands, root: Entity, font: &TextFont, small
     let label = |c: &mut Commands, parent, text: &'static str| {
         c.spawn((ChildOf(parent), Text::new(text),small.clone(),TextColor(INK), FocusPolicy::Pass));
     };
-    for (i,prompt) in ["SYMPTOMS","HISTORY"].into_iter().enumerate() {
-        let y = 88 + i as i32*48;
-        let b = button(commands,paper,Choice::Ask(i),24,y,112);
-        label(commands,b,prompt);
-        commands.spawn((ChildOf(paper),Entry::Answer(i),Text::new(""),small.clone(),TextColor(CHARCOAL),at(148,y+8)));
+    for (i,prompt) in super::chart::QUESTIONS.into_iter().enumerate() {
+        let y = 64 + i as i32*88;
+        let b = button(commands,paper,Choice::Ask(i),24,y,536);
+        commands.spawn((ChildOf(b),Text::new(prompt),font.clone(),TextColor(INK),FocusPolicy::Pass,at(12,8)));
+        commands.spawn((ChildOf(paper),Entry::Answer(i),Text::new(""),small.clone(),TextColor(CHARCOAL),
+            Node { width: px(512), ..at(36,y+44) }));
     }
     for (i,kind) in exam::KINDS.into_iter().enumerate() {
-        let x = 24+i as i32*108;
-        let b = button(commands,paper,Choice::Condition(kind),x,212,100);
+        let x = 24+i as i32*136;
+        let b = button(commands,paper,Choice::Condition(kind),x,368,128);
         label(commands,b,kind.label());
-        commands.spawn((ChildOf(paper),Text::new(["ARC","PSI","SND","TMP"][i]),
-            small.clone(),TextColor(TEAL),at(x+36,188)));
+        let check = ["REFLEX","PRESSURE","SOUND","TEMP"][i];
+        commands.spawn((ChildOf(paper),Text::new(check),small.clone(),TextColor(TEAL),
+            at(x+64-check.len() as i32*5,340)));
     }
     for (i,zone) in exam::ZONES.into_iter().enumerate() {
-        let b = button(commands,paper,Choice::Zone(zone),24+i as i32*144,296,136);
+        let b = button(commands,paper,Choice::Zone(zone),584+i as i32*152,368,144);
         label(commands,b,zone.label());
     }
     for (i,path) in Path::ALL.into_iter().enumerate() {
-        let b = button(commands,paper,Choice::Kit(path),488+i as i32*144,88,136);
+        let b = button(commands,paper,Choice::Kit(path),584+i as i32*152,88,144);
         commands.spawn((ChildOf(b),Text::new(format!("{} -{} ",["PROPER","CHEAP","PLACEBO"][i],path.cost())),
             small.clone(),TextColor(INK),FocusPolicy::Pass,children![currency.clone()]));
     }
-    commands.spawn((ChildOf(paper),Entry::KitRisk,Text::new(""),small.clone(),TextColor(CHARCOAL),at(488,132)));
-    for (i,name) in ["EXTRA SCAN","REHA REFERRAL","OVER-60 JOINT"].into_iter().enumerate() {
+    commands.spawn((ChildOf(paper),Entry::KitRisk,Text::new(""),small.clone(),TextColor(CHARCOAL),at(584,132)));
+    for (i,name) in ["EXTRA SCAN","REHAB REFERRAL","OVER-60 JOINT"].into_iter().enumerate() {
         let y = 192+i as i32*48;
-        let b = button(commands,paper,Choice::Extra(i),488,y,424);
+        let b = button(commands,paper,Choice::Extra(i),584,y,448);
         commands.spawn((ChildOf(b),Text::new(name),small.clone(),TextColor(INK),FocusPolicy::Pass,at(12,8)));
         commands.spawn((ChildOf(b),Entry::Toggle(i),Text::new(""),small.clone(),TextColor(INK),
             FocusPolicy::Pass,at(156,8)));
@@ -461,12 +419,12 @@ fn spawn_clipboard(commands: &mut Commands, root: Entity, font: &TextFont, small
             FocusPolicy::Pass,at(200,8),children![currency.clone()]));
         commands.spawn((ChildOf(b),Entry::Risk(i),Text::new(""),small.clone(),TextColor(AMBER),
             BackgroundColor(CHARCOAL),FocusPolicy::Pass,
-            Node { padding: UiRect::axes(px(8),px(4)), ..at(300,4) }));
+            Node { padding: UiRect::axes(px(8),px(4)), ..at(284,4) }));
     }
     commands.spawn((ChildOf(footer),Entry::Total,Text::new(""),font.clone(),TextColor(INK),
         at(24,20),children![currency.clone()]));
     commands.spawn((ChildOf(footer),Entry::Exposure,Text::new(""),small.clone(),TextColor(AMBER),at(280,20)));
-    let send = button(commands,footer,Choice::Send,704,12,216);
+    let send = button(commands,footer,Choice::Send,816,12,216);
     commands.spawn((ChildOf(send),Entry::Send,Text::new(""),font.clone(),TextColor(INK),FocusPolicy::Pass));
 }
 
@@ -478,7 +436,7 @@ pub(super) fn clipboard(
         (Without<Paper>, Without<VitalsPanel>)>,
     mut entries: Query<(&Entry, &mut Text)>,
     mouse: Res<ButtonInput<MouseButton>>, window: Single<&Window>,
-    mut previous: Local<Option<(u64, Fees, super::chart::Decisions, [bool;2], i32, bool)>>,
+    mut previous: Local<Option<(u64, Fees, super::chart::Decisions, [bool;3], i32, bool)>>,
 ) {
     let exam = rig.room == Room3d::Exam && rig.locked();
     let open = exam && rig.station == Station::Clipboard;
@@ -539,16 +497,17 @@ pub(super) fn clipboard(
     *previous = Some(key);
     for (entry,mut text) in &mut entries {
         let value = match *entry {
-            Entry::Patient => format!("PATIENT CHART   /   {}    AGE  {}",chart.id,chart.age),
+            Entry::Patient => format!("{} {}   /   AGE {}   /   #{}",chart.name.0,chart.name.1,chart.age,chart.id),
             Entry::Insurance => format!("INSURANCE  {}    /    VIP  {}",chart.insurance,if chart.vip { "YES" } else { "NO" }),
-            Entry::Answer(i) => if asked[i] { chart.answers[i] } else { "ASK PATIENT" }.to_owned(),
-            Entry::KitRisk if d.path == Path::Placebo => format!("ACCEPT {}%   /   REFUSAL  +24 SUSP",chart.acceptance()),
-            Entry::KitRisk => format!("KIT ON PREP TABLE   /   +{} SUSP",c.risk(d.path.risk())),
+            Entry::Answer(i) => if asked[i] { chart.answers[i] } else { "Click to ask." }.to_owned(),
+            Entry::KitRisk if d.path == Path::Placebo => format!("ACCEPTANCE {}%   /   REFUSAL +24 SUSPICION",chart.acceptance()),
+            Entry::KitRisk if d.path==Path::Cheap => format!("LEFT DRAWER   /   +{} SUSPICION",c.risk(d.path.risk())),
+            Entry::KitRisk => "STERILE TRAY   /   NO ADDED RISK".into(),
             Entry::Toggle(i) => if [d.extra_scan,d.reha_referral,d.over_60_joint][i] { "ON" } else { "OFF" }.to_owned(),
             Entry::Bonus(i) => format!("+{} ",fees.extras[i].0),
-            Entry::Risk(i) => format!("+{} SUSP",fees.extras[i].1),
+            Entry::Risk(i) => format!("+{} SUSPICION",fees.extras[i].1),
             Entry::Total => format!("{}  {:+} ",if paid { "NET" } else { "MAX NET" },bill.net()),
-            Entry::Exposure => format!("SUSP  +{risk}    /    AUDIT AT {}",c.risk_limit()),
+            Entry::Exposure => format!("SUSPICION  +{risk}    /    AUDIT AT {}",c.risk_limit()),
             Entry::Send => if paid { "RETURN TO OP" } else { "SEND TO OP" }.to_owned(),
         };
         if text.0 != value { text.0 = value; }
@@ -578,15 +537,15 @@ pub(super) fn accounts(work: Res<Workspace>, clinic: Res<Clinic>, rig: Res<Rig>,
     *previous = Some(key);
     for (field,mut text,mut node) in &mut fields {
         text.0 = match *field {
-            Balance::Cash => format!("{}CASH {} ",if preview { "PREVIEW  " } else { "" }, c.cash),
+            Balance::Cash => format!("{} {} ",if preview { "PREVIEW CASH" } else { "CASH" }, c.cash),
             Balance::Due => format!("BILL DUE {due} "),
-            Balance::Suspicion => format!("SUSP {}%",c.heat),
+            Balance::Suspicion => format!("SUSPICION {}%",c.heat),
             Balance::Receipt => {
                 node.display = visible(receipt.is_some());
                 let Some(bill) = receipt else { continue };
                 let result = if bill.payout == 0 { "REFUSED" } else if bill.complaint { "COMPLAINT" } else { "PAID" };
                 let close = if c.cases == 3 { format!("BILLS PAID   FINE {}   /   ",c.fines) } else { String::new() };
-                format!("{result}   NET {:+}   /   {close}SUSP {}%   /   CASH {} ",bill.net(),c.heat,c.cash)
+                format!("{result}   NET {:+}   /   {close}SUSPICION {}%   /   CASH {} ",bill.net(),c.heat,c.cash)
             }
         };
     }
@@ -596,11 +555,9 @@ pub(super) fn update(
     rig: Res<Rig>,
     work: Res<Workspace>,
     clinic: Res<Clinic>,
-    window: Single<&Window>,
-    mut cash: Local<Option<(bool, i32)>>, mut prices: Local<[Option<i32>; 8]>,
+    mut cash: Local<Option<(bool,i32)>>, mut price: Local<Option<i32>>,
     mut buttons: Query<(&Button, &mut Visibility, &mut Node)>,
-    mut offers: Query<(&Offer, &mut Node, &mut Visibility), Without<Button>>,
-    mut fields: Query<(&Field, &mut Text, &mut Node, &mut TextColor, Option<&mut BackgroundColor>, Has<Keycap>), (Without<Offer>, Without<Button>)>,
+    mut fields: Query<(&Field, &mut Text, &mut Node, &mut TextColor, Option<&mut BackgroundColor>, Has<Keycap>), Without<Button>>,
 ) {
     let mut end = MARGIN;
     for (&button, mut visibility, mut node) in &mut buttons {
@@ -614,16 +571,7 @@ pub(super) fn update(
     }
     let prep = matches!(rig.station, Station::PrepTable | Station::Tray) && rig.locked();
     let c = work.career(&clinic.game);
-    let open = prep && work.order.is_some();
-    let size = viewport(window.size()).size();
-    let size = size / scale(size);
-    for (offer, mut node, mut visibility) in &mut offers {
-        visibility.set_if_neq(if open { Visibility::Inherited } else { Visibility::Hidden });
-        if !open { continue; }
-        let i = offer.0;
-        let top = px(cell(size, i).min.y);
-        if node.top != top { node.top = top; }
-    }
+    let hover = work.hover_tool.filter(|_| prep && work.notice.1==0.);
     let carrying = rig.locked() && work.bench(rig.room).held().is_some();
     let hint = if work.notice.1 > 0. { work.notice.0 }
         else { rig.hover.map_or(work.hint, Station::label) };
@@ -673,26 +621,26 @@ pub(super) fn update(
                 let prefix = if work.preview.is_some() { "PREVIEW" } else { "CASH" };
                 format!("{prefix}   {} ", c.cash)
             }
-            Field::Name(i) => {
-                if !open { continue; }
-                let name = catalog(rig.room, i).name();
-                if text.0 != name { text.0 = name.into(); }
-                continue;
-            }
-            Field::Price(i) => {
-                if !open { continue; }
-                let cost = catalog(rig.room, i).quote(c).cost;
-                if prices[i] == Some(cost) { continue; }
-                prices[i] = Some(cost);
-                format!("{cost} ")
-            }
-            Field::Risk(i) => {
-                if !open { continue; }
-                let tool = catalog(rig.room, i).quote(c);
-                let risk = tool.risk();
-                color.set_if_neq(TextColor(if tool.tier == ToolTier::Proper { INK } else { AMBER }));
-                if text.0 != risk { text.0 = risk.into(); }
-                continue;
+            Field::Price | Field::Tier => {
+                let display = if hover.is_some() { Display::Flex } else { Display::None };
+                if node.display != display { node.display = display; }
+                let Some((id,cost)) = hover else { continue };
+                if matches!(field, Field::Price) {
+                    if *price == Some(cost) { continue; }
+                    *price = Some(cost);
+                    format!("{cost} ")
+                } else {
+                    let proper = id.tier() == ToolTier::Proper;
+                    let label = if proper { "PROPER" } else if id.quote(c).risk_weight==3 {
+                        "CHEAP / HIGH RISK"
+                    } else { "CHEAP / RISK" };
+                    if let Some(mut bg) = bg {
+                        bg.set_if_neq(BackgroundColor(if proper { TEAL } else { CHARCOAL }));
+                    }
+                    color.set_if_neq(TextColor(if proper { INK } else { AMBER }));
+                    if text.0 != label { text.0 = label.into(); }
+                    continue;
+                }
             }
         };
         if text.0 != value { text.0 = value; }

@@ -8,7 +8,7 @@ use super::exam::{self, Exam, Kind};
 use TreatmentZone::*;
 use ToolId::*;
 
-const MARK_LIFT: f32 = 0.0045;
+const MARK_LIFT: f32 = 0.004;
 const PATH: f32 = 0.085;
 const BLIP_TRAVEL: f32 = 0.018;
 
@@ -23,13 +23,13 @@ struct Task {
 }
 const TASKS: [Task; 4] = [
     Task { zone: Forearm, pair: [Clamp, Pliers],
-        request: "ALIGN   /   STEEL CLAMP OR SHOP PLIERS", instruction: "DRAG BAR TO OUTLINE" },
+        request: "ALIGN THE BRACKET WITH THE STEEL CLAMP OR SHOP PLIERS", instruction: "PULL THE BRACKET INTO THE OUTLINE" },
     Task { zone: Torso, pair: [Strip, Glue],
-        request: "SEAL   /   MED-STRIP OR BARGAIN GLUE", instruction: "TRACE SEAM   /   LEFT TO RIGHT" },
+        request: "SEAL THE CUT WITH A MED-STRIP OR BARGAIN GLUE", instruction: "SEAL THE CUT FROM LEFT TO RIGHT" },
     Task { zone: Forearm, pair: [Film, ShadyFilm],
-        request: "SCAN   /   ECHO-FILM OR SHADY FILM", instruction: "SWEEP WITH BLIP   /   LEFT TO RIGHT" },
+        request: "SCAN LEFT TO RIGHT WITH ECHO-FILM OR SHADY FILM", instruction: "FOLLOW THE RING FROM LEFT TO RIGHT" },
     Task { zone: Shoulder, pair: [Cryo, Ice],
-        request: "COOL   /   CRYO PACK OR ICE BAG", instruction: "HOLD ON HOTSPOT" },
+        request: "COOL THE HOT SPOT WITH A CRYO PACK OR ICE BAG", instruction: "HOLD STILL ON THE HOT SPOT" },
 ];
 
 struct Protocol {
@@ -37,10 +37,10 @@ struct Protocol {
     steps: &'static [Kind],
 }
 const CASES: &[Protocol] = &[
-    Protocol { name: "LOOSE HINGE", steps: &[Align] },
-    Protocol { name: "SPLIT WARRANTY", steps: &[Seal] },
-    Protocol { name: "ECHO CHAMBER", steps: &[Scan, Align] },
-    Protocol { name: "RUNNING HOT", steps: &[Cool, Seal] },
+    Protocol { name: "BRACKET ALIGNED", steps: &[Align] },
+    Protocol { name: "CUT SEALED", steps: &[Seal] },
+    Protocol { name: "SCAN AND ALIGNMENT COMPLETE", steps: &[Scan, Align] },
+    Protocol { name: "COOLING AND SEAL COMPLETE", steps: &[Cool, Seal] },
 ];
 
 pub(super) struct CaseRecord {
@@ -64,6 +64,22 @@ pub(super) struct CaseRecord {
     pub execution_score: f32,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rerolls_change_name_build_and_finding() {
+        let mut seed = 0;
+        for _ in 0..1024 {
+            let next = next_seed(seed);
+            assert_ne!(exam::truth(next),exam::truth(seed));
+            assert_ne!(patient::quirk(next),patient::quirk(seed));
+            assert_ne!(PatientChart::new(next).name,PatientChart::new(seed).name);
+            seed = next;
+        }
+    }
+}
+
 pub(super) struct Case {
     pub record: CaseRecord,
     pub exam: Exam,
@@ -78,9 +94,16 @@ pub(super) struct Case {
 }
 
 fn next_seed(seed: u64) -> u64 {
+    distinct_after(seed, seed.wrapping_add(0x9e3779b97f4a7c15))
+}
+
+fn distinct_after(seed: u64, mut next: u64) -> u64 {
     let previous = exam::truth(seed);
-    let mut next = seed.wrapping_add(0x9e3779b97f4a7c15);
-    while exam::truth(next) == previous { next = next.wrapping_add(1); }
+    let name = PatientChart::new(seed).name;
+    let build = patient::quirk(seed);
+    while exam::truth(next)==previous || patient::quirk(next)==build || PatientChart::new(next).name==name {
+        next = next.wrapping_add(1);
+    }
     next
 }
 
@@ -130,7 +153,7 @@ impl Case {
         true
     }
 
-    // A referral includes a temporary kit. Direct OP practice keeps the open catalog.
+    // A referral includes a temporary kit. Direct OP practice accepts either tray or drawer tools.
     pub fn kit(&self) -> impl Iterator<Item=ToolId> + '_ {
         let cheap = usize::from(self.record.decisions.path == Path::Cheap);
         CASES[self.protocol].steps.iter().map(move |kind| TASKS[*kind as usize].pair[cheap])
@@ -176,14 +199,14 @@ impl Case {
         let task = self.task();
         if held.is_some_and(|id| self.accepts(id)) { return task.instruction; }
         match self.kit().nth(self.record.steps_done as usize) {
-            Some(Clamp) => "ALIGN   /   STEEL CLAMP",
-            Some(Pliers) => "ALIGN   /   SHOP PLIERS",
-            Some(Strip) => "SEAL   /   MED-STRIP",
-            Some(Glue) => "SEAL   /   BARGAIN GLUE",
-            Some(Film) => "SCAN   /   ECHO-FILM",
-            Some(ShadyFilm) => "SCAN   /   SHADY FILM",
-            Some(Cryo) => "COOL   /   CRYO PACK",
-            Some(Ice) => "COOL   /   ICE BAG",
+            Some(Clamp) => "ALIGN THE BRACKET WITH THE STEEL CLAMP",
+            Some(Pliers) => "ALIGN THE BRACKET WITH THE SHOP PLIERS",
+            Some(Strip) => "SEAL THE CUT WITH A MED-STRIP",
+            Some(Glue) => "SEAL THE CUT WITH BARGAIN GLUE",
+            Some(Film) => "SCAN LEFT TO RIGHT WITH ECHO-FILM",
+            Some(ShadyFilm) => "SCAN LEFT TO RIGHT WITH SHADY FILM",
+            Some(Cryo) => "COOL THE HOT SPOT WITH A CRYO PACK",
+            Some(Ice) => "COOL THE HOT SPOT WITH AN ICE BAG",
             _ => task.request,
         }
     }
@@ -232,7 +255,7 @@ impl Case {
         let Some((tool, position, speed)) = held.filter(|(tool, _, _)| self.accepts(tool.id))
             else { self.touching = false; return false };
         let socket = sockets.get(self.zone());
-        let delta = Quat::from_rotation_y(-yaw) * (position - socket.world_pos);
+        let delta = Quat::from_rotation_y(-yaw-socket.yaw) * (position - socket.world_pos);
         let target = self.target(Some(tool.id), self.elapsed);
         let radius = socket.radius * if tool.id == Pliers { 0.72 } else { 1. };
         let error = vec2(delta.x - target, delta.z).length() / radius;
@@ -291,18 +314,21 @@ pub(super) fn prepare(
     let next = next || (window.focused && keys.just_pressed(KeyCode::KeyN));
     if next {
         let signed = work.case.record.receipt.is_some();
-        let mut seed = next_seed(work.case.record.seed);
+        let previous = work.case.record.seed;
+        let mut seed = next_seed(previous);
         if signed {
             work.advance_day(&mut clinic.game);
-            if work.preview.is_none() { seed = admission(&clinic.game.c); }
+            if work.preview.is_none() { seed = distinct_after(previous, admission(&clinic.game.c)); }
             rig.pending = Some(super::camera::Station::ExamDoor);
         }
-        let index = (work.case.protocol + 1) % CASES.len();
+        // Practice also changes tasks, without a predictable four-patient cycle.
+        let skip = 1 + patient::Dice(seed).next() as usize % (CASES.len()-1);
+        let index = (work.case.protocol + skip) % CASES.len();
         work.return_kit();
         work.bench.clear_patient();
         work.exam_bench.clear_patient();
         work.case = Case::new(seed, index);
-        work.order = None;
+        work.drawer.close();
         work.notice.1 = 0.;
     }
     if !work.case.rebuild && !table.is_changed() { return; }
@@ -324,8 +350,8 @@ pub(super) fn prepare(
     for (entity, screen) in &screens {
         let Display::Mark(zone) = screen.display else { continue };
         let socket = sockets.get(zone);
-        let transform = Transform::from_translation(socket.local_offset + Vec3::Y * MARK_LIFT)
-            .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
+        let transform = Transform::from_translation(socket.local_offset + Vec3::Y * (super::fx::field_height(zone)+MARK_LIFT))
+            .with_rotation(Quat::from_rotation_y(socket.yaw)*Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
         commands.entity(entity).insert((ChildOf(socket.pivot), transform, Visibility::Inherited));
     }
     for entity in &old { commands.entity(entity).despawn(); }

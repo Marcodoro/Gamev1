@@ -82,6 +82,7 @@ impl Plugin for OpRoomPlugin {
         app.init_resource::<Warmup>()
             .init_resource::<Mode>()
             .init_resource::<fx::GoreLevel>()
+            .init_resource::<fx::SurfaceStainCanvas>()
             .init_resource::<displays::Buffer>()
             .init_resource::<Rig>()
             .init_resource::<Workspace>()
@@ -92,7 +93,7 @@ impl Plugin for OpRoomPlugin {
             .add_systems(Update, (resize, ui::resize))
             .add_systems(Update, (camera::navigate,
                 (cases::prepare, interact, sync_models, ui::clipboard, ui::accounts, ui::update).chain().run_if(playing),
-                fx::sync, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
+                fx::sync, fx::upload, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
         app.add_systems(Update, ui::fps.run_if(playing));
         #[cfg(debug_assertions)]
@@ -128,7 +129,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
     clusters.gpu_clustering = None;
     let rooms = Rooms::spawn(&mut commands);
     commands.insert_resource(patient::Kit::new(&mut meshes, &mut materials));
-    commands.insert_resource(fx::Kit::new(&mut meshes, &mut materials));
+    commands.insert_resource(fx::Kit::new(&mut meshes, &mut materials, &mut images));
     displays::spawn_marks(&mut commands, rooms.get(Room3d::Op).root, &mut meshes, &mut materials, &mut images);
     office::spawn(&mut commands, rooms.get(Room3d::Office), &mut meshes, &mut materials, &mut images);
     let vitals = exam::spawn(&mut commands, &assets, rooms.get(Room3d::Exam),
@@ -204,7 +205,7 @@ fn cache_view(
     table: Query<(), With<scene::Table>>,
     screens: Query<(), (Changed<displays::Screen>, With<Mesh3d>)>,
     dirty: Query<(), (
-        Or<(With<scene::Highlight>, With<tools::Model>, With<tools::Mark>, With<scene::Table>,
+        Or<(With<scene::Highlight>, With<tools::Model>, With<tools::DrawerModel>, With<scene::Table>,
             With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<fx::Layer>)>,
         Or<(Changed<Transform>, Changed<Visibility>, Changed<MeshMaterial3d<StandardMaterial>>, Changed<fx::Layer>)>,
     )>,
@@ -326,7 +327,7 @@ fn switch(
         } else {
             let sending = rig.room == Room3d::Exam && action == Station::OpDoor;
             work.through_door(&mut rig, action);
-            if sending && !work.case.done() { work.issue_kit(&clinic.game); }
+            if sending && !work.case.done() { work.issue_kit(); }
             rooms.show(&mut commands, Some(rig.room));
             return;
         }
@@ -353,7 +354,8 @@ struct Workspace {
     preview: Option<Career>,
     issued: Vec<Lot>,
     loaned: Vec<ToolId>,
-    order: Option<usize>,
+    drawer: tools::Drawer,
+    hover_tool: Option<(ToolId,i32)>,
     hint: &'static str,
     notice: (&'static str, f32),
     cash_flash: (Color, f32),
@@ -365,7 +367,8 @@ impl Default for Workspace {
             bench: Bench::new(scene::TablePlacement::default().surface()),
             exam_bench: exam::bench(), dial_drift: 0,
             case: cases::Case::new(0, 0),
-            session: None, preview: None, issued: Vec::new(), loaned: Vec::new(), order: None,
+            session: None, preview: None, issued: Vec::new(), loaned: Vec::new(),
+            drawer: tools::Drawer::default(), hover_tool: None,
             hint: "", notice: ("", 0.), cash_flash: (CHARCOAL, 0.),
         }
     }
@@ -384,7 +387,7 @@ impl Workspace {
         let bench = self.bench_mut(room);
         bench.release();
         bench.drop_floor();
-        self.order = None;
+        self.drawer = tools::Drawer::default();
         self.notice.1 = 0.;
     }
 
@@ -431,7 +434,7 @@ impl Workspace {
                 c
             });
         }
-        self.order = None;
+        self.drawer = tools::Drawer::default();
         self.notice.1 = 0.;
         let c = self.preview.as_ref().unwrap_or(&game.c);
         self.issued.retain(|lot| lot.until >= c.day && c.stock.slots.contains(&Some(*lot)));
@@ -445,18 +448,9 @@ impl Workspace {
         if let Some(id) = c.packed().map(ToolId::from_lot)
             && !self.bench.has(id)
         {
-            // Reserve a marked position even when every dock was occupied last visit.
-            if !(0..4).any(|i| self.bench.free(i)) {
-                let others: Vec<_> = self.bench.poses().map(|(tool, ..)| tool).collect();
-                self.bench = Bench::new(scene::TablePlacement::default().surface());
-                self.case.rebuild = true;
-                for (i, tool) in others.into_iter().enumerate() {
-                    self.bench.spawn(tool, i + 1);
-                }
-            }
-            if let Some(i) = (0..4).find(|&i| self.bench.free(i)) {
-                self.bench.spawn(id.quote(c), i);
-            }
+            let dock = id.dock();
+            if !self.bench.free(dock) { self.bench.restock(); }
+            self.bench.spawn(id.quote(c),dock);
         }
     }
 
@@ -469,21 +463,26 @@ impl Workspace {
         for id in self.loaned.drain(..) { self.bench.remove(id); }
     }
 
-    fn issue_kit(&mut self, game: &Game) {
-        let c = self.preview.as_ref().unwrap_or(&game.c);
-        for id in self.case.kit() {
-            if self.bench.has(id) { continue; }
-            // Eight unique catalog items, eight positions. Re-seat loose items if
-            // one straddles the last two docks. Never consume a packed stock lot.
-            let slot = (0..8).find(|&i| self.bench.free(i)).unwrap_or_else(|| {
-                let tools: Vec<_> = self.bench.poses().map(|(tool,..)| tool).collect();
-                for tool in &tools { self.bench.remove(tool.id); }
-                for (i,&tool) in tools.iter().enumerate() { self.bench.spawn(tool, i); }
-                tools.len()
-            });
-            self.bench.spawn(id.quote(c), slot);
-            self.loaned.push(id);
+    fn issue_kit(&mut self) {
+        // Reserve the signed tools at their physical sources until actually lifted.
+        self.loaned.extend(self.case.kit().filter(|&id| !self.bench.has(id)));
+    }
+
+    fn take_tool(&mut self, game: &mut Game, id: ToolId) -> Result<(), &'static str> {
+        let room = id.room();
+        let fresh = !self.bench(room).has(id);
+        if fresh {
+            self.purchase(game,id)?;
+            self.cash_flash = (TEAL,0.3);
         }
+        self.bench_mut(room).grab(id);
+        if id.tier() != tools::ToolTier::Proper {
+            if fresh && let Some(local) = self.drawer.source(id) {
+                self.bench_mut(room).lift_from_drawer(local);
+            }
+            self.drawer.close();
+        }
+        Ok(())
     }
 
     fn settle(&mut self, game: &mut Game) {
@@ -524,9 +523,13 @@ impl Workspace {
         let room = id.room();
         let bench = self.bench(room);
         if bench.has(id) { return Err("ALREADY ISSUED"); }
-        let i = self.order.filter(|&i| bench.free(i))
-            .or_else(|| (0..8).find(|&i| bench.free(i))).ok_or("CLEAR TRAY")?;
+        let slot = id.dock();
+        let i = std::iter::once(slot).chain(0..8).find(|&i| bench.free(i)).unwrap_or(slot);
         let tool = id.quote(self.career(game));
+        if self.loaned.contains(&id) {
+            self.bench_mut(room).spawn(tool,i);
+            return Ok(());
+        }
         if let Some(preview) = &mut self.preview {
             tool.buy(preview)?;
         } else {
@@ -551,7 +554,6 @@ impl Workspace {
             self.issued.push(lot);
         }
         self.bench_mut(room).spawn(tool, i);
-        self.order = None;
         Ok(())
     }
 }
@@ -597,21 +599,22 @@ fn interact(
     let mut aim = None;
     let mut turn = 0.;
     work.hint = "";
+    work.hover_tool = None;
     if room == Room3d::Office { return; }
     let Some((_, sockets)) = sockets.iter().find(|(root, _)| root.0 == room) else { return };
     work.notice.1 = (work.notice.1 - dt).max(0.);
     work.cash_flash.1 = if prep { (work.cash_flash.1 - dt).max(0.) } else { 0. };
     if !prep || !rig.locked() {
-        work.order = None;
+        work.drawer.close();
         if !rig.locked() || !patient { work.notice.1 = 0.; }
     }
+    work.drawer.tick(dt);
     if !window.focused || !(prep || patient) {
         work.bench_mut(room).release();
     } else if !rig.locked() {
         work.bench_mut(room).carry(rig.progress());
     } else {
         work.bench_mut(room).carry(1.);
-        let cursor = window.cursor_position();
         let ray = camera::cursor_ray(&window, lens.0, lens.1);
         if let Some((tool, position, _)) = work.bench(room).in_hand() {
             if !mouse.pressed(MouseButton::Left) {
@@ -625,7 +628,7 @@ fn interact(
                 } else if patient {
                     work.hint = work.case.hint(Some(tool.id));
                     let socket = sockets.get(work.case.zone());
-                    let right = Quat::from_rotation_y(table.surface().yaw) * Vec3::X;
+                    let right = Quat::from_rotation_y(table.surface().yaw+socket.yaw) * Vec3::X;
                     aim = ray.and_then(|r| plane(r, socket.world_pos.y + tool.half.y + 0.015))
                         .map(|goal| work.case.steer(tool.id, position, goal, right));
                 } else {
@@ -640,50 +643,40 @@ fn interact(
                     turn = (keys.pressed(KeyCode::KeyE) as i32 - keys.pressed(KeyCode::KeyQ) as i32) as f32;
                 }
             }
-        } else if work.order.is_some()
-            && let Some(id) = ui::offer_at(room, window.size(), cursor)
-        {
-            let tool = id.quote(work.career(game));
-            work.hint = if work.bench(room).has(id) { "ALREADY ISSUED" }
-                else if let Some(reason) = tool.blocked(work.career(game)) { reason }
-                else if tool.lot.is_some_and(|lot| lot.shady) { "NIGHT STOCK   /   HEAT" }
-                else { id.name() };
-            if click {
-                match work.purchase(game, id) {
-                    Ok(()) => {
-                        work.notice = (id.name(), 0.85);
-                        work.cash_flash = (TEAL, 0.3);
-                    }
-                    Err(reason) => {
-                        work.notice = (reason, 1.1);
-                        if reason == "LOW CASH" { work.cash_flash = (AMBER, 0.3); }
-                    }
-                }
-            }
         } else if ui::button_at(&window, &rig, work.case.done()).is_none() && let Some(ray) = ray {
-            if let Some(tool) = hit_tool(work.bench(room), ray, patient) {
-                work.hint = tool.id.name();
+            let bench = work.bench(room);
+            let local = Ray3d::new(ray.origin - bench.prep_offset, ray.direction);
+            if prep && work.drawer.handle(local) {
+                work.hint = if work.drawer.open { "CLOSE DRAWER" } else { "OPEN DRAWER FOR CHEAP TOOLS" };
                 if click {
-                    work.order = None;
-                    work.notice.1 = 0.;
-                    work.bench_mut(room).grab(tool.id);
-                    game.effects.push((1013, 0.34));
+                    work.drawer.open = !work.drawer.open;
+                    game.effects.push((1017,0.28));
                 }
-            } else if prep {
-                let ray = Ray3d::new(ray.origin - work.bench(room).prep_offset, ray.direction);
-                let slip = plane(ray, physics::SLIP.top.y).is_some_and(|p| physics::SLIP.contains(p));
-                let mark = plane(ray, physics::TRAY.top.y).and_then(|p| {
-                    (0..4).find(|&i| work.bench(room).free(i) && physics::slot(i).distance(p) <= 0.059)
-                });
-                if slip || mark.is_some() { work.hint = "ORDER"; }
-                if click {
-                    if slip || mark.is_some() { game.effects.push((401, 0.38)); }
-                    work.order = match work.order {
-                        None if slip => Some(0),
-                        Some(_) if slip || work.order == mark => None,
-                        _ => mark,
-                    };
-                    work.notice.1 = 0.;
+            } else {
+                let found = hit_tool(bench,ray,patient).map(|tool| tool.id)
+                    .or_else(|| if prep { work.drawer.pick(local,room,bench) } else { None });
+                if let Some(id) = found {
+                    let free = bench.has(id) || work.loaned.contains(&id);
+                    work.hint = id.name();
+                    if prep {
+                        work.hover_tool = Some((id, if free { 0 } else { id.quote(work.career(game)).cost }));
+                    }
+                    if click {
+                        match work.take_tool(game,id) {
+                            Ok(()) => {
+                                work.notice.1 = 0.;
+                                work.hover_tool = None;
+                                game.effects.push((1013,0.34));
+                            }
+                            Err(reason) => {
+                                work.notice = (reason,1.1);
+                                if reason=="LOW CASH" { work.cash_flash = (AMBER,0.3); }
+                            }
+                        }
+                    }
+                } else if prep {
+                    work.hint = if work.drawer.open { "DRAG A TOOL   /   HOLD AND PRESS T TO CARRY" }
+                        else { "STERILE TRAY   /   PULL THE LEFT HANDLE FOR CHEAP TOOLS" };
                 }
             }
         }
@@ -736,7 +729,7 @@ fn interact(
 fn sync_models(
     work: Res<Workspace>, rig: Res<Rig>,
     mut models: Query<(&tools::Model, &mut Visibility, &mut Transform)>,
-    mut marks: Query<(&tools::Mark, &mut Visibility), Without<tools::Model>>,
+    mut drawers: Query<(&tools::DrawerModel, &mut Transform), (Without<tools::Model>,Without<scene::PropModel>)>,
     mut props: Query<(&scene::PropModel, &mut Transform), Without<tools::Model>>,
 ) {
     for (model, mut pose) in &mut props {
@@ -759,13 +752,17 @@ fn sync_models(
             }
             pose.set_if_neq(Transform::from_translation(p).with_rotation(q));
             visibility.set_if_neq(Visibility::Inherited);
+        } else if let Some(p) = work.drawer.source(model.0) {
+            pose.set_if_neq(Transform::from_translation(p+bench.prep_offset));
+            visibility.set_if_neq(Visibility::Inherited);
         } else {
             visibility.set_if_neq(Visibility::Hidden);
         }
     }
-    for (mark, mut visibility) in &mut marks {
-        if mark.1 != rig.room { continue; }
-        visibility.set_if_neq(if work.bench(mark.1).free(mark.0) { Visibility::Inherited } else { Visibility::Hidden });
+    for (drawer, mut pose) in &mut drawers {
+        if drawer.0 == rig.room {
+            pose.set_if_neq(Transform::from_translation(work.drawer.position()));
+        }
     }
 }
 
@@ -774,6 +771,46 @@ mod tests {
     use super::*;
     use crate::stock::Supply;
     use tools::ToolTier;
+
+    #[test]
+    fn drawer_sources_are_reachable_and_charge_only_on_first_lift() {
+        let mut game = Game::new(None);
+        let mut work = Workspace::default();
+        work.enter(&game);
+        let starting = work.career(&game).cash;
+        for (room,id) in [(Room3d::Op,ToolId::Pliers),
+            (Room3d::Exam,ToolId::Diagnostic(exam::DiagToolId::Tube))] {
+            let from_above = |p| Ray3d::new(p+Vec3::Y,Dir3::NEG_Y);
+            assert!(work.drawer.source(id).is_none());
+            assert!(work.drawer.handle(from_above(work.drawer.position()-Vec3::X*0.21)));
+            let closed = work.drawer.position();
+            work.drawer.open=true;
+            work.drawer.tick(0.1);
+            let midway = work.drawer.position();
+            work.drawer.tick(0.5);
+            assert!(closed.x>midway.x && midway.x>work.drawer.position().x);
+            let ray = from_above(work.drawer.source(id).unwrap());
+            assert_eq!(work.drawer.pick(ray,room,work.bench(room)),Some(id));
+            let before = work.career(&game).cash;
+            let price = id.quote(work.career(&game)).cost;
+            work.take_tool(&mut game,id).unwrap();
+            assert!(!work.drawer.open);
+            let held = work.bench(room).in_hand().unwrap().1 - work.bench(room).prep_offset;
+            assert!(held.xz().distance(work.drawer.source(id).unwrap().xz()) < 0.0001);
+            work.drawer.tick(0.5);
+            assert_eq!(work.drawer.position(),closed);
+            assert_eq!(work.drawer.pick(ray,room,work.bench(room)),None);
+            work.bench_mut(room).release();
+            assert!(work.bench(room).prep().contains(work.bench(room).poses().next().unwrap().1));
+            work.take_tool(&mut game,id).unwrap();
+            work.bench_mut(room).release();
+            assert_eq!(work.career(&game).cash,before-price);
+        }
+        assert_eq!(game.c.cash,starting);
+        work.preview.as_mut().unwrap().cash=0;
+        assert_eq!(work.take_tool(&mut game,ToolId::Clamp),Err("LOW CASH"));
+        assert!(!work.bench.has(ToolId::Clamp));
+    }
 
     #[test]
     fn purchase_is_atomic_and_does_not_checkpoint_the_patient() {
@@ -863,8 +900,15 @@ mod tests {
         work.case.exam.kind = work.case.record.true_kind;
         work.case.exam.zone = work.case.record.true_zone;
         work.case.submit();
-        work.issue_kit(&game);
-        assert!(work.case.kit().all(|id| work.bench.has(id) && id.tier() != ToolTier::Proper));
+        let initial = game.c.clone();
+        work.issue_kit();
+        for id in work.case.kit().collect::<Vec<_>>() {
+            assert_ne!(id.tier(), ToolTier::Proper);
+            work.take_tool(&mut game,id).unwrap();
+            assert!(work.bench.has(id));
+            work.bench.release();
+        }
+        assert_eq!(game.c,initial);
         assert_eq!(work.case.record.chart, chart);
         assert_eq!(work.case.record.decisions, draft);
         let before = game.c.clone();
