@@ -2,9 +2,6 @@
 use bevy::prelude::*;
 use super::{camera::Station, rooms::Room, scene::Highlight, CHARCOAL, TEAL};
 
-const KEY_LM: f32 = 98_000.;
-const BOUNCE_LM: f32 = 4_300.;
-const BOUNCE_POS: Vec3 = Vec3::new(0.84, 1.94, -0.46);
 const DOORS: [(Station, f32); 2] = [(Station::OpDoor, -1.60), (Station::Storage, 1.60)];
 
 const EXAM_SIGN: Vec3 = Vec3::new(0., 1.77, -1.08);
@@ -23,7 +20,7 @@ pub(super) fn spawn(
 ) {
     let cube = meshes.add(Cuboid::default());
     let mut matte = |base_color| materials.add(StandardMaterial {
-        base_color, perceptual_roughness: 0.94, ..default()
+        base_color, perceptual_roughness: if base_color == Color::srgb_u8(124,130,132) { 0.78 } else { 0.94 }, ..default()
     });
     let plaster = matte(Color::srgb_u8(165, 151, 138));
     let floor = matte(Color::srgb_u8(130, 126, 120));
@@ -102,13 +99,4 @@ pub(super) fn spawn(
     for (station, entity, material) in targets {
         commands.entity(entity).insert(Highlight::new(station, material, materials));
     }
-    super::rooms::bounce(commands, room.lights, BOUNCE_POS, BOUNCE_LM);
-    commands.spawn((
-        ChildOf(room.lights),
-        SpotLight {
-            color: Color::srgb_u8(255,249,236), intensity: KEY_LM, range: 6.,
-            shadow_maps_enabled: true, inner_angle: 0.42, outer_angle: 1.13, ..default()
-        },
-        Transform::from_xyz(-0.32,2.52,1.40).looking_at(vec3(0.,0.9,-0.35), Dir3::Y),
-    ));
 }

@@ -211,7 +211,7 @@ impl PatientSockets {
 // One finite palette and primitive set for both rooms, including rerolls.
 #[derive(Resource)]
 pub(super) struct Kit {
-    cube: Handle<Mesh>,
+    pub cube: Handle<Mesh>,
     round: Handle<Mesh>,
     pub ring: Handle<Mesh>,
     colors: std::collections::HashMap<u32, Handle<StandardMaterial>>,
@@ -222,7 +222,7 @@ impl Kit {
         let colors = SKIN_TONES.iter().chain(HAIR_COLORS).chain(GOWN_COLORS)
             .chain(&[0x17191c, 0xe7ecea]).map(|&rgb| {
                 let base_color = Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
-                (rgb, materials.add(StandardMaterial { base_color, perceptual_roughness: 0.94, ..default() }))
+                (rgb, materials.add(StandardMaterial { base_color, perceptual_roughness: 0.83, ..default() }))
             }).collect();
         Self {
             cube: meshes.add(Cuboid::default()),
@@ -255,8 +255,10 @@ impl Model<'_, '_, '_> {
     fn piece(&mut self, parent: Entity, p: Vec3, size: Vec3, mat: Handle<StandardMaterial>,
         round: bool, roll: f32) {
         let mesh = if round { &self.round } else { &self.cube };
-        self.commands.spawn((ChildOf(parent), Mesh3d(mesh.clone()), MeshMaterial3d(mat),
+        let mut piece = self.commands.spawn((ChildOf(parent), Mesh3d(mesh.clone()), MeshMaterial3d(mat),
             Transform::from_translation(p).with_scale(size).with_rotation(Quat::from_rotation_y(roll))));
+        // The enclosing body already casts the silhouette for trims, eyes and wristbands.
+        if size.min_element() < 0.028 { piece.insert(bevy::light::NotShadowCaster); }
     }
     fn hair(&mut self, parent: Entity, h: Vec3, p: Vec3, size: Vec3, roll: f32) {
         self.piece(parent, h * p, h * size, self.hair.clone(), false, roll);
@@ -285,12 +287,79 @@ fn messy(m: &mut Model, parent: Entity, h: Vec3) {
     }
 }
 
-fn face(m: &mut Model, parent: Entity, h: Vec3, a: &PatientAppearance) {
+const BREATHS_MIN: f32 = 12.;
+const BREATHS_MAX: f32 = 16.;
+const CHEST_RISE: f32 = 0.007;
+const BLINK_MIN: f32 = 3.;
+const BLINK_MAX: f32 = 6.;
+const BLINK_LENGTH: f32 = 0.14;
+
+#[derive(Component)]
+pub(super) struct Motion;
+
+#[derive(Component)]
+pub(super) struct Breath {
+    elapsed: f32,
+    room: super::Room3d,
+}
+
+#[derive(Component)]
+pub(super) struct Lid {
+    room: super::Room3d,
+    width: f32,
+}
+
+fn motion(seconds: f32, seed: u64, severity: i32) -> (f32,f32) {
+    let mut dice = Dice(seed ^ 0x31b5_4fa2);
+    let phase = (dice.next()%1000) as f32 * 0.001;
+    let rate = BREATHS_MIN + (BREATHS_MAX-BREATHS_MIN)*(severity.clamp(1,5)-1) as f32/4.;
+    let angle = std::f32::consts::TAU*(seconds*rate/60. + phase);
+    let rise = CHEST_RISE * (0.5-0.5*angle.cos());
+    let period = BLINK_MIN + (BLINK_MAX-BLINK_MIN)*(dice.next()%1001) as f32*0.001;
+    let t = (seconds + phase*period) % period / BLINK_LENGTH;
+    (rise,(t.min(1.-t)*3.5).clamp(0.,1.))
+}
+
+// Only move visual children. Contact geometry and the camera anchor stay stationary.
+pub(super) fn animate(time: Res<Time>, rig: Res<super::Rig>, work: Res<super::Workspace>,
+    mut chests: Query<(&mut Breath,&mut Transform)>,
+    mut lids: Query<(&Lid,&mut Transform,&mut Visibility),Without<Breath>>,
+    mut sample: Local<Option<(super::Room3d,u64,u32)>>) {
+    if !matches!(rig.station,super::Station::Overview|super::Station::Patient) || rig.room==super::Room3d::Office {
+        return;
+    }
+    let Some((mut clock,mut chest)) = chests.iter_mut().find(|(b,_)| b.room==rig.room) else { return };
+    let r = &work.case.record;
+    clock.elapsed += time.delta_secs();
+    let (rise,closed) = motion(clock.elapsed,r.seed,r.chart.severity);
+    // Coalesce sub-pixel breathing with live waveform frames. Blinks have their own short envelope.
+    let key = (rig.room,r.seed,super::displays::tick(&time));
+    if *sample != Some(key) {
+        *sample = Some(key);
+        let y = (rise*1000.).round()*0.001;
+        if chest.translation.y != y { chest.translation.y = y; }
+    }
+    for (lid,mut pose,mut visible) in &mut lids {
+        if lid.room != rig.room { continue; }
+        visible.set_if_neq(if closed>0. { Visibility::Inherited } else { Visibility::Hidden });
+        if closed>0. {
+            pose.scale.x = lid.width*closed;
+            pose.translation.x = -lid.width*0.25 - lid.width*(1.-closed)*0.5;
+        }
+    }
+}
+
+fn face(m: &mut Model, parent: Entity, h: Vec3, a: &PatientAppearance, room: super::Room3d) {
     m.piece(parent, Vec3::ZERO, h * 2., m.skin.clone(), true, 0.);
     for side in [-1., 1.] {
         m.piece(parent, h * vec3(0.08, 0., side * 0.96), h * vec3(0.45,0.36,0.30), m.skin.clone(), true, 0.);
         m.piece(parent, h * vec3(-0.08,0.91,side*0.35), h * vec3(0.29,0.105,0.32), m.linen.clone(), false, 0.);
         m.piece(parent, h * vec3(-0.064,0.98,side*0.35), h * vec3(0.14,0.04,0.11), m.ink.clone(), false, 0.);
+        let width = h.x*0.32;
+        m.commands.spawn((ChildOf(parent), Motion, Lid { room, width }, Visibility::Hidden,
+            bevy::light::NotShadowCaster, Mesh3d(m.cube.clone()), MeshMaterial3d(m.skin.clone()),
+            Transform::from_translation(h*vec3(-0.08,1.008,side*0.35))
+                .with_scale(vec3(width,h.y*0.012,h.z*0.34))));
         m.piece(parent, h * vec3(-0.30,0.91,side*0.36), h * vec3(0.065,0.07,0.38), m.hair.clone(), false, side*0.18);
     }
     m.piece(parent, h * vec3(0.14,1.,0.), h * vec3(0.27,0.33,0.22), m.skin.clone(), false, 0.);
@@ -336,17 +405,19 @@ pub(super) fn spawn_patient_rig(
     };
     let t = plan.torso;
     let torso = m.joint(root, t.center, "TorsoPivot");
-    m.piece(torso, Vec3::ZERO, t.half * 2., m.gown.clone(), false, 0.);
+    let chest = m.joint(torso,Vec3::ZERO,"BreathPivot");
+    m.commands.entity(chest).insert((Motion,Breath { elapsed: 0., room }));
+    m.piece(chest, Vec3::ZERO, t.half * 2., m.gown.clone(), false, 0.);
     for side in [-1., 1.] {
-        m.piece(torso, vec3(-t.half.x+0.053,t.half.y,0.047*side),
+        m.piece(chest, vec3(-t.half.x+0.053,t.half.y,0.047*side),
             vec3(0.132,0.009,0.023), m.linen.clone(), false, side*0.67);
     }
-    m.piece(torso, vec3(t.half.x-0.032,t.half.y,0.), vec3(0.032,0.009,t.half.z*2.),
+    m.piece(chest, vec3(t.half.x-0.032,t.half.y,0.), vec3(0.032,0.009,t.half.z*2.),
         m.linen.clone(), false, 0.);
     let neck = vec3(-t.half.x-a.neck_len*0.5,plan.head.half.y.min(t.half.y)-t.half.y,0.);
     m.piece(torso, neck, vec3(a.neck_len+0.082,0.09,0.10), m.skin.clone(), false, 0.);
     let head = m.joint(torso, plan.head.center - t.center, "HeadPivot");
-    face(&mut m, head, plan.head.half, a);
+    face(&mut m, head, plan.head.half, a, room);
     let arms = [(plan.arms[0], "LeftArmPivot"), (plan.arms[1], "RightArmPivot")].map(|(arm, name)| {
         let h = arm.half;
         let pivot = m.joint(torso, arm.center - t.center, name);
@@ -381,7 +452,7 @@ pub(super) fn spawn_patient_rig(
     });
     bench.support_patient(surface, [t, plan.head, plan.arms[0], plan.arms[1], plan.legs[0], plan.legs[1]]
         .map(|part| (part.center, part.half)));
-    let sockets = plan.sockets(torso, arms, legs, surface, a);
+    let sockets = plan.sockets(chest, arms, legs, surface, a);
     m.commands.entity(root).insert(sockets.clone());
     sockets
 }
@@ -389,6 +460,32 @@ pub(super) fn spawn_patient_rig(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn breath_and_blink_stay_bounded() {
+        for seed in 0..16 {
+            let mut last = None;
+            let mut shut = 0;
+            let mut count = 0;
+            for step in 0..1800 {
+                let t = step as f32*0.01;
+                let (y,blink) = motion(t,seed,1+(seed%5) as i32);
+                assert!((0.0..=CHEST_RISE).contains(&y) && (0.0..=1.).contains(&blink));
+                if blink>0. {
+                    if shut==0 {
+                        if let Some(prev) = last { assert!((299..=601).contains(&(step-prev))); }
+                        last = Some(step);
+                        count+=1;
+                    }
+                    shut+=1;
+                } else if shut>0 {
+                    if count>1 { assert!((12..=16).contains(&shut)); }
+                    shut=0;
+                }
+            }
+            assert!(count>=3);
+        }
+    }
+
     #[test]
     fn repeatable_but_varied() {
         let mut quirks = std::collections::BTreeSet::new();

@@ -4,6 +4,7 @@ mod chart;
 mod displays;
 mod exam;
 mod fx;
+mod lighting;
 mod office;
 mod patient;
 mod physics;
@@ -20,8 +21,8 @@ use bevy::{
     light::{DirectionalLightShadowMap, ShadowFilteringMethod, cluster::{ClusterConfig, GlobalClusterSettings}},
     prelude::*,
     ecs::schedule::ScheduleLabel,
-    core_pipeline::schedule::Core3d,
-    render::{ExtractSchedule, MainWorld, RenderApp, camera::CameraRenderGraph,
+    core_pipeline::schedule::{Core3d, RootNonCameraView},
+    render::{ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems, camera::{CameraRenderGraph, ExtractedCamera},
         render_resource::{PipelineCache, TextureFormat}},
     window::WindowResized,
 };
@@ -37,6 +38,19 @@ const AMBER: Color = Color::srgb_u8(0xc9, 0x8b, 0x32);
 const CHARCOAL: Color = Color::srgb_u8(0x0e, 0x13, 0x14);
 
 pub struct OpRoomPlugin;
+
+const UNLIMITED_CASH: bool = true;
+
+fn fund_build(mut clinic: ResMut<Clinic>, mut work: ResMut<Workspace>) {
+    if !UNLIMITED_CASH { return; }
+    if clinic.game.c.needs_refill() { clinic.game.c.refill_cash(); }
+    if clinic.game.checkpoint.as_ref().is_some_and(Career::needs_refill) {
+        clinic.game.checkpoint.as_mut().unwrap().refill_cash();
+    }
+    if work.preview.as_ref().is_some_and(Career::needs_refill) {
+        work.preview.as_mut().unwrap().refill_cash();
+    }
+}
 
 #[derive(Component)]
 pub struct GameCamera;
@@ -75,9 +89,14 @@ impl Plugin for OpRoomPlugin {
         app.world().resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>()
             .insert_asset("assets/models/OPSaal.glb".into(), std::path::Path::new("models/OPSaal.glb"),
                 &include_bytes!("../../assets/models/OPSaal.glb")[..]);
-        app.sub_app_mut(RenderApp).init_schedule(ReuseFrame).add_systems(ExtractSchedule,
+        app.sub_app_mut(RenderApp).init_schedule(ReuseFrame)
+            .add_systems(Render, reuse_shadow_views.in_set(RenderSystems::PrepareViews))
+            .add_systems(ExtractSchedule,
             |mut main: ResMut<MainWorld>, pipelines: Res<PipelineCache>| {
-                main.resource_mut::<Warmup>().busy = pipelines.waiting_pipelines().next().is_some();
+                let pending = pipelines.waiting_pipelines().count();
+                let mut warm = main.resource_mut::<Warmup>();
+                warm.finished = pending < warm.pending;
+                warm.pending = pending;
             });
         app.init_resource::<Warmup>()
             .init_resource::<Mode>()
@@ -87,13 +106,14 @@ impl Plugin for OpRoomPlugin {
             .init_resource::<Rig>()
             .init_resource::<Workspace>()
             .init_resource::<scene::TablePlacement>()
-            .insert_resource(DirectionalLightShadowMap { size: 512 })
+            .insert_resource(DirectionalLightShadowMap { size: lighting::SHADOW_SIZE })
             .add_systems(Startup, setup)
-            .add_systems(PreUpdate, switch.after(InputSystems))
-            .add_systems(Update, (resize, ui::resize))
+            .add_systems(PreUpdate, (switch, fund_build).chain().after(InputSystems))
+            .add_systems(Update, (resize, ui::resize, lighting::sync_room_lighting.before(camera::navigate)))
             .add_systems(Update, (camera::navigate,
-                (cases::prepare, interact, sync_models, ui::clipboard, ui::accounts, ui::update).chain().run_if(playing),
-                fx::sync, fx::upload, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
+                (cases::prepare, interact, sync_models, patient::animate, ui::clipboard, ui::accounts, ui::update).chain().run_if(playing),
+                (fx::sync, fx::upload).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
+                displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
         app.add_systems(Update, ui::fps.run_if(playing));
         #[cfg(debug_assertions)]
@@ -128,8 +148,12 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
     // Give each pixel the active room’s short CPU light list.
     clusters.gpu_clustering = None;
     let rooms = Rooms::spawn(&mut commands);
-    commands.insert_resource(patient::Kit::new(&mut meshes, &mut materials));
-    commands.insert_resource(fx::Kit::new(&mut meshes, &mut materials, &mut images));
+    let lights = lighting::RoomLightRig::spawn(&mut commands);
+    commands.insert_resource(lights);
+    let patient = patient::Kit::new(&mut meshes, &mut materials);
+    tools::furnish(&mut commands, &rooms, patient.cube.clone(), &mut meshes, &mut materials);
+    commands.insert_resource(fx::Kit::new(&mut meshes, &mut materials, &mut images, patient.cube.clone()));
+    commands.insert_resource(patient);
     displays::spawn_marks(&mut commands, rooms.get(Room3d::Op).root, &mut meshes, &mut materials, &mut images);
     office::spawn(&mut commands, rooms.get(Room3d::Office), &mut meshes, &mut materials, &mut images);
     let vitals = exam::spawn(&mut commands, &assets, rooms.get(Room3d::Exam),
@@ -148,11 +172,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
         Tonemapping::None,
         DebandDither::Disabled,
         ShadowFilteringMethod::Hardware2x2,
-        AmbientLight {
-            color: Color::srgb_u8(204, 216, 225),
-            brightness: 475.,
-            ..default()
-        },
+        AmbientLight::default(),
         camera::overview(viewport(window.size()).size()),
     ));
 
@@ -190,9 +210,23 @@ fn resize(
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 struct ReuseFrame;
 
+// In Bevy 0.20 spots are auxiliary root views with their own Core3d schedule.
+// Skip those draws only when every 3D camera reuses the already shaded image.
+// prepare_lights supplies a fresh Core3d root at CreateViews on every real draw.
+fn reuse_shadow_views(cameras: Query<&ExtractedCamera>,
+    mut shadows: Query<&mut RootNonCameraView, With<bevy::pbr::ShadowView>>) {
+    let reuse = ReuseFrame.intern();
+    if cameras.iter().any(|c| c.schedule == reuse) && !cameras.iter().any(|c| c.schedule == Core3d.intern()) {
+        for mut root in &mut shadows {
+            if root.0 == Core3d.intern() { root.0 = reuse; }
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 struct Warmup {
-    busy: bool,
+    pending: usize,
+    finished: bool,
     ready: bool,
     settled: u8,
 }
@@ -206,17 +240,18 @@ fn cache_view(
     screens: Query<(), (Changed<displays::Screen>, With<Mesh3d>)>,
     dirty: Query<(), (
         Or<(With<scene::Highlight>, With<tools::Model>, With<tools::DrawerModel>, With<scene::Table>,
-            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<fx::Layer>)>,
+            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>)>,
         Or<(Changed<Transform>, Changed<Visibility>, Changed<MeshMaterial3d<StandardMaterial>>, Changed<fx::Layer>)>,
     )>,
     mut resized: MessageReader<WindowResized>,
 ) {
     if !warm.ready {
-        warm.settled = if warm.busy || table.is_empty() { 0 } else { warm.settled+1 };
+        warm.settled = if warm.pending != 0 || table.is_empty() { 0 } else { warm.settled+1 };
         warm.ready = warm.settled >= 4 || time.elapsed_secs() >= 20.;
     }
     let resized = resized.read().last().is_some();
-    if warm.busy || !warm.ready || resized || mode.is_changed() || *previous != Some(rig.room) {
+    // Pending shaders do not change the image. Redraw as their pipelines become available.
+    if warm.finished || !warm.ready || resized || mode.is_changed() || *previous != Some(rig.room) {
         *settle = 4;
         *previous = Some(rig.room);
     }
@@ -720,7 +755,8 @@ fn interact(
         work.notice = (if work.case.done() { work.case.record.case_kind } else { "STEP COMPLETE" }, 0.75);
     }
     if work.case.done() { work.settle(game); }
-    if work.hint.is_empty() && rig.locked() && (rig.zoomed() || work.case.exam.submitted)
+    if work.hint.is_empty() && rig.locked() && rig.station != Station::Diagnostics
+        && (rig.zoomed() || work.case.exam.submitted)
         && work.bench.held().is_none() && work.case.record.receipt.is_none() {
         work.hint = work.case.hint(None);
     }

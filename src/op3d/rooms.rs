@@ -13,21 +13,19 @@ pub(super) enum Room3d {
 pub(super) struct Room {
     pub kind: Room3d,
     pub root: Entity,
-    pub lights: Entity,
 }
 
 #[derive(Resource)]
 pub(super) struct Rooms {
     rooms: [Room; 3],
-    current: Option<Room3d>,
+    pub current: Option<Room3d>,
 }
 
 impl Rooms {
     pub fn spawn(commands: &mut Commands) -> Self {
         let rooms = [Room3d::Op, Room3d::Office, Room3d::Exam].map(|kind| {
             let root = commands.spawn((Transform::default(), Visibility::Hidden)).id();
-            let lights = commands.spawn((ChildOf(root), Transform::default(), Visibility::Hidden)).id();
-            Room { kind, root, lights }
+            Room { kind, root }
         });
         Self { rooms, current: None }
     }
@@ -42,7 +40,6 @@ impl Rooms {
             if Some(room.kind) != self.current && Some(room.kind) != selected { continue; }
             let visible = if Some(room.kind) == selected { Visibility::Inherited } else { Visibility::Hidden };
             commands.entity(room.root).insert(visible);
-            commands.entity(room.lights).insert(visible);
         }
         self.current = selected;
     }
@@ -101,12 +98,4 @@ impl Panel {
         }
         work.enter(game);
     }
-}
-
-// Room-local fill, outside the shadow budget. Visibility follows just the
-// lights parent, exactly like the shadowed ceiling pools.
-pub(super) fn bounce(commands: &mut Commands, parent: Entity, position: Vec3, intensity: f32) {
-    commands.spawn((ChildOf(parent), PointLight {
-        color: Color::srgb_u8(206,221,229), intensity, range: 3.8, ..default()
-    }, Transform::from_translation(position)));
 }

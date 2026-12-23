@@ -19,6 +19,8 @@ pub struct Career {
     pub day: i32,
     pub cases: i32,
     pub cash: i32,
+    // Build-only funding. Keep the checkpoint balance separate from the refill.
+    unfunded_cash: Option<i32>,
     pub rep: i32,
     pub heat: i32,
     pub care: bool,
@@ -52,6 +54,17 @@ pub struct Career {
 }
 
 impl Career {
+    pub fn needs_refill(&self) -> bool {
+        self.unfunded_cash.is_none() || self.cash != Self::BUILD_CASH
+    }
+
+    const BUILD_CASH: i32 = 99_999;
+
+    pub fn refill_cash(&mut self) {
+        self.unfunded_cash.get_or_insert(self.cash);
+        self.cash = Self::BUILD_CASH;
+    }
+
     pub fn new(hard: bool) -> Self {
         Self {
             hard,
@@ -64,6 +77,7 @@ impl Career {
             day: 1,
             cases: 0,
             cash: if hard { 110 } else { 165 },
+            unfunded_cash: None,
             rep: 65,
             heat: 0,
             care: true,
@@ -353,7 +367,7 @@ impl Career {
             self.hard as i32,
             self.day,
             self.cases,
-            self.cash,
+            self.unfunded_cash.unwrap_or(self.cash),
             self.rep,
             self.heat,
             self.care as i32,
@@ -510,6 +524,7 @@ impl Career {
             day: v[1],
             cases: v[2],
             cash: v[3],
+            unfunded_cash: None,
             rep: v[4],
             heat: v[5],
             care: v[6] != 0,
@@ -556,4 +571,17 @@ impl Career {
         }
         fs::rename(temp, path)
     }
+}
+
+#[test]
+fn build_cash_refills_without_changing_checkpoint_balance() {
+    let mut c = Career::new(false);
+    c.cash = 3;
+    c.refill_cash();
+    c.spend(500);
+    assert!(c.needs_refill());
+    c.refill_cash();
+    assert!(!c.needs_refill());
+    assert_eq!(c.cash, 99_999);
+    assert_eq!(Career::parse(&c.encode()).unwrap().cash, 3);
 }

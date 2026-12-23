@@ -8,14 +8,11 @@ use bevy::{
     world_serialization::WorldInstanceReady,
 };
 
-use super::{CHARCOAL, Room3d, Rooms, TEAL, camera::{PREP, Rig, Station, XRAY}, physics::FLOOR_PROPS};
+use super::{CHARCOAL, Room3d, TEAL, camera::{Rig, Station, XRAY}, physics::FLOOR_PROPS};
 
 use super::displays::{Display, screen};
 
-const KEY_LM: f32 = 54_000.;
-const BOUNCE_LM: f32 = 5_200.;
-const BOUNCE_POS: Vec3 = Vec3::new(0., 1.86, -0.91);
-const PAD: Color = Color::srgb_u8(57, 64, 70);
+const PAD: Color = Color::srgb_u8(62, 70, 77);
 
 const OP_TABLE_OFFSET: Vec3 = Vec3::ZERO;
 const OP_TABLE_SCALE: f32 = 0.30;
@@ -148,7 +145,6 @@ fn assemble(
     children: Query<&Children>,
     names: Query<&Name>,
     transforms: TransformHelper,
-    rooms: Res<Rooms>,
     #[cfg(debug_assertions)] geometry: Query<&Mesh3d>,
     pieces: Query<(&ChildOf, &Aabb, &MeshMaterial3d<StandardMaterial>, Option<&GltfMaterialName>)>,
     placement: Res<TablePlacement>,
@@ -157,7 +153,6 @@ fn assemble(
     mut images: ResMut<Assets<Image>>,
 ) {
     let room = ready.entity;
-    let lights = rooms.get(Room3d::Op).lights;
     #[cfg(debug_assertions)]
     {
         let mut count = 0;
@@ -184,7 +179,6 @@ fn assemble(
     }
     let mut table = Parts::new();
     let mut table_tops = Vec::new();
-    let mut prep = Parts::new();
     let mut stool = Parts::new();
     let mut cart = Parts::new();
     let mut monitors = Vec::new();
@@ -215,6 +209,7 @@ fn assemble(
             table_tops.push((mesh,center.y+half.y));
             &mut table
         } else if center.y > 6. {
+            commands.entity(mesh).insert(bevy::light::NotShadowCaster);
             &mut lamps[usize::from(center.z < 0.)]
         } else if center.z < -4.5 {
             if surface == "Monitorfläche" {
@@ -223,32 +218,43 @@ fn assemble(
             }
             &mut cart
         } else if center.z > 0. {
-            &mut prep
+            // The fitted cabinet replaces the old floor-length cloth and its frame.
+            commands.entity(node).despawn();
+            continue;
         } else {
             &mut stool
         };
+        // Small fasteners and spokes sit inside the larger prop shadow.
+        if half.max_element()*MODEL_UNIT < 0.062 {
+            commands.entity(mesh).insert(bevy::light::NotShadowCaster);
+        }
         group.add(node, center, half);
 
         if let Some(mut source) = materials.get_mut(&material.0) {
             match surface {
                 "OP-Tisch_Polster" => {
                     source.base_color = PAD;
-                    source.perceptual_roughness = 0.96;
+                    source.perceptual_roughness = 0.68;
                     source.metallic = 0.;
                 }
                 "BlauesOPTuch" => {
                     source.base_color = TEAL;
-                    source.perceptual_roughness = 0.96;
+                    source.perceptual_roughness = 0.92;
                 }
-                "Klinisch_Weiss" => source.base_color = Color::srgb_u8(156, 161, 163),
-                "Klinisch_HellBlau" => source.base_color = Color::srgb_u8(124, 130, 132),
-                "OP-Metall" => source.metallic = 0.55,
+                "Klinisch_Weiss" | "Klinisch_HellBlau" => {
+                    source.base_color = if surface=="Klinisch_Weiss" { Color::srgb_u8(156,161,163) }
+                        else { Color::srgb_u8(124,130,132) };
+                    source.perceptual_roughness = 0.78;
+                }
+                "OP-Metall" => {
+                    source.metallic = 0.38;
+                    source.perceptual_roughness = 0.42;
+                }
                 _ => {}
             }
         }
         let station = match surface {
             "OP-Tisch_Polster" if is_table => Station::Patient,
-            "BlauesOPTuch" => Station::PrepTable,
             _ => continue,
         };
         commands.entity(mesh).insert(Highlight::new(station, &material.0, &mut materials));
@@ -273,10 +279,18 @@ fn assemble(
 
     let prop = |at, yaw| Transform::from_translation(at)
         .with_rotation(Quat::from_rotation_y(yaw)).with_scale(Vec3::splat(MODEL_UNIT));
-    prep.mount(&mut commands, room, prop(PREP, -FRAC_PI_2), prep.base());
     let base = stool.mount(&mut commands, room, prop(FLOOR_PROPS[0].spawn, -FRAC_PI_2), stool.base());
     commands.entity(base).insert(PropModel(0, Room3d::Op));
     let cart_root = cart.mount(&mut commands, room, prop(Vec3::new(1.63, 0., -0.07), CART_YAW), cart.base());
+    // Tight matte contact footprints share the prop transform, including a rolling stool.
+    let footprint = meshes.add(Cylinder::new(0.5,1.).mesh().resolution(12));
+    let contact = materials.add(StandardMaterial { base_color: Color::srgb_u8(63,68,68),
+        perceptual_roughness: 0.95, ..default() });
+    for (owner,w,d) in [(root,0.92,1.14),(base,0.74,0.68),(cart_root,0.92,0.78)] {
+        commands.spawn((ChildOf(owner), Mesh3d(footprint.clone()), MeshMaterial3d(contact.clone()),
+            Transform::from_xyz(0.,0.002/MODEL_UNIT,0.).with_scale(vec3(w,0.003,d)/MODEL_UNIT),
+            bevy::light::NotShadowCaster));
+    }
     for (center, half) in monitors {
         let display = if center.x > cart.base().x { Display::Signal } else { Display::Status };
         let face = Transform::from_translation(center - cart.base() + MONITOR_FACE_OFFSET)
@@ -285,7 +299,6 @@ fn assemble(
             &mut meshes, &mut materials, &mut images);
     }
 
-    super::rooms::bounce(&mut commands, lights, BOUNCE_POS, BOUNCE_LM);
     for (lamp, side, head_z) in [(&lamps[0], -1., 0.56), (&lamps[1], 1., -2.22)] {
         let mount = Vec3::new(side * 0.62, CEILING_Y, 0.68);
         let pivot = Vec3::new(4.40, lamp.max.y, head_z);
@@ -293,7 +306,7 @@ fn assemble(
         lamp.mount(&mut commands, ceiling, prop(Vec3::ZERO, -FRAC_PI_2), pivot);
         let y = (6.575 - lamp.max.y) * MODEL_UNIT;
         commands.spawn((
-            ChildOf(ceiling),
+            ChildOf(ceiling), bevy::light::NotShadowCaster,
             Mesh3d(meshes.add(Cylinder::new(0.128, 0.012))),
             MeshMaterial3d(materials.add(StandardMaterial {
                 emissive: LinearRgba::rgb(0.72, 0.79, 0.82),
@@ -301,25 +314,8 @@ fn assemble(
             })),
             Transform::from_xyz(0., y, 0.),
         ));
-        commands.spawn((
-            ChildOf(lights),
-            SpotLight {
-                color: Color::srgb_u8(255, 249, 236),
-                intensity: KEY_LM,
-                range: 4.2,
-                shadow_maps_enabled: true,
-                shadow_depth_bias: 0.003,
-                shadow_normal_bias: 1.2,
-                inner_angle: 0.40,
-                outer_angle: 1.04,
-                ..default()
-            },
-            Transform::from_translation(mount + Vec3::Y * (y - 0.025))
-                .looking_at(Vec3::new(side * 0.91, 0.60, 0.48), Dir3::Y),
-        ));
     }
-    shell(&mut commands, room, lights, &mut meshes, &mut materials, &mut images);
-    super::tools::furnish(&mut commands, room, Room3d::Op, &mut meshes, &mut materials);
+    shell(&mut commands, room, &mut meshes, &mut materials, &mut images);
 }
 
 #[derive(Component)]
@@ -371,7 +367,6 @@ pub(super) fn highlight(
 fn shell(
     commands: &mut Commands,
     room: Entity,
-    lights: Entity,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
@@ -407,14 +402,4 @@ fn shell(
     commands.entity(bezel).insert(Highlight::new(Station::Diagnostics, &casing, materials));
     screen(commands, box_root, Display::Xray, Transform::from_xyz(0., 0., 0.016),
         vec2(1.024, 0.768), meshes, materials, images);
-    commands.spawn((
-        ChildOf(lights),
-        PointLight {
-            color: Color::srgb_u8(181, 218, 228),
-            intensity: 1_450.,
-            range: 1.15,
-            ..default()
-        },
-        Transform::from_translation(XRAY + Vec3::Z * 0.30),
-    ));
 }

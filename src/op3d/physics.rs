@@ -482,7 +482,7 @@ impl Bench {
         let mut surface = if item.patient { self.patient } else { prep };
         // A lifted drawer tool can track the cursor over the open drawer.
         if !item.patient && item.tool.id.dock() >= 4 {
-            let extra = super::tools::DRAWER_TRAVEL * 0.5;
+            let extra = super::tools::travel() * 0.5;
             surface.top.x -= extra;
             surface.half.x += extra;
         }

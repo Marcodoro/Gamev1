@@ -43,6 +43,20 @@ const CASES: &[Protocol] = &[
     Protocol { name: "COOLING AND SEAL COMPLETE", steps: &[Cool, Seal] },
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Finding {
+    NoScan,
+    Normal,
+    Affected(Kind),
+    Resolved(Kind),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Film {
+    pub zone: TreatmentZone,
+    pub finding: Finding,
+}
+
 pub(super) struct CaseRecord {
     pub seed: u64,
     pub chart: PatientChart,
@@ -67,6 +81,28 @@ pub(super) struct CaseRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn film_follows_the_last_measurement_instead_of_the_treatment_plan() {
+        let mut case = Case::first(81);
+        assert_eq!(case.film().finding,Finding::NoScan);
+        let (kind,site) = (case.record.true_kind,case.record.true_zone);
+        let other = if site==Torso { Forearm } else { Torso };
+        case.exam.kind = kind;
+        case.exam.zone = site;
+        case.submit();
+        assert_eq!(case.film(),Film { zone: site, finding: Finding::NoScan });
+        let sample = |zone| exam::Reading { id: exam::DiagToolId::Ir,zone,value:42,flag:"LOCKED" };
+        case.exam.vitals.last = Some(sample(other));
+        case.submit();
+        assert_eq!(case.film(),Film { zone: other, finding: Finding::Normal });
+        case.exam.vitals.last = Some(sample(site));
+        assert_eq!(case.film(),Film { zone: site, finding: Finding::Affected(kind) });
+        case.record.steps_done = case.record.steps_total;
+        assert_eq!(case.film().finding,Finding::Resolved(kind));
+        case.record.decisions.path = Path::Placebo;
+        assert_eq!(case.film().finding,Finding::Affected(kind));
+    }
+
     #[test]
     fn rerolls_change_name_build_and_finding() {
         let mut seed = 0;
@@ -187,6 +223,25 @@ impl Case {
         self.touching = false;
         self.click_cd = 0.;
     }
+
+    // Use the last tool contact. A signed guess alone may select anatomy but cannot reveal a finding.
+    pub fn film(&self) -> Film {
+        let r = &self.record;
+        let Some(reading) = self.exam.vitals.last else {
+            return Film { zone: self.zone(), finding: Finding::NoScan };
+        };
+        let zone = reading.zone;
+        let finding = if zone != r.true_zone {
+            Finding::Normal
+        } else if self.done() && !self.placebo() && r.diagnosis_correct {
+            Finding::Resolved(r.true_kind)
+        } else {
+            Finding::Affected(r.true_kind)
+        };
+        Film { zone, finding }
+    }
+
+    pub fn steps(&self) -> &'static [Kind] { CASES[self.protocol].steps }
 
     pub fn action(&self) -> Kind {
         CASES[self.protocol].steps[self.record.steps_done.min(self.record.steps_total - 1) as usize]
@@ -350,7 +405,7 @@ pub(super) fn prepare(
     for (entity, screen) in &screens {
         let Display::Mark(zone) = screen.display else { continue };
         let socket = sockets.get(zone);
-        let transform = Transform::from_translation(socket.local_offset + Vec3::Y * (super::fx::field_height(zone)+MARK_LIFT))
+        let transform = Transform::from_translation(socket.local_offset + Vec3::Y * (super::fx::FIELD_HEIGHT+MARK_LIFT))
             .with_rotation(Quat::from_rotation_y(socket.yaw)*Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
         commands.entity(entity).insert((ChildOf(socket.pivot), transform, Visibility::Inherited));
     }

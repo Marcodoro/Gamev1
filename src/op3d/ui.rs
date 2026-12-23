@@ -37,9 +37,10 @@ pub(super) fn feedback(
     mut controls: Query<(Ref<Interaction>, &mut BackgroundColor), Or<(With<MenuRow>,With<Button>)>>,
 ) {
     for (state, mut bg) in &mut controls {
+        if !state.is_changed() { continue; }
         let fill = match *state {
             Interaction::Pressed => {
-                if state.is_changed() { clinic.game.effects.push((401, 0.38)); }
+                clinic.game.effects.push((401, 0.38));
                 Color::srgb_u8(22, 62, 53)
             }
             Interaction::Hovered => TEAL,
@@ -536,18 +537,20 @@ pub(super) fn accounts(work: Res<Workspace>, clinic: Res<Clinic>, rig: Res<Rig>,
     if *previous == Some(key) { return; }
     *previous = Some(key);
     for (field,mut text,mut node) in &mut fields {
-        text.0 = match *field {
+        let value = match *field {
             Balance::Cash => format!("{} {} ",if preview { "PREVIEW CASH" } else { "CASH" }, c.cash),
             Balance::Due => format!("BILL DUE {due} "),
             Balance::Suspicion => format!("SUSPICION {}%",c.heat),
             Balance::Receipt => {
-                node.display = visible(receipt.is_some());
+                let display = visible(receipt.is_some());
+                if node.display != display { node.display = display; }
                 let Some(bill) = receipt else { continue };
                 let result = if bill.payout == 0 { "REFUSED" } else if bill.complaint { "COMPLAINT" } else { "PAID" };
                 let close = if c.cases == 3 { format!("BILLS PAID   FINE {}   /   ",c.fines) } else { String::new() };
                 format!("{result}   NET {:+}   /   {close}SUSPICION {}%   /   CASH {} ",bill.net(),c.heat,c.cash)
             }
         };
+        if text.0 != value { text.0 = value; }
     }
 }
 

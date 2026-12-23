@@ -73,6 +73,14 @@ const MARKS: [Spec; 2] = [
 
 // The site rectangle is 240 by 120 mm. All painting uses its local pixel coordinates.
 // Keep the cut separate from fluid so wiping never erases a closure or the cloth.
+// All lengths are in metres, relative to rigid sockets.
+const DRAPE_OVERHANG: f32 = 0.016;
+const HEM_CLEARANCE: f32 = 0.009;
+const FOOT_ALLOWANCE: f32 = 0.076;
+const COLLAR_INSET: f32 = 0.008;
+const FOLD_LIP: f32 = 0.016;
+const WINDOW_HALF: Vec2 = Vec2::new(0.120,0.060);
+const WINDOW_PADDING: f32 = 0.012;
 const WIDTH: i32 = 160;
 const HEIGHT: i32 = 80;
 const BLUE: u32 = 0x244e66;
@@ -274,20 +282,23 @@ impl SurfaceStainCanvas {
 }
 
 pub(super) fn upload(mut canvas: ResMut<SurfaceStainCanvas>, kit: Res<Kit>, time: Res<Time>,
-    mut last: Local<Option<u32>>, mut images: ResMut<Assets<Image>>, mut layers: Query<&mut Layer>) {
+    mut last: Local<Option<u32>>, mut images: ResMut<Assets<Image>>, mut layers: Query<&mut Layer>,
+    mut buffer: ResMut<super::displays::Buffer>) {
     if !canvas.dirty { return; }
-    let tick = (time.elapsed_secs()*10.) as u32;
+    let tick = super::displays::tick(&time);
     // Switching patients or selecting OFF must never show the previous layer.
     if !canvas.replaced && *last==Some(tick) { return; }
     let Ok(mut layer) = layers.single_mut() else { return };
-    let Some(mut image) = images.get_mut(&kit.image) else { return };
-    let Some(data) = image.data.as_mut() else { return };
+    let Some(current) = images.get(&kit.image).and_then(|image| image.data.as_deref()) else { return };
+    let data = &mut buffer.0[..current.len()];
     for (i,pixel) in data.chunks_exact_mut(4).enumerate() {
         pixel.copy_from_slice(&canvas.pixel(i as i32%WIDTH,i as i32/WIDTH));
     }
     canvas.dirty = false;
     canvas.replaced = false;
     *last = Some(tick);
+    if data == current { return; }
+    images.get_mut(&kit.image).unwrap().data.as_mut().unwrap().copy_from_slice(data);
     layer.set_changed();
 }
 
@@ -307,18 +318,18 @@ pub(super) struct Kit {
 }
 
 impl Kit {
-    pub fn new(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> Self {
+    pub fn new(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>, cube: Handle<Mesh>) -> Self {
         let image = super::displays::blank_image((WIDTH as u32,HEIGHT as u32),images);
         let fabric = materials.add(StandardMaterial { base_color_texture: Some(image.clone()),
-            perceptual_roughness: 0.96, ..default() });
+            perceptual_roughness: 0.92, ..default() });
         let mut matte = |rgb: u32| materials.add(StandardMaterial {
             base_color: Color::srgb_u8((rgb>>16) as u8,(rgb>>8) as u8,rgb as u8),
-            perceptual_roughness: 0.96, ..default()
+            perceptual_roughness: 0.92, ..default()
         });
         Self {
-            image, fabric, window: meshes.add(Rectangle::new(0.240,0.120)),
+            image, fabric, window: meshes.add(Rectangle::new(WINDOW_HALF.x*2.,WINDOW_HALF.y*2.)),
             blue: matte(BLUE), lip: matte(LIP),
-            cube: meshes.add(Cuboid::default()),
+            cube,
             disc: meshes.add(Cylinder::new(0.5,1.).mesh().resolution(10)),
             colors: MARKS.map(|spec| matte(spec.color)),
             ring: meshes.add(Torus::new(0.021,0.025).mesh().major_resolution(16).minor_resolution(4)),
@@ -353,8 +364,8 @@ impl Layer {
 }
 
 fn drape(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets, plate: Entity) -> Entity {
-    let mut fold = |parent, p, size, mat: &Handle<StandardMaterial>| {
-        commands.spawn((ChildOf(parent),Mesh3d(kit.cube.clone()),MeshMaterial3d(mat.clone()),
+    let fold = |commands: &mut Commands, parent: Entity, p: Vec3, size: Vec3, mat: &Handle<StandardMaterial>| {
+        commands.spawn((ChildOf(parent),bevy::light::NotShadowCaster,Mesh3d(kit.cube.clone()),MeshMaterial3d(mat.clone()),
             Transform::from_translation(p).with_scale(size))).id()
     };
     let t = sockets.torso;
@@ -362,35 +373,74 @@ fn drape(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets, plate: En
     let y = h.y+0.009;
     let cx = sockets.get(TreatmentZone::Torso).local_offset.x;
     // Four panels around a chest opening. The centre flap closes for arm procedures.
-    let x0 = cx-0.108;
-    let x1 = cx+0.108;
-    for (a,b) in [(-h.x+0.026,x0),(x1,h.x)] {
-        fold(t.pivot,vec3((a+b)*0.5,y,0.),vec3(b-a,0.008,h.z*2.),&kit.blue);
+    let opening = WINDOW_HALF-Vec2::splat(WINDOW_PADDING);
+    let collar = -h.x+COLLAR_INSET;
+    for (a,b) in [(collar,cx-opening.x),(cx+opening.x,h.x)] {
+        fold(commands,t.pivot,vec3((a+b)*0.5,y,0.),vec3(b-a,0.008,h.z*2.),&kit.blue);
     }
+    fold(commands,t.pivot,vec3(collar+FOLD_LIP,y+0.006,0.),vec3(FOLD_LIP*2.,0.008,h.z*2.),&kit.lip);
     for side in [-1.,1.] {
-        fold(t.pivot,vec3(cx,y,side*(h.z+0.049)*0.5),vec3(0.216,0.008,h.z-0.049),&kit.blue);
-        fold(t.pivot,vec3(0.014,y+0.005,side*(h.z-0.010)),vec3(h.x*2.-0.03,0.004,0.016),&kit.lip);
-        fold(t.pivot,vec3(0.014,y-0.026,side*h.z),vec3(h.x*2.-0.028,0.058,0.005),&kit.blue);
+        fold(commands,t.pivot,vec3(cx,y,side*(h.z+opening.y)*0.5),vec3(2.*opening.x,0.008,h.z-opening.y),&kit.blue);
+        fold(commands,t.pivot,vec3(0.006,y+0.005,side*(h.z-0.010)),vec3(h.x*2.-0.016,0.004,FOLD_LIP),&kit.lip);
+        fold(commands,t.pivot,vec3(0.006,y-0.026,side*h.z),vec3(h.x*2.-0.014,0.058,0.005),&kit.blue);
     }
-    let flap = fold(t.pivot,vec3(cx,y,0.),vec3(0.216,0.008,0.098),&kit.blue);
-    let thigh_y = sockets.legs.iter().map(|f| f.half.y*2.).fold(0.,f32::max);
-    let drop = (2.*h.y-thigh_y).max(0.004);
-    fold(t.pivot,vec3(h.x,y-drop*0.5,0.),vec3(0.006,drop,h.z*2.),&kit.blue);
-    for f in sockets.legs {
-        let v = f.half;
-        let width = v.z*2.+0.016;
-        fold(f.pivot,vec3(-0.032,v.y+0.008,0.),vec3(v.x*2.-0.064,0.008,width),&kit.blue);
-        fold(f.pivot,vec3(v.x-0.082,v.y+0.014,0.),vec3(0.024,0.004,width),&kit.lip);
+    let flap = fold(commands,t.pivot,vec3(cx,y,0.),vec3(2.*opening.x,0.008,2.*opening.y),&kit.blue);
+    // Both legs share a cover centred between their pivots, tucked just above the pad.
+    let leg = sockets.legs[0];
+    let v = leg.half;
+    let drop = (2.*h.y-2.*v.y).max(0.004);
+    fold(commands,t.pivot,vec3(h.x,y-drop*0.5,0.),vec3(0.008,drop+0.012,h.z*2.),&kit.blue);
+    let center = v.z+0.007;
+    let inner = center+v.z+0.005;
+    let width = inner+DRAPE_OVERHANG;
+    let start = -v.x;
+    let toe = v.x+FOOT_ALLOWANCE;
+    let ankle = v.x-0.072;
+    let cover_y = v.y+0.010;
+    let foot_y = 0.137;
+    let length = toe-start;
+    let mid = (toe+start)*0.5;
+    let bottom = -v.y+HEM_CLEARANCE;
+    fold(commands,leg.pivot,vec3((start+ankle)*0.5,cover_y,center),vec3(ankle-start,0.010,inner*2.),&kit.blue);
+    fold(commands,leg.pivot,vec3(ankle,(foot_y+cover_y)*0.5,center),
+        vec3(0.012,(foot_y-cover_y).abs()+0.008,width*2.),&kit.lip);
+    fold(commands,leg.pivot,vec3((ankle+toe)*0.5,foot_y,center),vec3(toe-ankle,0.010,width*2.),&kit.blue);
+    fold(commands,leg.pivot,vec3(toe,(foot_y+bottom)*0.5,center),vec3(0.009,foot_y-bottom,width*2.),&kit.blue);
+    for side in [-1.,1.] {
+        let edge = center+width*side;
+        // Fold down beside the calves, ending where the foot panel starts.
+        let span = width-inner;
+        let fall = cover_y-0.012;
+        commands.spawn((ChildOf(leg.pivot),bevy::light::NotShadowCaster,
+            Mesh3d(kit.cube.clone()),MeshMaterial3d(kit.blue.clone()),
+            Transform::from_xyz((start+ankle)*0.5,cover_y-fall*0.5,center+side*(inner+span*0.5))
+                .with_scale(vec3(ankle-start,0.010,span.hypot(fall)))
+                .with_rotation(Quat::from_rotation_x(side*fall.atan2(span)))));
+        fold(commands,leg.pivot,vec3(mid,(bottom+0.012)*0.5,edge),vec3(length,0.012-bottom,0.010),&kit.blue);
+        fold(commands,leg.pivot,vec3(mid,bottom,edge),vec3(length,0.012,0.012),&kit.lip);
+        fold(commands,leg.pivot,vec3((ankle+toe)*0.5,(foot_y+0.012)*0.5,edge),
+            vec3(toe-ankle,foot_y-0.012,0.010),&kit.blue);
+        fold(commands,leg.pivot,vec3((start+ankle)*0.5,cover_y+0.005,center+side*(inner-0.014)),
+            vec3(ankle-start,0.004,FOLD_LIP),&kit.lip);
+    }
+    // Separate sleeve covers preserve the arm profiles and expose the hands.
+    for arm in sockets.arms {
+        let v = arm.half;
+        let width = 2.*v.z+0.012;
+        let y = v.y+0.009;
+        fold(commands,arm.pivot,vec3(-v.x*0.17,y,0.),vec3(v.x*1.66,0.008,width),&kit.blue);
+        fold(commands,arm.pivot,vec3(v.x*0.63,y+0.004,0.),vec3(FOLD_LIP,0.004,width),&kit.lip);
         for side in [-1.,1.] {
-            fold(f.pivot,vec3(-0.032,v.y-0.022,side*width*0.5),
-                vec3(v.x*2.-0.064,0.062,0.005),&kit.blue);
+            fold(commands,arm.pivot,vec3(-v.x*0.17,y-v.y*0.65,side*width*0.5),
+                vec3(v.x*1.66,1.3*v.y,0.006),&kit.blue);
         }
     }
     // A fixed-size fenestration never inherits the limb's nonuniform scale.
+    let (w,h) = (WINDOW_HALF.x,WINDOW_HALF.y);
     for side in [-1.,1.] {
-        fold(plate,vec3(side*0.119,0.,0.),vec3(0.004,0.004,0.120),&kit.lip);
-        fold(plate,vec3(0.,0.,side*0.059),vec3(0.234,0.004,0.004),&kit.lip);
-        fold(plate,vec3(0.,-0.010,side*0.058),vec3(0.24,0.020,0.004),&kit.blue);
+        fold(commands,plate,vec3(side*(w-0.001),0.,0.),vec3(0.004,0.004,h*2.),&kit.lip);
+        fold(commands,plate,vec3(0.,0.,side*(h-0.001)),vec3(w*2.-0.006,0.004,0.004),&kit.lip);
+        fold(commands,plate,vec3(0.,-0.010,side*(h-0.002)),vec3(w*2.,0.020,0.004),&kit.blue);
     }
     commands.spawn((ChildOf(plate),Mesh3d(kit.window.clone()),MeshMaterial3d(kit.fabric.clone()),
         Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
@@ -407,7 +457,7 @@ pub(super) fn mount(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets
     let fittings = std::array::from_fn(|_| commands.spawn((ChildOf(plate), Transform::default(), Visibility::Hidden)).id());
     let mut piece = |parent, p, size, material: &Handle<StandardMaterial>, round| {
         let mesh = if round { &kit.disc } else { &kit.cube };
-        commands.spawn((ChildOf(parent), Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()),
+        commands.spawn((ChildOf(parent), bevy::light::NotShadowCaster, Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()),
             Transform::from_translation(p).with_scale(size)));
     };
     // Each fitting meets the socket face at y=0. The moving ink lies just
@@ -419,7 +469,7 @@ pub(super) fn mount(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets
     }
     piece(thermal,vec3(0.,0.001,0.),vec3(0.060,0.002,0.060),&kit.rail,true);
     piece(thermal,vec3(0.,0.0025,0.),vec3(0.052,0.001,0.052),&kit.liner,true);
-    commands.spawn((ChildOf(scan),Mesh3d(kit.ring.clone()),MeshMaterial3d(kit.rail.clone()),
+    commands.spawn((ChildOf(scan),bevy::light::NotShadowCaster,Mesh3d(kit.ring.clone()),MeshMaterial3d(kit.rail.clone()),
         Transform::from_xyz(0.,0.002,0.)));
     let mut layer = Layer { slots, marks: std::collections::VecDeque::with_capacity(MAX_MARKS_PER_PATIENT),
         persistent: 0, plan: None, plate, flap, fittings };
@@ -428,9 +478,7 @@ pub(super) fn mount(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets
     commands.entity(owner).insert(layer);
 }
 
-pub(super) fn field_height(zone: TreatmentZone) -> f32 {
-    if zone==TreatmentZone::Torso { 0.014 } else { 0.006 }
-}
+pub(super) const FIELD_HEIGHT: f32 = 0.015;
 
 pub(super) fn sync(mut commands: Commands, level: Res<GoreLevel>, mut canvas: ResMut<SurfaceStainCanvas>, kit: Res<Kit>, work: Res<Workspace>,
     patients: Query<(&PatientRoot,&PatientSockets)>, mut layers: Query<&mut Layer>) {
@@ -455,7 +503,7 @@ pub(super) fn sync(mut commands: Commands, level: Res<GoreLevel>, mut canvas: Re
         }
         let site = sockets.get(zone);
         let show = !case.placebo() && (!case.done() || action==Kind::Seam);
-        let lift = field_height(zone);
+        let lift = FIELD_HEIGHT;
         commands.entity(layer.flap).insert(if show && zone==TreatmentZone::Torso {
             Visibility::Hidden
         } else { Visibility::Inherited });

@@ -1,45 +1,64 @@
-# Minor Complications · Stage 4 · Minor_Complicationsv0.9.7.1 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
+# Minor Complications · Stage 4C · Minor_Complicationsv0.9.7.2 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
 
-## Start and controls
+## Controls and clinic
 
-- OFFICE ROOM → EXAM ROOM, or OP ROOM → EXAM ROOM. The Exam OP door opens the clipboard.
-- Opening a room from the title starts PREVIEW. CONTINUE CLINIC resumes an eligible assigned checkpoint.
-- Direct OP is practice. A signed referral pays once. NEXT PATIENT after discharge returns to Exam.
-- Click a station to inspect. RMB, Esc or OVERVIEW backs out. BACK or Overview Esc returns to the menu.
-- Click ORDER or a tray +, then a quote. Hold left to lift, Q/E to turn and T to transfer while holding.
-- Drag the stool in Overview. R resets it. Debug N rerolls, 1–4 jump to OP stations, F7 switches to classic.
-- The Office PC and Storage door reuse the classic panels. PREVIEW and interrupted visits use isolated copies.
+- The title room buttons enter PREVIEW. CONTINUE CLINIC uses the assigned Career checkpoint.
+- Office leads to Exam. The Exam OP door opens the clipboard. Direct OP is practice.
+- Click a station to inspect. RMB, Esc and OVERVIEW reset inspection. BACK returns to the menu.
+- Lift tools from the sterile tray or click the left handle for cheaper substitutes. Hover for price and risk.
+- Hold left, Q/E to turn, T to transfer. Drag the stool in Overview and reset with R. Debug N rerolls.
+- SETTINGS persists 270P (480×270) or default 360P (640×360). Window resize only changes the centered 16:9 presentation and pick bounds.
+- camera.rs keeps FULL 0, CLOSE 1, WHEEL_STEP 0.16, ZOOM_RESPONSE 13 and PATIENT_NEAR 0.035 m. Z snaps to either end.
+- ui::fps samples real frames every 0.5 s in debug and release. FPS defaults to ON.
 
-## Image and camera
+## Stage 4C measurements
 
-- SETTINGS → RES switches between 480×270 and 640×360. DEFAULT_360P in src/options.rs defaults to 360P.
-- SK1 in st-klemm.cfg accepts an optional final height. Old files use the default. Career save format is unchanged.
-- mod.rs replaces the nearest target only on a resolution change. Window resize only updates its centered 16:9 rectangle.
-- UI layout, menu, offers and cursor rays share that rectangle. Non-16:9 windows have margins to keep pixels square.
-- FPS defaults ON in both builds. Mode.hide_fps, the SETTINGS row and ui::fps are unconditional. Half-second real-time samples.
-- Keep the 3D camera registered. Core3d / ReuseFrame, shader warmup, room lights and edge-triggered highlights stay in place.
-- Patient wheel zoom and Z use FULL 0, CLOSE 1, WHEEL_STEP 0.16 and ZOOM_RESPONSE 13 in camera.rs.
-- CLOSE_DISTANCE 0.54, CLOSE_FOV 31°, FULL_FOV 54.5°, PATIENT_NEAR 0.035 and PAN_LIMIT 0.042.
-- OP anchors to the active socket. Exam picks the nearest ring on zoom. Mod.rs damps tip drag, tools.rs defines contact points.
-- The upper table guards retract in OP Patient view. No changes to pad colliders or mannequin geometry.
+Stationary debug PREVIEW at 1280×720, 360P, seed 81, same route on this machine.
+Each sample counted real application frames for 3 s after a 1.3 s settling interval. Incremental 3D redraws are separate.
+The comparison uses the pre-edit Stage 4B checkout. No matched older 78–120 FPS build was available.
 
-## Exam and OP
+| View | Before FPS / ms | After FPS / ms |
+| --- | ---: | ---: |
+| Office Overview | 82.61 / 12.11 | 102.85 / 9.72 |
+| Exam Overview | 65.79 / 15.20 | 73.93 / 13.53 |
+| Exam Patient | 71.16 / 14.05 | 85.99 / 11.63 |
+| OP Overview | 27.93 / 35.81 | 56.16 / 17.81 |
+| OP Patient | 36.64 / 27.29 | 65.90 / 15.18 |
+| OP tight Z | 36.60 / 27.33 | 70.92 / 14.10 |
 
-- Hold diagnostic tools on an Exam ring. TMP → HEAT, SND → SCAN, PSI → SEAM, ARC → ALIGN. Compare ARM / SHL / TOR.
-- exam.rs keeps 12 hidden combinations. Seed, age, severity, quirk and instrument quality affect timing, offset and noise.
-- Proper tools settle to a stable signal. Cheap tools can drift, lag, pick up room noise or misread a tap.
-- displays.rs uses shared nearest, unlit pixel buffers at LIVE_HZ 10. Distant screens show traces and status blocks.
-- EXAM_SIZE 192×144 feeds the monitor and digi-scope. CART_SIZE 140×100 separates vitals from procedure progress.
-- FILM_SIZE 160×120 uses blue-slate film, tissue, bones, reticle and amber brackets. Findings follow the signed diagnosis.
-- CLEAR / ALIGNED require completed treatment. Placebo leaves the finding on the film.
-- PatientSockets attach unscaled guide pins, seam rails, scan ring or cooling bezel to each pivot.
-- cases.rs MARK_LIFT is 0.0045 m. Transparent site cues replace the slab. fx.rs keeps its 12 pooled SurfaceMark slots.
-- ALIGN pulls the bar to the outline. SEAM traces left to right. SCAN follows the blip then aligns. HEAT cools then seals.
+- Auxiliary spot shadows used independent Core3d schedules even with a cached camera. ReuseFrame now skips those draws too.
+- Pending shader compilation forced 225 consecutive redraws in the diagnostic run. After startup, pipeline completions invalidate the cache.
+- OP Overview went from 84 draws in 84 frames to 37 in 169. Camera, tools, animation and instrument changes invalidate on demand.
+- Shared geometry, material handles and scratch pixels stay allocated. Hidden instruments skip rasterization. Only changed pixels reach Assets<Image>.
+- LIVE_HZ 10 samples traces and progress history. The 224×168 Exam screen and scope, 140×100 cart and 160×120 film use nearest sampling.
+
+## Lighting and model swaps
+
+- lighting.rs PROFILES holds one RoomLightingProfile per Room3d. sync_room_lighting moves the shared rig only on room switches.
+- Set the OP block's local_pos and look_at in room-root metres. table_focus_offset moves both together. Fill positions stay room-local.
+- Tune ambient_color, ambient_brightness, clear_color, cone, intensity, bias and range there. SHADOW_SIZE is 512.
+- One shadowed spot and up to two unshadowed fills serve the visible room. Thin details skip casting. Contact footprints move with the props.
+- Replace the embedded OPSaal.glb without authoring lamp dependencies. For different geometry, check scene.rs assembly names, OP_TABLE_* and camera anchors separately.
+- Cabinets use tools.rs CABINET_OFFSET, CABINET_HALF, DRAWER_OFFSET, DRAWER_SIZE and RAIL_SPAN (0.412 m).
+- travel() clamps DRAWER_OPEN_DISTANCE (0.292 m) for MIN_ENGAGEMENT (0.020 m). DRAWER_SPEED is 3.8 per second.
+
+## Patient and instruments
+
+- Both arms have positive, independent pivots. A raised rear support keeps the far arm visible over the gown.
+- patient.rs BREATHS_MIN/MAX set 12–16 per minute. CHEST_RISE is 7 mm. BLINK_MIN/MAX set 3–6 s and BLINK_LENGTH is 0.14 s.
+- Only visual children animate. Patient sockets, fixed Rapier supports and the zoom anchor remain stable.
+- fx.rs fits the collar, sleeve covers, folded sides and toe panel to PatientSockets. Head and hands stay exposed.
+- The lower drape follows leg width. Tune DRAPE_OVERHANG, HEM_CLEARANCE, FOOT_ALLOWANCE, COLLAR_INSET, FOLD_LIP, WINDOW_HALF and WINDOW_PADDING.
+- SurfaceStainCanvas (160×80) keeps MILD and dry OFF. Existing incision, splatter, drape stain, puncture, wipe and reset hooks remain available.
+- Case::film uses the last recorded instrument zone. A signed guess without a reading shows NO SCAN. A healthy site shows NORMAL.
+- Only affected films get amber markers. Correct completed treatment clears the finding. Placebos and wrong diagnoses cannot clear it.
+- Exam scores show actual checks or PENDING. The reference is explicitly heart rate in BPM. Pressure stays inline with mmHg.
+- The procedure graph, percentage and meter share the sampled value. Heat and offset decrease. Closure and lock increase. Task labels follow the protocol.
 
 ## Chart and settlement
 
-- chart.rs builds PatientChart from the seed. SYMPTOMS and HISTORY reveal short hints. Select a condition and zone.
-- PROPER costs €24. CHEAP costs €6 with +9 suspicion. The selected temporary kit appears on Prep. Paid tools stay owned.
+- chart.rs builds PatientChart from the seed. SYMPTOMS, SEVERITY and ATTITUDE reveal short hints. Select a condition and zone.
+- PROPER costs €24. CHEAP costs €6 with +9 suspicion. The signed kit is reserved at its physical sources. Paid tools stay owned.
 - PLACEBO costs €1 and adds 16 suspicion. Acceptance is 15% plus 45 points for trust and 17 per severity level below 3.
 - Refusal pays zero, adds 24 more suspicion and records a complaint. Wrong treatment loses half the base and adds 14 plus a complaint.
 - EXTRA SCAN adds €22, plus €16 each for insurance and VIP, with +12 suspicion.
@@ -52,5 +71,6 @@
 
 ## Stage 5
 
-- Full KlemmOS, patient mesh and limb redo, Exam leg response fix, Wartezimmer and replacement .glb assets.
-- Preserve the embedded OPSaal scene, optional exam.glb shell, socket pivots, 120 Hz Rapier bench and non-graphic surface hooks.
+- Keep checkpoint settlement, interview copy, the 120 Hz bench and existing socket APIs intact.
+- Remaining work includes the patient mesh and Exam leg trigger, tool snags and slips, accidental injury and lawsuit logic.
+- Replace room models, expand KlemmOS and add the waiting room separately.

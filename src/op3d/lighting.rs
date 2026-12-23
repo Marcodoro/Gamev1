@@ -1,0 +1,150 @@
+//! Metres in room-root space. The fixture meshes are decorative and never own lights.
+use bevy::prelude::*;
+use super::{OpCamera, Room3d, Rooms};
+
+pub(super) const SHADOW_SIZE: usize = 512;
+const COOL: Color = Color::srgb_u8(185,211,228);
+const WARM: Color = Color::srgb_u8(255,244,221);
+
+struct KeySpot {
+    local_pos: Vec3,
+    look_at: Vec3,
+    color: Color,
+    intensity: f32,
+    range: f32,
+    inner_angle: f32,
+    outer_angle: f32,
+    shadows_enabled: bool,
+    shadow_bias: f32,
+}
+
+struct Fill {
+    local_pos: Vec3,
+    color: Color,
+    intensity: f32,
+    range: f32,
+}
+
+struct RoomLightingProfile {
+    room: Room3d,
+    ambient_color: Color,
+    ambient_brightness: f32,
+    key_spot: KeySpot,
+    fill_lights: &'static [Fill],
+    table_focus_offset: Vec3,
+    clear_color: Color,
+}
+
+// Move the overhead pool with the work surface. Wall bounces stay room-local.
+const PROFILES: &[RoomLightingProfile] = &[
+    RoomLightingProfile {
+        room: Room3d::Op,
+        ambient_color: COOL, ambient_brightness: 345.,
+        table_focus_offset: Vec3::ZERO, clear_color: Color::srgb_u8(32,40,44),
+        key_spot: KeySpot {
+            local_pos: Vec3::new(-0.26,2.38,0.44), look_at: Vec3::new(0.06,0.91,0.03),
+            color: Color::srgb_u8(253,250,242), intensity: 87_000., range: 3.75,
+            inner_angle: 0.42, outer_angle: 0.94, shadows_enabled: true, shadow_bias: 0.002,
+        },
+        fill_lights: &[
+            Fill { local_pos: Vec3::new(-1.32,1.94,1.21), color: COOL, intensity: 17_000., range: 3.45 },
+            Fill { local_pos: Vec3::new(1.31,1.97,-0.87), color: COOL, intensity: 18_500., range: 3.65 },
+        ],
+    },
+    RoomLightingProfile {
+        room: Room3d::Exam,
+        ambient_color: COOL, ambient_brightness: 345.,
+        table_focus_offset: Vec3::ZERO, clear_color: Color::srgb_u8(43,50,53),
+        key_spot: KeySpot {
+            local_pos: Vec3::new(-0.38,2.72,1.12), look_at: Vec3::new(0.05,0.89,-0.32),
+            color: WARM, intensity: 106_000., range: 4.65,
+            inner_angle: 0.33, outer_angle: 1.02, shadows_enabled: true, shadow_bias: 0.002,
+        },
+        fill_lights: &[
+            Fill { local_pos: Vec3::new(1.14,1.98,-0.82), color: COOL, intensity: 13_500., range: 3.85 },
+            Fill { local_pos: Vec3::new(-1.64,2.06,-0.52), color: COOL, intensity: 10_400., range: 2.90 },
+        ],
+    },
+    RoomLightingProfile {
+        room: Room3d::Office,
+        ambient_color: COOL, ambient_brightness: 335.,
+        table_focus_offset: Vec3::ZERO, clear_color: Color::srgb_u8(41,43,42),
+        key_spot: KeySpot {
+            local_pos: Vec3::new(-0.57,2.56,1.32), look_at: Vec3::new(0.,0.88,-0.22),
+            color: WARM, intensity: 115_000., range: 4.85,
+            inner_angle: 0.35, outer_angle: 1.02, shadows_enabled: true, shadow_bias: 0.0025,
+        },
+        fill_lights: &[
+            Fill { local_pos: Vec3::new(1.36,1.97,0.12), color: COOL, intensity: 12_500., range: 3.36 },
+        ],
+    },
+];
+
+fn profile(room: Room3d) -> &'static RoomLightingProfile {
+    PROFILES.iter().find(|p| p.room == room).expect("missing room lighting profile")
+}
+
+#[derive(Resource)]
+pub(super) struct RoomLightRig {
+    room: Option<Room3d>,
+    key: Entity,
+    fill: [Entity;2],
+}
+
+impl RoomLightRig {
+    pub fn spawn(commands: &mut Commands) -> Self {
+        Self { room: None, key: commands.spawn_empty().id(),
+            fill: std::array::from_fn(|_| commands.spawn_empty().id()) }
+    }
+}
+
+// One set of emitters for the whole clinic. A hidden room has no light components.
+pub(super) fn sync_room_lighting(mut commands: Commands, rooms: Res<Rooms>, mut rig: ResMut<RoomLightRig>,
+    mut view: Single<(&mut AmbientLight,&mut Camera),(With<Camera3d>,With<OpCamera>)>) {
+    if rig.room == rooms.current { return; }
+    rig.room = rooms.current;
+    let Some(room) = rig.room else {
+        commands.entity(rig.key).remove::<SpotLight>();
+        for id in rig.fill { commands.entity(id).remove::<PointLight>(); }
+        return;
+    };
+    let p = profile(room);
+    let parent = rooms.get(room).root;
+    view.0.color = p.ambient_color;
+    view.0.brightness = p.ambient_brightness;
+    view.1.clear_color = ClearColorConfig::Custom(p.clear_color);
+    let key = &p.key_spot;
+    commands.entity(rig.key).insert((ChildOf(parent), SpotLight {
+        color: key.color, intensity: key.intensity, range: key.range,
+        shadow_maps_enabled: key.shadows_enabled, shadow_depth_bias: key.shadow_bias,
+        shadow_normal_bias: 1.2, inner_angle: key.inner_angle, outer_angle: key.outer_angle,
+        ..default()
+    }, Transform::from_translation(key.local_pos+p.table_focus_offset)
+        .looking_at(key.look_at+p.table_focus_offset, Dir3::Y)));
+    for (i,id) in rig.fill.into_iter().enumerate() {
+        let Some(f) = p.fill_lights.get(i) else {
+            commands.entity(id).remove::<PointLight>();
+            continue;
+        };
+        commands.entity(id).insert((ChildOf(parent), PointLight {
+            color: f.color, intensity: f.intensity, range: f.range, shadow_maps_enabled: false,
+            ..default()
+        }, Transform::from_translation(f.local_pos)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn one_key_and_bounded_fills_in_each_room() {
+        for room in [Room3d::Office,Room3d::Exam,Room3d::Op] {
+            let p = profile(room);
+            assert_eq!(PROFILES.iter().filter(|p| p.room==room).count(),1);
+            let k = &p.key_spot;
+            assert!(k.shadows_enabled && k.outer_angle > k.inner_angle);
+            assert!(k.local_pos.distance(k.look_at) < k.range);
+            assert!((1..=2).contains(&p.fill_lights.len()));
+        }
+    }
+}

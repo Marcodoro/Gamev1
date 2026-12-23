@@ -65,7 +65,7 @@ impl Room3d {
         let (eye, focus, degrees) = match (self, station) {
             (Self::Exam, _) => super::exam::view(station),
             (Self::Office, _) => (Vec3::new(0., 1.74, 5.2), Vec3::Y * 1.04, 25.5_f32),
-            (Self::Op, Station::PrepTable) => (PREP + Vec3::new(-0.22, 2.135, 0.442), PREP + vec3(-0.22,0.895,0.012), 38.),
+            (Self::Op, Station::PrepTable) => (PREP + Vec3::new(-0.32, 2.015, 0.802), PREP + vec3(-0.20,0.895,0.012), 38.),
             (Self::Op, Station::Patient) => (
                 table.point(Vec3::new(0., 2.40, 0.58)),
                 table.point(Vec3::Y * 1.10),

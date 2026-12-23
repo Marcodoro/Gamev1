@@ -5,7 +5,7 @@ use super::{
     cases::CaseRecord, displays::{self, Display},
     patient::{PatientSockets, TreatmentZone::{self, *}},
     physics::{self, Bench, Surface}, rooms::Room, scene::{Highlight, PropModel},
-    tools::{self, Tool, ToolId, ToolTier::{self, Cheap, Proper}},
+    tools::{Tool, ToolId, ToolTier::{self, Cheap, Proper}},
 };
 
 const EXAM_OFFSET: Vec3 = Vec3::ZERO;
@@ -19,15 +19,9 @@ const MONITOR: Vec3 = Vec3::new(1.64, 1.39, -0.54);
 const CLIPBOARD: Vec3 = Vec3::new(1.64, 0.98, 0.13);
 const DOORS: [(Station, f32); 2] = [(Station::Office, -0.68), (Station::OpDoor, 0.68)];
 const BACK_Z: f32 = -1.75;
-const LAMP: Vec3 = Vec3::new(-0.15, 2.74, 1.15);
-const LAMP_TARGET: Vec3 = Vec3::new(0., 0.92, -0.46);
-const LAMP_COLOR: Color = Color::srgb_u8(255, 249, 236);
-const LAMP_INTENSITY: f32 = 96_000.;
-const BOUNCE_LM: f32 = 4_800.;
-const BOUNCE_POS: Vec3 = Vec3::new(0.52, 1.88, -0.88);
 const PAD: Color = Color::srgb_u8(55, 62, 69);
 const OVERVIEW: Vec3 = Vec3::new(0., 3.65, 6.46);
-const TRAY_EYE: Vec3 = Vec3::new(0., 1.24, 0.43);
+const TRAY_EYE: Vec3 = Vec3::new(-0.10, 1.12, 0.79);
 const TRAY_FOV: f32 = 38.;
 const CLIPBOARD_EYE: Vec3 = Vec3::new(0., 1.20, 0.);
 const CLIPBOARD_FOV: f32 = 33.;
@@ -333,7 +327,7 @@ pub(super) fn patient(commands: &mut Commands, parent: Entity, kit: &super::pati
     let sockets = super::patient::spawn_patient_rig(commands, parent, kit,
         TABLE, appearance, bench, Room3d::Exam);
     for s in sockets.iter() {
-        commands.spawn((ChildOf(s.pivot), Mesh3d(kit.ring.clone()), MeshMaterial3d(kit.linen()),
+        commands.spawn((ChildOf(s.pivot), bevy::light::NotShadowCaster, Mesh3d(kit.ring.clone()), MeshMaterial3d(kit.linen()),
             Transform::from_translation(s.local_offset + Vec3::Y * 0.006)));
     }
 }
@@ -344,13 +338,15 @@ pub(super) fn spawn(commands: &mut Commands, assets: &AssetServer, room: &Room,
     let cube = meshes.add(Cuboid::default());
     let cylinder = meshes.add(Cylinder::new(0.5, 1.).mesh().resolution(12));
     let mut matte = |base_color| materials.add(StandardMaterial {
-        base_color, perceptual_roughness: 0.94, ..default()
+        base_color, perceptual_roughness: if base_color==PAD { 0.66 }
+            else if base_color==Color::srgb_u8(124,130,132) { 0.78 } else { 0.94 }, ..default()
     });
     let wall = matte(Color::srgb_u8(165,151,138));
     let floor = matte(Color::srgb_u8(130,126,120));
     let steel = matte(Color::srgb_u8(124,130,132));
     let trim = matte(Color::srgb_u8(63,66,65));
     let pad = matte(PAD);
+    let contact = matte(Color::srgb_u8(89,86,83));
     let paper = matte(Color::srgb_u8(222,217,197));
     let block = |c: &mut Commands, p, size, mat: &Handle<StandardMaterial>| {
         c.spawn((ChildOf(root), Mesh3d(cube.clone()), MeshMaterial3d(mat.clone()),
@@ -388,14 +384,6 @@ pub(super) fn spawn(commands: &mut Commands, assets: &AssetServer, room: &Room,
         let part = block(commands, TABLE.top + vec3(x,-0.05,0.), vec3(0.784,0.10,0.76), &pad);
         commands.entity(part).insert(Highlight::new(Station::Patient, &pad, materials));
     }
-    let cabinet = block(commands, TRAY_TOP - Vec3::Y*0.22, vec3(0.71,0.44,0.65), &steel);
-    commands.entity(cabinet).insert(Highlight::new(Station::Tray, &steel, materials));
-    for y in [-0.12,-0.32] {
-        block(commands, TRAY_TOP + vec3(0.,y,0.33), vec3(0.61,0.15,0.02), &trim);
-        block(commands, TRAY_TOP + vec3(0.,y,0.35), vec3(0.20,0.03,0.03), &steel);
-    }
-    block(commands, TRAY_TOP + vec3(0.,-0.10,-0.37), vec3(0.60,0.32,0.12), &trim);
-    tools::furnish(commands, root, Room3d::Exam, meshes, materials);
 
     block(commands, CLIPBOARD + vec3(0.,-0.08,-0.34), vec3(0.76,0.08,1.24), &steel);
     block(commands, CLIPBOARD + vec3(0.,-0.55,-0.34), vec3(0.67,0.86,1.14), &trim);
@@ -414,6 +402,11 @@ pub(super) fn spawn(commands: &mut Commands, assets: &AssetServer, room: &Room,
 
     let stool = commands.spawn((ChildOf(root), Transform::default(), Visibility::Inherited,
         PropModel(0, Room3d::Exam))).id();
+    for (owner,p,size) in [(root,base+vec3(-0.15,0.002,0.),vec3(0.92,0.003,0.84)),
+        (stool,vec3(0.,0.002,0.),vec3(0.74,0.003,0.68))] {
+        commands.spawn((ChildOf(owner), Mesh3d(cylinder.clone()), MeshMaterial3d(contact.clone()),
+            Transform::from_translation(p).with_scale(size), bevy::light::NotShadowCaster));
+    }
     for (y, d, h, mat) in [(0.62,0.53,0.12,&pad),(0.32,0.09,0.51,&steel),(0.51,0.16,0.10,&trim)] {
         commands.spawn((ChildOf(stool), Mesh3d(cylinder.clone()), MeshMaterial3d(mat.clone()),
             Transform::from_xyz(0.,y,0.).with_scale(vec3(d,h,d))));
@@ -426,11 +419,6 @@ pub(super) fn spawn(commands: &mut Commands, assets: &AssetServer, room: &Room,
                 Transform::from_translation(q*p).with_rotation(q).with_scale(size)));
         }
     }
-    super::rooms::bounce(commands, room.lights, BOUNCE_POS, BOUNCE_LM);
-    commands.spawn((ChildOf(room.lights), SpotLight {
-        color: LAMP_COLOR, intensity: LAMP_INTENSITY, range: 6., shadow_maps_enabled: true,
-        inner_angle: 0.42, outer_angle: 1.16, ..default()
-    }, Transform::from_translation(LAMP).looking_at(LAMP_TARGET, Dir3::Y)));
     // The patient HUD remains full detail even while the wall monitor is distant.
     displays::hud(commands, root, images)
 }
