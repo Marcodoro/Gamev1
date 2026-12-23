@@ -1,6 +1,6 @@
 //! Rigid surface attachments. Positions are local metres on a socket pivot.
 use bevy::prelude::*;
-use super::{Room3d, Workspace, exam::Kind, patient::{PatientRoot, PatientSockets, TreatmentZone}, tools::ToolId};
+use super::{Room3d, Workspace, procedure::{Action, Shape}, patient::{PatientRoot, PatientSockets, TreatmentZone}};
 
 const MAX_MARKS_PER_PATIENT: usize = 12;
 
@@ -13,45 +13,10 @@ impl GoreLevel {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn stain_layers_reset_wipe_and_respect_off() {
-        let mut canvas = SurfaceStainCanvas::default();
-        let p = ivec2(80,40);
-        let edge = ivec2(80,12);
-        let tone = 0xae8265;
-        canvas.reset(tone,TreatmentZone::Torso,GoreLevel::Mild);
-        canvas.paint_incision(p,96,4);
-        let cut = canvas.pixel(80,40);
-        assert_ne!(cut,rgb(tone));
-        assert_ne!(cut,canvas.pixel(80,45));
-        canvas.paint_blood_splatter(p,ivec2(0,-1),17);
-        canvas.paint_drape_stain(edge,ivec2(14,8));
-        assert_ne!(canvas.pixel(80,12),canvas.base[(12*WIDTH+80) as usize]);
-        assert!(canvas.fluid.iter().filter(|p| p[3]>0).count()>150);
-        canvas.wipe_stain_area(p,128);
-        assert!(canvas.fluid.iter().all(|p| p[3]==0));
-        assert_eq!(canvas.pixel(80,40),cut);
-        canvas.clear_patient_stains();
-        assert_eq!(canvas.pixel(80,40),rgb(tone));
-        canvas.paint_puncture_wound(p,13);
-        assert!(canvas.fluid.iter().any(|p| p[3]!=0));
-        canvas.reset(tone,TreatmentZone::Forearm,GoreLevel::Off);
-        canvas.paint_incision(p,100,4);
-        canvas.paint_blood_splatter(p,ivec2(1,0),17);
-        canvas.paint_drape_stain(edge,ivec2(14,8));
-        canvas.paint_puncture_wound(p,13);
-        assert!(canvas.wound.iter().chain(&canvas.fluid).all(|p| p[3]==0));
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum SurfaceMarkKind {
-    SplintBand, SurfaceScuff,
+    #[allow(dead_code)] SplintBand, #[allow(dead_code)] SurfaceScuff,
 }
-use SurfaceMarkKind::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct SurfaceMark {
@@ -71,8 +36,6 @@ const MARKS: [Spec; 2] = [
     Spec { size: Vec3::new(0.062,0.003,0.026), color: 0x80786c, round: true },
 ];
 
-// The site rectangle is 240 by 120 mm. All painting uses its local pixel coordinates.
-// Keep the cut separate from fluid so wiping never erases a closure or the cloth.
 // All lengths are in metres, relative to rigid sockets.
 const DRAPE_OVERHANG: f32 = 0.016;
 const HEM_CLEARANCE: f32 = 0.009;
@@ -85,199 +48,45 @@ const WIDTH: i32 = 160;
 const HEIGHT: i32 = 80;
 const BLUE: u32 = 0x244e66;
 const LIP: u32 = 0x356782;
-const BLOOD: u32 = 0x903e37;
-const SOAK: u32 = 0x82383c;
-
 type Pixel = [u8;4];
 
 fn rgb(tint: u32) -> Pixel { [(tint>>16) as u8,(tint>>8) as u8,tint as u8,255] }
 
-fn blend(mut base: Pixel, ink: Pixel, alpha: u8) -> Pixel {
-    let a = alpha as u32;
-    for i in 0..3 {
-        base[i] = ((base[i] as u32*(255-a)+ink[i] as u32*a)/255) as u8;
-    }
-    base
-}
-
-#[derive(Resource)]
+// The window is a material, never an instruction surface. Only completed
+// physical strips and the final folded dressing change the base layer.
+#[derive(Resource,Default)]
 pub(super) struct SurfaceStainCanvas {
-    base: Vec<Pixel>,
-    wound: Vec<Pixel>,
-    fluid: Vec<Pixel>,
-    key: Option<(u64,Kind,TreatmentZone,u8,GoreLevel,bool)>,
-    level: GoreLevel,
-    half: i32,
-    closed: i32,
+    key: Option<(u32,TreatmentZone,u8,bool)>,
     dirty: bool,
     replaced: bool,
 }
 
-impl Default for SurfaceStainCanvas {
-    fn default() -> Self {
-        let blank = || vec![[0;4];(WIDTH*HEIGHT) as usize];
-        Self { base: blank(), wound: blank(), fluid: blank(), key: None, level: GoreLevel::Off,
-            half: 18, closed: 0, dirty: true, replaced: true }
-    }
-}
-
 impl SurfaceStainCanvas {
-    fn skin(&self, x: i32, y: i32) -> bool {
-        (16..144).contains(&x) && (40-self.half..40+self.half).contains(&y)
-    }
-
-    pub fn clear_patient_stains(&mut self) {
-        self.wound.fill([0;4]);
-        self.fluid.fill([0;4]);
-        self.closed = 0;
-        self.dirty = true;
-    }
-
-    fn reset(&mut self, tone: u32, zone: TreatmentZone, level: GoreLevel) {
-        self.clear_patient_stains();
-        self.level = level;
-        self.replaced = true;
-        self.half = if zone==TreatmentZone::Torso { 25 } else { 18 };
-        for y in 0..HEIGHT {
-            for x in 0..WIDTH {
-                let edge = (16-x).max(x-143).max(40-self.half-y).max(y-(39+self.half));
-                let tint = match edge {
-                    ..=0 => tone, 1..=2 => 0x1d4054, 3..=5 => LIP, 7 => 0x1e4359, _ => BLUE,
-                };
-                self.base[(y*WIDTH+x) as usize] = rgb(tint);
-            }
+    fn prepare(&mut self, case: &super::cases::Case, tone: u32) {
+        let step = case.plan.current();
+        let covered = step.kind==Action::Count || case.plan.done();
+        let strips = if case.plan.dressing { 10 } else if step.kind==Action::Seal {
+            (step.progress*20.) as u8
+        } else { 0 };
+        let key = Some((tone,case.zone(),strips,covered));
+        if self.key!=key {
+            self.replaced = self.key.is_none_or(|k| k.0!=tone || k.1!=case.zone());
+            self.key = key;
+            self.dirty = true;
         }
-    }
-
-    pub fn paint_incision(&mut self, center: IVec2, length: i32, depth: i32) {
-        if self.level==GoreLevel::Off { return; }
-        let half = (length/2).clamp(1,WIDTH/2);
-        for dx in -half..=half {
-            let x = center.x+dx;
-            let curvature = (dx as f32*0.095).sin().round() as i32;
-            let mid = center.y + curvature;
-            let radius = 1 + depth.clamp(1,5)*(half*half-dx*dx)/(half*half);
-            for dy in -radius-2..=radius+2 {
-                let y = mid+dy;
-                if !self.skin(x,y) { continue; }
-                let i = (y*WIDTH+x) as usize;
-                self.wound[i] = match radius-dy.abs() {
-                    -2 => blend(self.base[i],rgb(0xb4675d),80),
-                    -1 => blend(self.base[i],rgb(0xffc6ae),166),
-                    0 => rgb(if dy<0 { 0xb6655d } else { 0xd88777 }),
-                    1 => rgb(0x9b514b),
-                    _ => rgb(0x713431),
-                };
-            }
-        }
-        self.dirty = true;
-    }
-
-    // One seed per impact. Flattened ellipses give splashes a direction.
-    fn dab(&mut self, p: IVec2, radius: IVec2, cloth: bool, density: u8) {
-        if self.level==GoreLevel::Off { return; }
-        let r = radius.clamp(IVec2::ONE,ivec2(WIDTH,HEIGHT));
-        for y in (p.y-r.y).max(0)..=(p.y+r.y).min(HEIGHT-1) {
-            for x in (p.x-r.x).max(0)..=(p.x+r.x).min(WIDTH-1) {
-                if self.skin(x,y)==cloth { continue; }
-                let d = ((x-p.x) as f32/r.x as f32).powi(2) + ((y-p.y) as f32/r.y as f32).powi(2);
-                let grain = ((x*13+y*31+x*y*3)%17) as f32*0.016;
-                if d+grain>1.1 { continue; }
-                let alpha = (density as f32*(1.-d*0.42-grain)) as u8;
-                let pixel = &mut self.fluid[(y*WIDTH+x) as usize];
-                if alpha > pixel[3] {
-                    *pixel = rgb(if cloth { SOAK } else { BLOOD });
-                    pixel[3] = alpha;
-                }
-            }
-        }
-        self.dirty = true;
-    }
-
-    pub fn paint_drape_stain(&mut self, p: IVec2, radius: IVec2) {
-        self.dab(p,radius,true,235);
-    }
-
-    pub fn paint_blood_splatter(&mut self, origin: IVec2, direction: IVec2, seed: u64) {
-        let mut dice = super::patient::Dice(seed);
-        for i in 0..34 {
-            let distance = 4+(dice.next()%37) as i32;
-            let spread = ((dice.next()%39) as i32-19)*distance/30;
-            let p = origin+direction*distance+ivec2(-direction.y,direction.x)*spread;
-            let r = 1+(dice.next()%3) as i32;
-            self.dab(p,ivec2(r,r),false,224);
-            self.paint_drape_stain(p,ivec2(r+1,r));
-            if i%7==0 { self.paint_drape_stain(p,ivec2(6,3)); }
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn paint_puncture_wound(&mut self, p: IVec2, seed: u64) {
-        self.paint_incision(p,8,2);
-        self.dab(p,ivec2(7,4),false,145);
-        self.paint_blood_splatter(p,ivec2(0,-1),seed);
-    }
-
-    #[allow(dead_code)]
-    pub fn wipe_stain_area(&mut self, center: IVec2, radius: i32) {
-        for y in 0..HEIGHT {
-            for x in 0..WIDTH {
-                if (ivec2(x,y)-center).length_squared() <= radius*radius {
-                    self.fluid[(y*WIDTH+x) as usize] = [0;4];
-                }
-            }
-        }
-        self.dirty = true;
-    }
-
-    fn prepare(&mut self, case: &super::cases::Case, tone: u32, level: GoreLevel) {
-        let r = &case.record;
-        let key = (r.seed,case.action(),case.zone(),r.steps_done,level,case.placebo());
-        let seam = case.action()==Kind::Seam && !case.placebo();
-        if self.key!=Some(key) {
-            self.key = Some(key);
-            self.reset(tone,case.zone(),level);
-            // Print the guide on the pad so it survives minification in the full view.
-            if seam && !case.done() {
-                for stroke in 0..11 {
-                    for y in 25..29 {
-                        let i = (y*WIDTH+28+stroke*10) as usize;
-                        self.base[i..i+5].fill(rgb(0xe8e6dc));
-                    }
-                }
-            }
-            if seam && level==GoreLevel::Mild {
-                let mut dice = super::patient::Dice(r.seed ^ 0x1c98_65d2);
-                self.paint_incision(ivec2(80,40),110,2+r.chart.severity/2);
-                let side = if dice.next()%2==0 { 1 } else { -1 };
-                let x = 56+(dice.next()%51) as i32;
-                self.dab(ivec2(x,40+side*6),ivec2(18,6),false,168);
-                self.dab(ivec2(x-14,40+side*8),ivec2(13,3),false,188);
-                for i in 0..6 {
-                    self.dab(ivec2(x+i*5,40+side*(8+i)),ivec2(8-i,2),false,172);
-                }
-                self.paint_blood_splatter(ivec2(x,40),ivec2(0,side),r.seed);
-                self.paint_blood_splatter(ivec2(118,40),ivec2(1,0),r.seed.rotate_left(21));
-                let edge = 40+side*self.half;
-                self.paint_drape_stain(ivec2(x,edge),ivec2(15,9));
-                self.paint_drape_stain(ivec2(x+9,edge+side*5),ivec2(11,5));
-            }
-        }
-        let closed = if !seam { 0 } else if case.done() { 12 } else { (case.progress*12.) as i32 };
-        if closed!=self.closed { self.closed = closed; self.dirty = true; }
     }
 
     fn pixel(&self, x:i32,y:i32) -> Pixel {
-        let i = (y*WIDTH+x) as usize;
-        let mut p = self.base[i];
-        let wet = self.level == GoreLevel::Mild;
-        if wet && self.wound[i][3]!=0 { p = self.wound[i]; }
-        if wet { p = blend(p,self.fluid[i],self.fluid[i][3]); }
-        if (24..24+self.closed*10).contains(&x) && (y-40).abs()<11 {
-            if (x-24)%10<6 { return rgb(0xe4ddc4); }
-            if self.wound[i][3]!=0 { return blend(self.base[i],rgb(0xb4675d),64); }
+        let (tone,zone,strips,covered) = self.key.unwrap();
+        let half = if zone==TreatmentZone::Torso { 25 } else { 18 };
+        if covered && (x-80).abs()<55 && (y-40).abs()<16 {
+            return rgb(if (y-40).abs()>12 { 0xbfbda9 } else { 0xe7e3d4 });
         }
-        p
+        if (30..30+i32::from(strips)*10).contains(&x) && x%10<6 && (y-40).abs()<11 {
+            return rgb(0xe4ddc4);
+        }
+        let edge = (16-x).max(x-143).max(40-half-y).max(y-(39+half));
+        rgb(match edge { ..=0 => tone, 1..=2 => 0x1d4054, 3..=5 => LIP, 7 => 0x1e4359, _ => BLUE })
     }
 }
 
@@ -314,7 +123,7 @@ pub(super) struct Kit {
     colors: [Handle<StandardMaterial>; MARKS.len()],
     ring: Handle<Mesh>,
     rail: Handle<StandardMaterial>,
-    liner: Handle<StandardMaterial>,
+    shard: Handle<Mesh>,
 }
 
 impl Kit {
@@ -333,7 +142,7 @@ impl Kit {
             disc: meshes.add(Cylinder::new(0.5,1.).mesh().resolution(10)),
             colors: MARKS.map(|spec| matte(spec.color)),
             ring: meshes.add(Torus::new(0.021,0.025).mesh().major_resolution(16).minor_resolution(4)),
-            rail: matte(0xc5c5b8), liner: matte(0x6a8984),
+            rail: matte(0x525b60), shard: meshes.add(Cylinder::new(0.5,1.).mesh().resolution(3)),
         }
     }
 }
@@ -346,10 +155,10 @@ pub(super) struct Layer {
     slots: [Entity; MAX_MARKS_PER_PATIENT],
     marks: std::collections::VecDeque<SurfaceMark>,
     persistent: usize,
-    plan: Option<(Kind,TreatmentZone,u8,GoreLevel,bool)>,
+    plan: Option<(TreatmentZone,bool)>,
     plate: Entity,
     flap: Entity,
-    fittings: [Entity; 4],
+
 }
 
 impl Layer {
@@ -454,25 +263,25 @@ pub(super) fn mount(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets
         Transform::default(), Visibility::Hidden)).id());
     let plate = commands.spawn((ChildOf(owner), Transform::default(), Visibility::Hidden)).id();
     let flap = drape(commands,kit,sockets,plate);
-    let fittings = std::array::from_fn(|_| commands.spawn((ChildOf(plate), Transform::default(), Visibility::Hidden)).id());
-    let mut piece = |parent, p, size, material: &Handle<StandardMaterial>, round| {
-        let mesh = if round { &kit.disc } else { &kit.cube };
-        commands.spawn((ChildOf(parent), bevy::light::NotShadowCaster, Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()),
-            Transform::from_translation(p).with_scale(size)));
-    };
-    // Each fitting meets the socket face at y=0. The moving ink lies just
-    // above it and the empty area between the fittings stays transparent.
-    let [align,_,scan,thermal] = fittings;
-    for side in [-1.,1.] {
-        piece(align,vec3(side*0.047,0.0015,0.),vec3(0.024,0.003,0.048),&kit.liner,false);
-        piece(align,vec3(side*0.047,0.004,0.),vec3(0.012,0.004,0.012),&kit.rail,true);
+    for index in 0..2 {
+        let root = commands.spawn((ChildOf(plate), Seated(index), Visibility::Hidden,Transform::default())).id();
+        let mut piece = |shape, mesh: &Handle<Mesh>, p, size| {
+            commands.spawn((ChildOf(root), ObjectPiece(shape), Visibility::Hidden, bevy::light::NotShadowCaster,
+                Mesh3d(mesh.clone()),MeshMaterial3d(kit.rail.clone()),Transform::from_translation(p).with_scale(size)));
+        };
+        use Shape::*;
+        piece(Pin,&kit.cube,Vec3::ZERO,vec3(0.045,0.006,0.005));
+        piece(Pin,&kit.disc,vec3(-0.02,0.001,0.),vec3(0.012,0.009,0.012));
+        piece(Shard,&kit.shard,Vec3::ZERO,vec3(0.053,0.009,0.031));
+        piece(Ring,&kit.ring,Vec3::ZERO,Vec3::splat(0.78));
+        piece(Bolt,&kit.cube,Vec3::ZERO,vec3(0.044,0.009,0.010));
+        piece(Bolt,&kit.cube,vec3(-0.017,0.,0.),vec3(0.013,0.014,0.023));
+        for x in [0.,0.008,0.016] {
+            piece(Bolt,&kit.cube,vec3(x,0.,0.),vec3(0.003,0.012,0.014));
+        }
     }
-    piece(thermal,vec3(0.,0.001,0.),vec3(0.060,0.002,0.060),&kit.rail,true);
-    piece(thermal,vec3(0.,0.0025,0.),vec3(0.052,0.001,0.052),&kit.liner,true);
-    commands.spawn((ChildOf(scan),bevy::light::NotShadowCaster,Mesh3d(kit.ring.clone()),MeshMaterial3d(kit.rail.clone()),
-        Transform::from_xyz(0.,0.002,0.)));
     let mut layer = Layer { slots, marks: std::collections::VecDeque::with_capacity(MAX_MARKS_PER_PATIENT),
-        persistent: 0, plan: None, plate, flap, fittings };
+        persistent: 0, plan: None, plate, flap };
     for mark in initial.iter().take(MAX_MARKS_PER_PATIENT) { layer.push(*mark); }
     layer.persistent = layer.marks.len();
     commands.entity(owner).insert(layer);
@@ -480,41 +289,52 @@ pub(super) fn mount(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets
 
 pub(super) const FIELD_HEIGHT: f32 = 0.015;
 
-pub(super) fn sync(mut commands: Commands, level: Res<GoreLevel>, mut canvas: ResMut<SurfaceStainCanvas>, kit: Res<Kit>, work: Res<Workspace>,
-    patients: Query<(&PatientRoot,&PatientSockets)>, mut layers: Query<&mut Layer>) {
+#[derive(Component)]
+pub(super) struct Seated(usize);
+#[derive(Component)]
+pub(super) struct ObjectPiece(Shape);
+
+pub(super) fn sync(mut commands: Commands, mut canvas: ResMut<SurfaceStainCanvas>, kit: Res<Kit>, work: Res<Workspace>,
+    patients: Query<(&PatientRoot,&PatientSockets)>, mut layers: Query<&mut Layer>,
+    mut objects: Query<(&Seated,&mut Transform,&mut Visibility)>,
+    mut pieces: Query<(&ObjectPiece,&ChildOf,&mut Visibility),Without<Seated>>) {
     let Some((_,sockets)) = patients.iter().find(|(root,_)| root.0==Room3d::Op) else { return };
     let Ok(mut layer) = layers.single_mut() else { return };
     let case = &work.case;
     let zone = case.zone();
-    let action = case.action();
-    canvas.prepare(case,sockets.skin,*level);
-    let key = (action,zone,case.record.steps_done,*level,case.placebo());
-    if layer.plan != Some(key) {
-        let persistent = layer.persistent;
-        layer.marks.truncate(persistent);
-        for (i,(tool,_)) in case.record.tools_used.iter().enumerate() {
-            let treated = case.treated_zone(i);
-            if treated == zone && (!case.done() || action == Kind::Seam) { continue; }
-            let kind = match tool {
-                ToolId::Strip | ToolId::Glue => continue, // closure is painted on the field
-                ToolId::Clamp | ToolId::Pliers => SplintBand, _ => SurfaceScuff,
-            };
-            layer.push(SurfaceMark { kind, zone: treated, offset: vec3(0.,0.005,0.) });
-        }
-        let site = sockets.get(zone);
-        let show = !case.placebo() && (!case.done() || action==Kind::Seam);
-        let lift = FIELD_HEIGHT;
-        commands.entity(layer.flap).insert(if show && zone==TreatmentZone::Torso {
-            Visibility::Hidden
-        } else { Visibility::Inherited });
-        commands.entity(layer.plate).insert((ChildOf(site.pivot),
-            Transform::from_translation(site.local_offset + Vec3::Y*lift).with_rotation(Quat::from_rotation_y(site.yaw)),
-            if show { Visibility::Inherited } else { Visibility::Hidden }));
-        for (i, &fitting) in layer.fittings.iter().enumerate() {
-            commands.entity(fitting).insert(if i==action as usize { Visibility::Inherited } else { Visibility::Hidden });
-        }
-        layer.plan = Some(key);
-    } else if !layer.is_changed() { return; }
+    let plan = &case.plan;
+    let obj = plan.object;
+    let show = !case.placebo() && case.def.target_room==Room3d::Op;
+    canvas.prepare(case,sockets.skin);
+    for (index,mut pose,mut vis) in &mut objects {
+        let second = index.0==1;
+        let present = matches!(plan.current().kind,Action::Verify|Action::Clean|Action::Extract)
+            && if second { obj.second } else { !plan.fragment };
+        vis.set_if_neq(if present { Visibility::Inherited } else { Visibility::Hidden });
+        if !present { continue; }
+        let moving = second==plan.fragment;
+        let pos = if moving { plan.position() } else { obj.fragment() };
+        let scale = if second { 0.53 } else { [0.65,0.86,1.10][obj.size] };
+        let lift = if moving { plan.grip*0.018 } else { 0. };
+        pose.set_if_neq(Transform::from_xyz(pos.x,0.005+lift,pos.y)
+            .with_rotation(Quat::from_rotation_y(if second { -0.5 } else { obj.angle }))
+            .with_scale(Vec3::splat(scale)));
+    }
+    let key = (zone,show);
+    if layer.plan==Some(key) && !layer.is_changed() { return; }
+    for (piece,parent,mut vis) in &mut pieces {
+        let second = objects.get(parent.parent()).is_ok_and(|(index,_,_)| index.0==1);
+        let shape = if second { Shape::Shard } else { obj.shape };
+        vis.set_if_neq(if piece.0==shape { Visibility::Inherited } else { Visibility::Hidden });
+    }
+    let site = sockets.get(zone);
+    commands.entity(layer.flap).insert(if show && zone==TreatmentZone::Torso {
+        Visibility::Hidden
+    } else { Visibility::Inherited });
+    commands.entity(layer.plate).insert((ChildOf(site.pivot),
+        Transform::from_translation(site.local_offset + Vec3::Y*FIELD_HEIGHT).with_rotation(Quat::from_rotation_y(site.yaw)),
+        if show { Visibility::Inherited } else { Visibility::Hidden }));
+    layer.plan = Some(key);
 
     for (i,&entity) in layer.slots.iter().enumerate() {
         let Some(mark) = layer.marks.get(i)

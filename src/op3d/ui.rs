@@ -136,7 +136,7 @@ pub(super) fn menu(
             MenuAction::Window if clinic.game.prefs.fullscreen => "WINDOW: FULLSCREEN",
             MenuAction::Window => "WINDOW: WINDOWED",
             MenuAction::Audio => if clinic.muted { "AUDIO: OFF" } else { "AUDIO: ON" },
-            MenuAction::Gore => if *level == super::fx::GoreLevel::Mild { "GORE FX: MILD" } else { "GORE FX: OFF" },
+            MenuAction::Gore => if *level == super::fx::GoreLevel::Mild { "LOSS FX: MILD" } else { "LOSS FX: OFF" },
             MenuAction::Resolution => if clinic.game.prefs.res_360 { "RES: 360P" } else { "RES: 270P" },
             MenuAction::Fps => if mode.hide_fps { "FPS: OFF" } else { "FPS: ON" },
             MenuAction::Back => "BACK",
@@ -152,6 +152,7 @@ pub(super) enum Button {
     Office,
     Exam,
     Next,
+    Chart,
 }
 
 impl Button {
@@ -161,7 +162,8 @@ impl Button {
             Self::Overview => rig.zoomed(),
             Self::Office => rig.room != Room3d::Office && !rig.zoomed(),
             Self::Exam => rig.room == Room3d::Op && !rig.zoomed(),
-            Self::Next => done && rig.room == Room3d::Op && rig.locked(),
+            Self::Next => done && rig.room != Room3d::Office && rig.locked(),
+            Self::Chart => !done && (rig.station==Station::Monitor || rig.room==Room3d::Exam && rig.station==Station::Patient),
         }
     }
 
@@ -170,6 +172,7 @@ impl Button {
             Self::Back => (MARGIN, BACK_WIDTH),
             Self::Overview | Self::Office => (MARGIN + BACK_WIDTH + GAP, NAV_WIDTH),
             Self::Exam => (MARGIN + BACK_WIDTH + GAP * 2. + NAV_WIDTH, NAV_WIDTH),
+            Self::Chart => (MARGIN + BACK_WIDTH + GAP * 2. + NAV_WIDTH, NAV_WIDTH),
             Self::Next if zoomed => (MARGIN + BACK_WIDTH + GAP * 2. + NAV_WIDTH, NEXT_WIDTH),
             Self::Next => (MARGIN + BACK_WIDTH + GAP * 3. + NAV_WIDTH * 2., NEXT_WIDTH),
         };
@@ -197,7 +200,7 @@ pub(super) struct Keycap;
 pub(super) fn button_at(window: &Window, rig: &Rig, done: bool) -> Option<Button> {
     let bounds = viewport(window.size());
     let point = (window.cursor_position()? - bounds.min) / scale(bounds.size());
-    [Button::Back, Button::Overview, Button::Office, Button::Exam, Button::Next].into_iter()
+    [Button::Back, Button::Overview, Button::Office, Button::Exam, Button::Next, Button::Chart].into_iter()
         .find(|b| b.visible(rig, done) && b.rect(rig.zoomed()).contains(point))
 }
 
@@ -273,15 +276,9 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
             TextColor(if field == Balance::Suspicion { AMBER } else { INK })));
         if field != Balance::Suspicion { label.with_children(|p| { p.spawn(currency.clone()); }); }
     }
-    commands.spawn((ChildOf(root), Balance::Receipt, Text::new(""), font.clone(),
-        TextColor(INK), BackgroundColor(CHARCOAL), children![currency.clone()],
-        Node { position_type: PositionType::Absolute, bottom: px(64),
-            padding: UiRect::axes(px(16),px(8)), ..default() }));
-    commands.spawn((ChildOf(root), VitalsPanel, ImageNode::new(vitals),
-        Node { display: Display::None, position_type: PositionType::Absolute,
-            right: px(MARGIN), bottom: px(64), width: px(384), height: px(288), ..default() }));
+    spawn_panels(commands,root,vitals,images);
     for (button, label) in [(Button::Back, "BACK"), (Button::Overview, "OVERVIEW"),
-        (Button::Office, "OFFICE"), (Button::Exam, "EXAM ROOM"), (Button::Next, "NEXT PATIENT")] {
+        (Button::Office, "OFFICE"), (Button::Exam, "EXAM ROOM"), (Button::Next, "NEXT PATIENT"),(Button::Chart,"EXPANDED")] {
         let rect = button.rect(false);
         commands.spawn((
             ChildOf(root),
@@ -297,7 +294,7 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
                 align_items: AlignItems::Center,
                 ..default()
             },
-            children![(Text::new(label), font.clone(), TextColor(INK), FocusPolicy::Pass)],
+            children![(Text::new(label), font.clone(), TextColor(INK), FocusPolicy::Pass, Caption(button))],
         ));
     }
     commands.spawn((
@@ -346,10 +343,103 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
 pub(super) struct Paper;
 
 #[derive(Component)]
-pub(super) struct VitalsPanel;
+pub(super) struct Caption(Button);
+
+pub(super) const STRIP: (u32,u32) = (204,268);
+pub(super) const REPORT: (u32,u32) = (360,232);
+pub(super) const TRAY_LIST: (u32,u32) = (156,244);
+
+#[derive(Component, Clone, Copy, PartialEq)]
+pub(super) enum Overlay { Chart, Strip, Report, Film, Tray }
+
+fn spawn_panels(commands: &mut Commands, root: Entity, vitals: Handle<Image>, images: &mut Assets<Image>) {
+    use super::displays::{hud,Display as Face};
+    let wave = hud(commands,root,images,Face::Wave,(224,20));
+    for (panel,image) in [
+        (Overlay::Chart,vitals),
+        (Overlay::Film,hud(commands,root,images,Face::Scan,(160,120))),
+        (Overlay::Strip,hud(commands,root,images,Face::Strip,STRIP)),
+        (Overlay::Report,hud(commands,root,images,Face::Report,REPORT)),
+        (Overlay::Tray,hud(commands,root,images,Face::Tray,TRAY_LIST)),
+    ] {
+        let entity = commands.spawn((ChildOf(root),panel, ImageNode::new(image),
+            Node { display: Display::None, position_type: PositionType::Absolute, ..default() })).id();
+        if panel==Overlay::Chart {
+            commands.spawn((ChildOf(entity),ImageNode::new(wave.clone()),Node {
+                position_type: PositionType::Absolute, top: percent(19.*100./168.),
+                width: percent(100.),height: percent(20.*100./168.), ..default()
+            }));
+        }
+    }
+}
+
+fn extent(window: &Window) -> Vec2 {
+    let size = viewport(window.size()).size();
+    size/scale(size)
+}
+
+fn panel_rect(kind: Overlay, size: Vec2, rig: &Rig) -> Rect {
+    let (w,h) = match kind {
+        Overlay::Strip => STRIP, Overlay::Report => REPORT, Overlay::Film => (160,120),
+        Overlay::Tray => TRAY_LIST, Overlay::Chart => (224,168),
+    };
+    let factor: f32 = match kind {
+        Overlay::Chart if rig.expanded => 2.95,
+        Overlay::Chart if rig.station==Station::Monitor => 2.25,
+        Overlay::Chart => 1.65,
+        Overlay::Strip => 1.80, Overlay::Film => 1.30, Overlay::Tray => 1.75, Overlay::Report => 2.10,
+    };
+    let dims = vec2(w as f32,h as f32)*factor.min((size.y-144.)/h as f32);
+    let at = match kind {
+        Overlay::Chart if rig.expanded || rig.station==Station::Monitor => (size-dims)*0.5,
+        Overlay::Report => (size-dims)*0.5,
+        Overlay::Film => vec2(MARGIN,80.),
+        _ => vec2(size.x-dims.x-MARGIN,(size.y-dims.y)*0.5),
+    };
+    Rect::from_corners(at,at+dims)
+}
+
+pub(super) fn panels(window: Single<&Window>, rig: Res<Rig>, work: Res<Workspace>,
+    mut overlays: Query<(&Overlay,&mut Node)>, mut labels: Query<(&Caption,&mut Text)>) {
+    let active = work.case.active(rig.room);
+    let patient = rig.station==Station::Patient;
+    let done = work.case.done();
+    for (&kind,mut node) in &mut overlays {
+        let show = rig.locked() && match kind {
+            Overlay::Report => done && active,
+            Overlay::Chart => !done && (rig.station==Station::Monitor || rig.room==Room3d::Exam
+                && patient && (!active || rig.expanded)),
+            Overlay::Strip => !done && active && patient && !(rig.room==Room3d::Exam && rig.expanded),
+            Overlay::Film => !done && active && patient && work.case.scan_result && !rig.expanded,
+            Overlay::Tray => !done && matches!(rig.station,Station::PrepTable|Station::Tray),
+        };
+        let display = if show { Display::Flex } else { Display::None };
+        if node.display!=display { node.display=display; }
+        if !show { continue; }
+        let rect = panel_rect(kind,extent(&window),&rig);
+        if node.width!=px(rect.width()) || node.left!=px(rect.min.x) || node.top!=px(rect.min.y) {
+            node.left=px(rect.min.x);
+            node.top=px(rect.min.y);
+            node.width=px(rect.width());
+            node.height=px(rect.height());
+        }
+    }
+    for (label,mut text) in &mut labels {
+        if label.0!=Button::Chart {continue;}
+        let value = if rig.expanded { "COMPACT" } else { "EXPANDED" };
+        if text.0!=value { text.0=value.into(); }
+    }
+}
+
+pub(super) fn strip_y(window: &Window,rig: &Rig) -> Option<i32> {
+    let bounds = viewport(window.size());
+    let p = (window.cursor_position()? - bounds.min)/scale(bounds.size());
+    let rect = panel_rect(Overlay::Strip,extent(window),rig);
+    rect.contains(p).then_some(((p.y-rect.min.y)*STRIP.1 as f32/rect.height()) as i32)
+}
 
 #[derive(Component, Clone, Copy)]
-pub(super) enum Choice { Ask(usize), Condition(Kind), Zone(TreatmentZone), Kit(Path), Extra(usize), Send }
+pub(super) enum Choice { Ask(usize), Condition(Kind), Zone(TreatmentZone), Kit(Path), Extra(usize), Treat, Send }
 
 #[derive(Component, Clone, Copy)]
 pub(super) enum Entry {
@@ -393,12 +483,12 @@ fn spawn_clipboard(commands: &mut Commands, root: Entity, font: &TextFont, small
             Node { width: px(512), ..at(36,y+44) }));
     }
     for (i,kind) in exam::KINDS.into_iter().enumerate() {
-        let x = 24+i as i32*136;
-        let b = button(commands,paper,Choice::Condition(kind),x,368,128);
+        let x = 24+i as i32*180;
+        let b = button(commands,paper,Choice::Condition(kind),x,368,172);
         label(commands,b,kind.label());
-        let check = ["REFLEX","PRESSURE","SOUND","TEMP"][i];
+        let check = ["REFLEX","SOUND","TEMP"][i];
         commands.spawn((ChildOf(paper),Text::new(check),small.clone(),TextColor(TEAL),
-            at(x+64-check.len() as i32*5,340)));
+            at(x+86-check.len() as i32*5,340)));
     }
     for (i,zone) in exam::ZONES.into_iter().enumerate() {
         let b = button(commands,paper,Choice::Zone(zone),584+i as i32*152,368,144);
@@ -424,17 +514,19 @@ fn spawn_clipboard(commands: &mut Commands, root: Entity, font: &TextFont, small
     }
     commands.spawn((ChildOf(footer),Entry::Total,Text::new(""),font.clone(),TextColor(INK),
         at(24,20),children![currency.clone()]));
-    commands.spawn((ChildOf(footer),Entry::Exposure,Text::new(""),small.clone(),TextColor(AMBER),at(280,20)));
-    let send = button(commands,footer,Choice::Send,816,12,216);
+    commands.spawn((ChildOf(footer),Entry::Exposure,Text::new(""),small.clone(),TextColor(AMBER),at(208,20)));
+    let treat = button(commands,footer,Choice::Treat,620,12,200);
+    label(commands,treat,"TREAT IN EXAM");
+    let send = button(commands,footer,Choice::Send,828,12,204);
     commands.spawn((ChildOf(send),Entry::Send,Text::new(""),font.clone(),TextColor(INK),FocusPolicy::Pass));
 }
 
 pub(super) fn clipboard(
     mut rig: ResMut<Rig>, mut work: ResMut<Workspace>, mut clinic: ResMut<Clinic>,
     mut paper: Single<&mut Node, With<Paper>>,
-    mut panel: Single<&mut Node, (With<VitalsPanel>, Without<Paper>)>,
+    table: Res<super::scene::TablePlacement>,
     mut choices: Query<(&Choice, &Interaction, &mut BackgroundColor, &mut Node),
-        (Without<Paper>, Without<VitalsPanel>)>,
+        Without<Paper>>,
     mut entries: Query<(&Entry, &mut Text)>,
     mouse: Res<ButtonInput<MouseButton>>, window: Single<&Window>,
     mut previous: Local<Option<(u64, Fees, super::chart::Decisions, [bool;3], i32, bool)>>,
@@ -442,20 +534,21 @@ pub(super) fn clipboard(
     let exam = rig.room == Room3d::Exam && rig.locked();
     let open = exam && rig.station == Station::Clipboard;
     let visible = |show| if show { Display::Flex } else { Display::None };
-    let monitor = visible(exam && rig.station == Station::Patient);
-    if panel.display != monitor { panel.display = monitor; }
     if paper.display != visible(open) { paper.display = visible(open); }
     if !open { return; }
     let chart = work.case.record.chart;
     let paid = work.case.record.receipt.is_some();
+    let locked = work.case.exam.submitted;
+    let mut route = None;
     let draft = &mut work.case.exam;
     if window.focused && mouse.just_pressed(MouseButton::Left) {
         for (choice,state,_,_) in &choices {
             if *state != Interaction::Pressed { continue; }
             match *choice {
-                Choice::Send => rig.pending = Some(Station::OpDoor),
+                Choice::Send => route = Some(Room3d::Op),
+                Choice::Treat => route = Some(Room3d::Exam),
                 Choice::Ask(i) => draft.asked[i] = true,
-                _ if paid => continue,
+                _ if paid || locked => continue,
                 Choice::Condition(kind) => draft.kind = kind,
                 Choice::Zone(zone) => draft.zone = zone,
                 Choice::Kit(path) => draft.decisions.path = path,
@@ -483,15 +576,34 @@ pub(super) fn clipboard(
             Choice::Zone(zone) => draft.zone == zone,
             Choice::Kit(path) => d.path == path,
             Choice::Extra(i) => [d.extra_scan,d.reha_referral,d.over_60_joint][i],
-            Choice::Send => true,
+            Choice::Send | Choice::Treat => true,
         };
         let fill = if active || *state != Interaction::None { TEAL } else { CHARCOAL };
         bg.set_if_neq(BackgroundColor(fill));
     }
     let asked = draft.asked;
+    if let Some(room) = route {
+        if let Err(reason) = work.case.route(room) {
+            work.notice = (reason,3.);
+        } else if room==Room3d::Op {
+            rig.pending = Some(Station::OpDoor);
+        } else {
+            if !locked {
+                work.return_kit();
+                work.case.submit();
+                work.exam_bench.clear_patient();
+                work.issue_kit();
+            }
+            rig.go(Station::Patient,&table);
+        }
+    }
     let c = work.career(&clinic.game);
-    let fees = Fees::new(&clinic.game,c,chart);
-    let bill = work.case.record.receipt.unwrap_or_else(|| d.quote(chart,fees));
+    let fees = work.case.fees(&clinic.game,c);
+    let bill = work.case.record.receipt.unwrap_or_else(|| {
+        let mut bill = d.quote(chart,fees);
+        if work.case.wrong_room { bill.supplies += 28; bill.risk += 18; }
+        bill
+    });
     let risk = c.risk(bill.risk);
     let key = (work.case.record.seed, fees, d, asked, risk, paid);
     if *previous == Some(key) { return; }
@@ -519,36 +631,26 @@ pub(super) fn clipboard(
 pub(super) struct Ledger;
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Balance { Cash, Due, Suspicion, Receipt }
+pub(super) enum Balance { Cash, Due, Suspicion }
 
 pub(super) fn accounts(work: Res<Workspace>, clinic: Res<Clinic>, rig: Res<Rig>,
     mut ledger: Single<&mut Node, With<Ledger>>,
-    mut fields: Query<(&Balance, &mut Text, &mut Node),Without<Ledger>>,
-    mut previous: Local<Option<(i32,i32,i32,i32,bool,Option<super::chart::Invoice>)>>) {
+    mut fields: Query<(&Balance, &mut Text)>,
+    mut previous: Local<Option<(i32,i32,i32,i32,bool)>>) {
     let c = work.career(&clinic.game);
-    let show = rig.room != Room3d::Op && rig.station != Station::Tray;
+    let show = rig.room != Room3d::Op && !rig.zoomed() && !work.case.done();
     let visible = |v| if v { Display::Flex } else { Display::None };
     if ledger.display != visible(show) { ledger.display = visible(show); }
-    let receipt = work.case.record.receipt.filter(|_| rig.room == Room3d::Op &&
-        matches!(rig.station, Station::Overview | Station::Patient));
     let due = if c.cases == 3 { 0 } else { c.bills() + c.story.as_ref().map_or(0, |s| s.debt.min(100)) };
     let preview = work.preview.is_some();
-    let key = (c.cash,due,c.heat,c.cases,preview,receipt);
+    let key = (c.cash,due,c.heat,c.cases,preview);
     if *previous == Some(key) { return; }
     *previous = Some(key);
-    for (field,mut text,mut node) in &mut fields {
+    for (field,mut text) in &mut fields {
         let value = match *field {
             Balance::Cash => format!("{} {} ",if preview { "PREVIEW CASH" } else { "CASH" }, c.cash),
             Balance::Due => format!("BILL DUE {due} "),
             Balance::Suspicion => format!("SUSPICION {}%",c.heat),
-            Balance::Receipt => {
-                let display = visible(receipt.is_some());
-                if node.display != display { node.display = display; }
-                let Some(bill) = receipt else { continue };
-                let result = if bill.payout == 0 { "REFUSED" } else if bill.complaint { "COMPLAINT" } else { "PAID" };
-                let close = if c.cases == 3 { format!("BILLS PAID   FINE {}   /   ",c.fines) } else { String::new() };
-                format!("{result}   NET {:+}   /   {close}SUSPICION {}%   /   CASH {} ",bill.net(),c.heat,c.cash)
-            }
         };
         if text.0 != value { text.0 = value; }
     }
@@ -606,7 +708,7 @@ pub(super) fn update(
             Field::Hint => {
                 let display = if hint.is_empty() { Display::None } else { Display::Flex };
                 if node.display != display { node.display = display; }
-                color.set_if_neq(TextColor(if hint == "LOW CASH" { AMBER } else { INK }));
+                color.set_if_neq(TextColor(if hint == "LOW CASH" || hint.starts_with("TRANSFER") || hint.starts_with("EXAM ONLY") { AMBER } else { INK }));
                 if text.0 != hint { text.0 = hint.into(); }
                 continue;
             }

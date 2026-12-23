@@ -5,6 +5,8 @@ mod displays;
 mod exam;
 mod fx;
 mod lighting;
+mod loss;
+mod procedure;
 mod office;
 mod patient;
 mod physics;
@@ -39,6 +41,7 @@ const CHARCOAL: Color = Color::srgb_u8(0x0e, 0x13, 0x14);
 
 pub struct OpRoomPlugin;
 
+// Keep the refill active in debug and release until the user requests otherwise.
 const UNLIMITED_CASH: bool = true;
 
 fn fund_build(mut clinic: ResMut<Clinic>, mut work: ResMut<Workspace>) {
@@ -111,8 +114,8 @@ impl Plugin for OpRoomPlugin {
             .add_systems(PreUpdate, (switch, fund_build).chain().after(InputSystems))
             .add_systems(Update, (resize, ui::resize, lighting::sync_room_lighting.before(camera::navigate)))
             .add_systems(Update, (camera::navigate,
-                (cases::prepare, interact, sync_models, patient::animate, ui::clipboard, ui::accounts, ui::update).chain().run_if(playing),
-                (fx::sync, fx::upload).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
+                (cases::prepare, interact, sync_models, patient::animate, ui::clipboard, ui::accounts, ui::update, ui::panels).chain().run_if(playing),
+                (fx::sync, fx::upload, loss::simulate).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
                 displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
         app.add_systems(Update, ui::fps.run_if(playing));
@@ -153,8 +156,9 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
     let patient = patient::Kit::new(&mut meshes, &mut materials);
     tools::furnish(&mut commands, &rooms, patient.cube.clone(), &mut meshes, &mut materials);
     commands.insert_resource(fx::Kit::new(&mut meshes, &mut materials, &mut images, patient.cube.clone()));
+    let work_cube = patient.cube.clone();
     commands.insert_resource(patient);
-    displays::spawn_marks(&mut commands, rooms.get(Room3d::Op).root, &mut meshes, &mut materials, &mut images);
+    loss::spawn(&mut commands,rooms.get(Room3d::Op).root,work_cube,&mut materials);
     office::spawn(&mut commands, rooms.get(Room3d::Office), &mut meshes, &mut materials, &mut images);
     let vitals = exam::spawn(&mut commands, &assets, rooms.get(Room3d::Exam),
         &mut meshes, &mut materials, &mut images);
@@ -240,7 +244,7 @@ fn cache_view(
     screens: Query<(), (Changed<displays::Screen>, With<Mesh3d>)>,
     dirty: Query<(), (
         Or<(With<scene::Highlight>, With<tools::Model>, With<tools::DrawerModel>, With<scene::Table>,
-            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>)>,
+            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>, With<loss::Particle>, With<fx::Seated>)>,
         Or<(Changed<Transform>, Changed<Visibility>, Changed<MeshMaterial3d<StandardMaterial>>, Changed<fx::Layer>)>,
     )>,
     mut resized: MessageReader<WindowResized>,
@@ -325,6 +329,7 @@ fn switch(
         } else { None };
         match action {
             Some(MenuAction::Enter(room)) => {
+                if room==Room3d::Op { work.practice(); }
                 rig.enter(room);
                 mode.menu = MenuState::Hidden;
             }
@@ -360,9 +365,7 @@ fn switch(
             mode.panel = Some(Panel::open(&mut clinic.game, &work, action));
             mode.active = false;
         } else {
-            let sending = rig.room == Room3d::Exam && action == Station::OpDoor;
             work.through_door(&mut rig, action);
-            if sending && !work.case.done() { work.issue_kit(); }
             rooms.show(&mut commands, Some(rig.room));
             return;
         }
@@ -401,7 +404,7 @@ impl Default for Workspace {
         Self {
             bench: Bench::new(scene::TablePlacement::default().surface()),
             exam_bench: exam::bench(), dial_drift: 0,
-            case: cases::Case::new(0, 0),
+            case: cases::Case::first(0),
             session: None, preview: None, issued: Vec::new(), loaned: Vec::new(),
             drawer: tools::Drawer::default(), hover_tool: None,
             hint: "", notice: ("", 0.), cash_flash: (CHARCOAL, 0.),
@@ -433,13 +436,22 @@ impl Workspace {
             Station::OpDoor => Room3d::Op,
             _ => return,
         };
-        self.leave_room(rig.room);
-        if rig.room == Room3d::Exam && room == Room3d::Op {
-            self.return_kit();
-            self.case.submit();
-            self.bench.clear_patient();
-            self.exam_bench.clear_patient();
+        if room==Room3d::Op && rig.room==Room3d::Exam {
+            if let Err(message) = self.case.route(room) {
+                self.notice = (message,3.);
+                return;
+            }
+            if !self.case.exam.submitted {
+                self.return_kit();
+                self.case.submit();
+                self.bench.clear_patient();
+                self.exam_bench.clear_patient();
+                self.issue_kit();
+            }
+        } else if room==Room3d::Op {
+            self.practice();
         }
+        self.leave_room(rig.room);
         rig.enter(room);
     }
 
@@ -473,7 +485,7 @@ impl Workspace {
         self.notice.1 = 0.;
         let c = self.preview.as_ref().unwrap_or(&game.c);
         self.issued.retain(|lot| lot.until >= c.day && c.stock.slots.contains(&Some(*lot)));
-        for id in [ToolId::Film, ToolId::ShadyFilm, ToolId::Cryo, ToolId::Ice] {
+        for id in [ToolId::Swab, ToolId::Wipe, ToolId::Dressing, ToolId::Pad] {
             if !self.loaned.contains(&id) && !self.issued.iter().any(|&lot| ToolId::from_lot(lot) == id)
                 && c.packed().map(ToolId::from_lot) != Some(id)
             {
@@ -493,26 +505,45 @@ impl Workspace {
         self.preview.as_ref().unwrap_or(&game.c)
     }
 
+    fn practice(&mut self) {
+        if self.case.exam.submitted { return; }
+        self.case.practice();
+        // Keep practice repeatable even when the clinic cannot afford new stock.
+        for id in tools::CATALOG {
+            if !self.bench.has(id) && !self.loaned.contains(&id) { self.loaned.push(id); }
+        }
+    }
+
     fn return_kit(&mut self) {
         self.bench.release();
-        for id in self.loaned.drain(..) { self.bench.remove(id); }
+        self.exam_bench.release();
+        for id in std::mem::take(&mut self.loaned) { self.bench_mut(id.room()).remove(id); }
     }
 
     fn issue_kit(&mut self) {
         // Reserve the signed tools at their physical sources until actually lifted.
-        self.loaned.extend(self.case.kit().filter(|&id| !self.bench.has(id)));
+        for id in self.case.kit() {
+            if !self.bench(id.room()).has(id) && !self.loaned.contains(&id) { self.loaned.push(id); }
+        }
     }
 
     fn take_tool(&mut self, game: &mut Game, id: ToolId) -> Result<(), &'static str> {
         let room = id.room();
         let fresh = !self.bench(room).has(id);
         if fresh {
+            let before = self.career(game);
+            let funds = (before.cash,before.heat);
             self.purchase(game,id)?;
+            let after = self.career(game);
+            let delta = (funds.0-after.cash,after.heat-funds.1);
+            self.case.record.purchases += delta.0;
+            self.case.record.purchase_risk += delta.1;
             self.cash_flash = (TEAL,0.3);
         }
+        let stowed = self.bench(room).stowed(id);
         self.bench_mut(room).grab(id);
         if id.tier() != tools::ToolTier::Proper {
-            if fresh && let Some(local) = self.drawer.source(id) {
+            if (fresh || stowed) && let Some(local) = self.drawer.source(id) {
                 self.bench_mut(room).lift_from_drawer(local);
             }
             self.drawer.close();
@@ -522,7 +553,7 @@ impl Workspace {
 
     fn settle(&mut self, game: &mut Game) {
         if !self.case.exam.submitted || self.case.record.receipt.is_some() { return; }
-        let fees = chart::Fees::new(game, self.career(game), self.case.record.chart);
+        let fees = self.case.fees(game,self.career(game));
         let c = self.preview.as_mut().unwrap_or(&mut game.c);
         if !self.case.settle(c, fees) { return; }
         if c.cases == 3 && c.ending().is_none() { c.finish_day(); }
@@ -559,7 +590,9 @@ impl Workspace {
         let bench = self.bench(room);
         if bench.has(id) { return Err("ALREADY ISSUED"); }
         let slot = id.dock();
-        let i = std::iter::once(slot).chain(0..8).find(|&i| bench.free(i)).unwrap_or(slot);
+        let i = if room==Room3d::Exam { slot } else {
+            std::iter::once(slot).chain(0..8).find(|&i| bench.free(i)).unwrap_or(slot)
+        };
         let tool = id.quote(self.career(game));
         if self.loaned.contains(&id) {
             self.bench_mut(room).spawn(tool,i);
@@ -641,10 +674,67 @@ fn interact(
     work.cash_flash.1 = if prep { (work.cash_flash.1 - dt).max(0.) } else { 0. };
     if !prep || !rig.locked() {
         work.drawer.close();
-        if !rig.locked() || !patient { work.notice.1 = 0.; }
+        if !rig.locked() { work.notice.1 = 0.; }
     }
     work.drawer.tick(dt);
-    if !window.focused || !(prep || patient) {
+    let active = work.case.active(room);
+    if active && work.case.done() {
+        work.bench_mut(room).release();
+        work.settle(game);
+        return;
+    }
+    let overlay = exam && patient && rig.expanded;
+    if patient && active && rig.locked() && window.focused && !overlay && click
+        && let Some(y) = ui::strip_y(&window,&rig) {
+        use procedure::Action;
+        let step = work.case.plan.current();
+        match y {
+            48..=77 => {
+                let id = if y<63 { step.required_tool } else { step.alternate };
+                if let Some(id) = id {
+                    match work.take_tool(game,id) {
+                        Ok(()) => {
+                            let bench = work.bench_mut(room);
+                            if !bench.poses().any(|(t,_,_,side)| t.id==id && side) { bench.transfer(); }
+                            bench.carry(1.);
+                            game.effects.push((1013,0.28));
+                        }
+                        Err(message) => work.notice = (message,1.4),
+                    }
+                }
+            }
+            196..=213 if step.kind==Action::Verify => {
+                work.case.scan = exam::ZONES[(work.case.scan as usize+1)%exam::ZONES.len()];
+            }
+            196..=213 => {
+                let out = work.bench(room).outstanding().next();
+                if let Some(id) = out {
+                    work.bench_mut(room).release();
+                    work.bench_mut(room).put_back(id);
+                    game.effects.push((1013,0.24));
+                } else { rig.go(tray,&table); }
+            }
+            218..=235 if step.kind==Action::Verify => {
+                let accessible = work.case.kit().all(|id| work.bench(room).has(id) || work.loaned.contains(&id));
+                work.case.xray(accessible);
+                game.effects.push((1016,0.25));
+            }
+            218..=235 if step.kind==Action::Count => {
+                let missing = work.bench(room).outstanding().count();
+                work.case.plan.missing = missing;
+                work.case.plan.count();
+                if work.case.done() { work.settle(game); }
+            }
+            218..=235 if !exam => work.case.plan.loss.towel(),
+            240..=257 if step.allow_skip => {
+                let wrong_site = step.kind==Action::Verify && work.case.scan!=work.case.zone();
+                if work.case.plan.skip() && wrong_site { work.case.plan.mistake("WRONG SITE / CHECK CHART",16.); }
+            }
+            _ => {}
+        }
+        return;
+    }
+    if !window.focused || !(prep || patient) || overlay {
         work.bench_mut(room).release();
     } else if !rig.locked() {
         work.bench_mut(room).carry(rig.progress());
@@ -658,14 +748,14 @@ fn interact(
                 work.bench_mut(room).transfer();
                 rig.go(if prep { Station::Patient } else { tray }, &table);
             } else {
-                if patient && exam {
+                if patient && exam && matches!(tool.id,ToolId::Diagnostic(_)) {
                     aim = ray.and_then(|r| exam::aim(r, sockets, tool));
                 } else if patient {
-                    work.hint = work.case.hint(Some(tool.id));
+                    work.hint = tool.id.name();
                     let socket = sockets.get(work.case.zone());
                     let right = Quat::from_rotation_y(table.surface().yaw+socket.yaw) * Vec3::X;
                     aim = ray.and_then(|r| plane(r, socket.world_pos.y + tool.half.y + 0.015))
-                        .map(|goal| work.case.steer(tool.id, position, goal, right));
+                        .map(|goal| goal+right*work.case.plan.drift(tool.id));
                 } else {
                     aim = ray.and_then(|r| plane(r, work.bench(room).prep().top.y + physics::LIFT));
                 }
@@ -726,8 +816,8 @@ fn interact(
     if let Some((id, speed)) = impact {
         let cue = match id {
             ToolId::Diagnostic(_) => 1013,
-            ToolId::Clamp | ToolId::Pliers => 1000,
-            ToolId::Cryo | ToolId::Ice | ToolId::Glue => 1002,
+            ToolId::Forceps | ToolId::Pliers => 1000,
+            ToolId::Dressing | ToolId::Pad | ToolId::Tape => 1002,
             _ => 420,
         };
         game.effects.push((cue, (speed * 0.29).clamp(0.10, 0.52)));
@@ -748,18 +838,35 @@ fn interact(
             if pose.rotation != swing { pose.rotation = swing; }
         }
         if !hint.is_empty() { work.hint = hint; }
-        return;
+        if !active {
+            if held.is_some_and(|(t,_,_)| !matches!(t.id,ToolId::Diagnostic(_))) {
+                if let Err(message) = work.case.route(Room3d::Exam) { work.hint = message; }
+                else { work.hint = "SIGN TREAT IN EXAM ON CLIPBOARD"; }
+            }
+            return;
+        }
     }
-    if work.case.tick(dt.min(0.05), held, sockets, table.surface().yaw, &mut game.effects) {
+    if !active || !window.focused { return; }
+    let site = sockets.get(work.case.zone());
+    let contact = held.and_then(|(tool,pos,speed)| {
+        let local = Quat::from_rotation_y(-table.surface().yaw-site.yaw)*(pos-site.world_pos);
+        (local.y.abs()<0.125).then_some(procedure::Contact { id:tool.id,point:local.xz(),speed })
+    });
+    let missing = work.bench(room).outstanding().count();
+    let plan = &mut work.case.plan;
+    let prev = plan.index;
+    if patient || plan.elapsed>0. {
+        plan.tick(dt.min(0.1),contact,missing,&mut game.effects);
+    }
+    if plan.index!=prev {
         rig.bump = 0.24;
-        work.notice = (if work.case.done() { work.case.record.case_kind } else { "STEP COMPLETE" }, 0.75);
+        work.notice = ("STEP COMPLETE",0.75);
+        work.case.scan_result = false;
     }
-    if work.case.done() { work.settle(game); }
-    if work.hint.is_empty() && rig.locked() && rig.station != Station::Diagnostics
-        && (rig.zoomed() || work.case.exam.submitted)
-        && work.bench.held().is_none() && work.case.record.receipt.is_none() {
-        work.hint = work.case.hint(None);
-    }
+    if work.case.done() {
+        if exam { work.exam_bench.clear_patient(); }
+        work.settle(game);
+    } else if !rig.zoomed() && work.hint.is_empty() { work.hint = "SELECT PATIENT TO CONTINUE"; }
 }
 
 fn sync_models(
@@ -844,8 +951,8 @@ mod tests {
         }
         assert_eq!(game.c.cash,starting);
         work.preview.as_mut().unwrap().cash=0;
-        assert_eq!(work.take_tool(&mut game,ToolId::Clamp),Err("LOW CASH"));
-        assert!(!work.bench.has(ToolId::Clamp));
+        assert_eq!(work.take_tool(&mut game,ToolId::Forceps),Err("LOW CASH"));
+        assert!(!work.bench.has(ToolId::Forceps));
     }
 
     #[test]
@@ -857,18 +964,18 @@ mod tests {
         game.c.examined = true;
         let mut work = Workspace::default();
         work.enter(&game);
-        let price = ToolId::Clamp.quote(&game.c).cost;
-        work.purchase(&mut game, ToolId::Clamp).unwrap();
+        let price = ToolId::Forceps.quote(&game.c).cost;
+        work.purchase(&mut game, ToolId::Forceps).unwrap();
         assert_eq!((game.c.cash, game.c.expenses, game.c.stock.spent), (40 - price, price, price));
         let checkpoint = game.checkpoint.as_ref().unwrap();
         assert_eq!(checkpoint.cash, game.c.cash);
         assert!(!checkpoint.examined);
         let before = game.c.clone();
-        assert_eq!(work.purchase(&mut game, ToolId::Film), Err("LOW CASH"));
+        assert_eq!(work.purchase(&mut game, ToolId::Swab), Err("LOW CASH"));
         assert_eq!(game.c, before);
-        assert!(!work.bench.has(ToolId::Film));
+        assert!(!work.bench.has(ToolId::Swab));
         let (lot, cost) = game.c.offer_pack(Supply::Film, true);
-        work.purchase(&mut game, ToolId::ShadyFilm).unwrap();
+        work.purchase(&mut game, ToolId::Wipe).unwrap();
         assert_eq!(game.c.stock.slots[1], Some(lot));
         assert_eq!(game.c.cash, before.cash - cost);
         assert!(game.c.heat > before.heat);
@@ -882,11 +989,7 @@ mod tests {
             let proper = pair[0].quote(&c);
             let shortcut = pair[1].quote(&c);
             assert_eq!((proper.tier, proper.risk()), (ToolTier::Proper, "RISK: LOW"));
-            let expected = if shortcut.id == ToolId::ShadyFilm {
-                (ToolTier::Shady, 3, "RISK: HIGH")
-            } else {
-                (ToolTier::Cheap, 2, "RISK: MED")
-            };
+            let expected = (ToolTier::Cheap, 2, "RISK: MED");
             assert_eq!((shortcut.tier, shortcut.risk_weight, shortcut.risk()), expected);
             assert!(proper.cost > shortcut.cost && shortcut.handling.friction < proper.handling.friction);
             if let Some(lot) = shortcut.lot {
@@ -901,8 +1004,8 @@ mod tests {
         game.page = Page::Storage;
         let mut work = Workspace::default();
         for (kind, shady, id) in [
-            (Supply::Film, false, ToolId::Film), (Supply::Film, true, ToolId::ShadyFilm),
-            (Supply::Frost, false, ToolId::Cryo), (Supply::Frost, true, ToolId::Ice),
+            (Supply::Film, false, ToolId::Swab), (Supply::Film, true, ToolId::Wipe),
+            (Supply::Frost, false, ToolId::Dressing), (Supply::Frost, true, ToolId::Pad),
         ] {
             game.c.stock.slots[0] = Some(game.c.offer_pack(kind, shady).0);
             game.c.stock.packed = Some(0);
@@ -926,10 +1029,10 @@ mod tests {
         game.save();
         let mut work = Workspace::default();
         work.enter(&game);
-        let seed = (0..100).find(|&n| chart::PatientChart::new(n).age >= 60).unwrap();
+        let seed = (0..100).find(|&n| chart::PatientChart::new(n).age >= 60 && cases::Case::first(n).def.target_room==Room3d::Op).unwrap();
         work.case = cases::Case::first(seed);
         let chart = work.case.record.chart;
-        let fees = chart::Fees::new(&game,&game.c,chart);
+        let fees = work.case.fees(&game,&game.c);
         let draft = chart::Decisions { path: chart::Path::Cheap, extra_scan: true,
             reha_referral: true, over_60_joint: true };
         work.case.exam.decisions = draft;
@@ -950,7 +1053,7 @@ mod tests {
         let before = game.c.clone();
         work.settle(&mut game);
         assert_eq!(game.c,before);
-        work.case.record.steps_done = work.case.record.steps_total;
+        while !work.case.plan.done() { work.case.plan.finish(); }
         work.settle(&mut game);
         let gross = fees.base + fees.extras.iter().map(|e| e.0).sum::<i32>();
         assert_eq!(game.c.cash,before.cash+gross-6);
@@ -1007,14 +1110,14 @@ mod tests {
             work.case.exam.kind = work.case.record.true_kind;
             work.case.exam.zone = work.case.record.true_zone;
             work.case.submit();
-            work.case.record.steps_done = work.case.record.steps_total;
-            cash += game.base_fee(slot) - 24;
+            while !work.case.plan.done() { work.case.plan.finish(); }
+            cash += work.case.fees(&game,&game.c).base - 24;
             work.settle(&mut game);
             assert_eq!(game.c.cases,slot+1);
             if slot < 2 {
                 let mut resumed = Workspace::default();
                 resumed.enter(&game);
-                assert_ne!(exam::truth(seed),exam::truth(resumed.case.record.seed));
+                assert_ne!(seed,resumed.case.record.seed);
             }
         }
         assert_eq!(game.c.cash,cash-game.c.bills());

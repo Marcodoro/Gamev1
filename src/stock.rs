@@ -16,8 +16,8 @@ pub enum Supply {
 impl Supply {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Film => "Echo-Film",
-            Self::Frost => "Frostkern",
+            Self::Film => "Antiseptik",
+            Self::Frost => "Wundauflage",
         }
     }
 pub fn effect(self) -> &'static str {

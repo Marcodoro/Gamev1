@@ -1,6 +1,6 @@
 //! Seeded intake and the single invoice shared by the clipboard and discharge.
 use crate::{career::Career, game::Game};
-use super::{exam, patient::Dice};
+use super::patient::Dice;
 
 const FIRST: [&str;32] = [
     "Anna","Ben","Carla","David","Elena","Felix","Greta","Hugo",
@@ -185,9 +185,11 @@ impl PatientChart {
             0..=4 => "PUBLIC", 5..=7 => "PRIVATE", _ => "SELF-PAY",
         };
         let vip = dice.next() % 7 == 0;
-        let severity = 1 + (dice.next() % 5) as i32;
+        let (def,zone) = super::cases::select(seed,age);
+        let (lo,hi) = def.severity_range;
+        let severity = lo + (dice.next() % (hi-lo+1) as u32) as i32;
         let gullible = dice.next() % 5 < 2;
-        let (kind,zone) = exam::truth(seed);
+        let kind = def.id;
         let name = (FIRST[dice.next() as usize % FIRST.len()],LAST[dice.next() as usize % LAST.len()]);
         let budget = if vip { 3 } else { match insurance { "PUBLIC" => 0, "PRIVATE" => 1, _ => 2 } };
         let mut pick = || dice.next() as usize % 6;

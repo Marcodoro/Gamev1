@@ -213,7 +213,6 @@ impl PatientSockets {
 pub(super) struct Kit {
     pub cube: Handle<Mesh>,
     round: Handle<Mesh>,
-    pub ring: Handle<Mesh>,
     colors: std::collections::HashMap<u32, Handle<StandardMaterial>>,
 }
 
@@ -227,7 +226,6 @@ impl Kit {
         Self {
             cube: meshes.add(Cuboid::default()),
             round: meshes.add(Sphere::new(0.5).mesh().ico(1).unwrap()),
-            ring: meshes.add(Torus::new(0.033, 0.043).mesh().major_resolution(12).minor_resolution(4)),
             colors,
         }
     }
@@ -320,6 +318,10 @@ fn motion(seconds: f32, seed: u64, severity: i32) -> (f32,f32) {
     (rise,(t.min(1.-t)*3.5).clamp(0.,1.))
 }
 
+fn eyelids(room: super::Room3d, blink: f32) -> f32 {
+    if room == super::Room3d::Exam { blink } else { 1. }
+}
+
 // Only move visual children. Contact geometry and the camera anchor stay stationary.
 pub(super) fn animate(time: Res<Time>, rig: Res<super::Rig>, work: Res<super::Workspace>,
     mut chests: Query<(&mut Breath,&mut Transform)>,
@@ -332,6 +334,7 @@ pub(super) fn animate(time: Res<Time>, rig: Res<super::Rig>, work: Res<super::Wo
     let r = &work.case.record;
     clock.elapsed += time.delta_secs();
     let (rise,closed) = motion(clock.elapsed,r.seed,r.chart.severity);
+    let closed = eyelids(rig.room,closed);
     // Coalesce sub-pixel breathing with live waveform frames. Blinks have their own short envelope.
     let key = (rig.room,r.seed,super::displays::tick(&time));
     if *sample != Some(key) {
@@ -342,7 +345,7 @@ pub(super) fn animate(time: Res<Time>, rig: Res<super::Rig>, work: Res<super::Wo
     for (lid,mut pose,mut visible) in &mut lids {
         if lid.room != rig.room { continue; }
         visible.set_if_neq(if closed>0. { Visibility::Inherited } else { Visibility::Hidden });
-        if closed>0. {
+        if closed>0. && pose.scale.x != lid.width*closed {
             pose.scale.x = lid.width*closed;
             pose.translation.x = -lid.width*0.25 - lid.width*(1.-closed)*0.5;
         }
@@ -353,13 +356,18 @@ fn face(m: &mut Model, parent: Entity, h: Vec3, a: &PatientAppearance, room: sup
     m.piece(parent, Vec3::ZERO, h * 2., m.skin.clone(), true, 0.);
     for side in [-1., 1.] {
         m.piece(parent, h * vec3(0.08, 0., side * 0.96), h * vec3(0.45,0.36,0.30), m.skin.clone(), true, 0.);
-        m.piece(parent, h * vec3(-0.08,0.91,side*0.35), h * vec3(0.29,0.105,0.32), m.linen.clone(), false, 0.);
-        m.piece(parent, h * vec3(-0.064,0.98,side*0.35), h * vec3(0.14,0.04,0.11), m.ink.clone(), false, 0.);
-        let width = h.x*0.32;
-        m.commands.spawn((ChildOf(parent), Motion, Lid { room, width }, Visibility::Hidden,
-            bevy::light::NotShadowCaster, Mesh3d(m.cube.clone()), MeshMaterial3d(m.skin.clone()),
-            Transform::from_translation(h*vec3(-0.08,1.008,side*0.35))
-                .with_scale(vec3(width,h.y*0.012,h.z*0.34))));
+        if room == super::Room3d::Op {
+            // A closed seam, including before the first animation update.
+            m.piece(parent,h * vec3(-0.08,0.929,side*0.35), h * vec3(0.042,0.06,0.31), m.ink.clone(),false,0.);
+        } else {
+            m.piece(parent, h * vec3(-0.08,0.91,side*0.35), h * vec3(0.29,0.105,0.32), m.linen.clone(), false, 0.);
+            m.piece(parent, h * vec3(-0.064,0.98,side*0.35), h * vec3(0.14,0.04,0.11), m.ink.clone(), false, 0.);
+            let width = h.x*0.32;
+            m.commands.spawn((ChildOf(parent), Motion, Lid { room, width }, Visibility::Hidden,
+                bevy::light::NotShadowCaster, Mesh3d(m.cube.clone()), MeshMaterial3d(m.skin.clone()),
+                Transform::from_translation(h*vec3(-0.08,1.008,side*0.35))
+                    .with_scale(vec3(width,h.y*0.012,h.z*0.34))));
+        }
         m.piece(parent, h * vec3(-0.30,0.91,side*0.36), h * vec3(0.065,0.07,0.38), m.hair.clone(), false, side*0.18);
     }
     m.piece(parent, h * vec3(0.14,1.,0.), h * vec3(0.27,0.33,0.22), m.skin.clone(), false, 0.);
@@ -470,6 +478,8 @@ mod tests {
                 let t = step as f32*0.01;
                 let (y,blink) = motion(t,seed,1+(seed%5) as i32);
                 assert!((0.0..=CHEST_RISE).contains(&y) && (0.0..=1.).contains(&blink));
+                assert_eq!(eyelids(super::super::Room3d::Op,blink),1.);
+                assert_eq!(eyelids(super::super::Room3d::Exam,blink),blink);
                 if blink>0. {
                     if shut==0 {
                         if let Some(prev) = last { assert!((299..=601).contains(&(step-prev))); }

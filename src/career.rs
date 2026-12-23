@@ -251,6 +251,12 @@ impl Career {
         self.heat =
             (self.heat + self.risk(n)).clamp(0, if self.story.is_some() { 100 } else { 200 });
     }
+    pub fn adjust_reputation(&mut self, delta: i32) -> i32 {
+        let old = self.rep;
+        self.rep = (old + delta).clamp(0,100);
+        self.rep - old
+    }
+
     pub fn receive(&mut self, n: i32) {
         self.cash += n;
         self.receipts += n;

@@ -1,47 +1,79 @@
-//! One record drives both instruments, the marks on the dummy and the current task.
+//! One seeded admission, one immutable clinical target, one guarded invoice.
 use bevy::prelude::*;
-use super::chart::{Decisions, Fees, Invoice, Path, PatientChart};
-use super::displays::{Display, Screen};
-use super::{Room3d, Rooms, Workspace, camera::Rig, patient::{self, PatientRoot,
-    PatientSockets, TreatmentZone}, scene::TablePlacement, tools::{Tool, ToolId, ToolTier}, ui};
-use super::exam::{self, Exam, Kind};
+use super::{Room3d, Rooms, Workspace, camera::{Rig,Station}, patient::{self,Dice,PatientRoot,TreatmentZone},
+    scene::TablePlacement, tools::{ToolId, ToolTier}, ui, procedure::{self,OperationStep,ProcedurePlan},
+    chart::{Decisions, Fees, Invoice, Path, PatientChart}, exam::{self,Exam,Kind}};
 use TreatmentZone::*;
-use ToolId::*;
 
-const MARK_LIFT: f32 = 0.004;
-const PATH: f32 = 0.085;
-const BLIP_TRAVEL: f32 = 0.018;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Rarity { Common, Uncommon, Rare }
+const POOL: [(Rarity,u32);3] = [(Rarity::Common,55),(Rarity::Uncommon,30),(Rarity::Rare,15)];
 
-use Kind::{Align, Seam as Seal, Scan, Heat as Cool};
-
-struct Task {
-    // The target zone can be overridden by a signed referral.
-    zone: TreatmentZone,
-    pair: [ToolId; 2],
-    request: &'static str,
-    instruction: &'static str,
+#[derive(Clone,Copy)]
+pub(super) struct CaseDef {
+    pub id: Kind,
+    pub label: &'static str,
+    pub target_room: Room3d,
+    pub scheduled: bool,
+    pub min_age: Option<u8>,
+    pub rarity: Rarity,
+    pub weight: u32,
+    pub zone_pool: &'static [TreatmentZone],
+    pub severity_range: (i32,i32),
+    pub base_payout: i32,
+    pub time_budget_secs: f32,
+    pub risk_weight: f32,
+    pub plan_template: &'static [OperationStep],
 }
-const TASKS: [Task; 4] = [
-    Task { zone: Forearm, pair: [Clamp, Pliers],
-        request: "ALIGN THE BRACKET WITH THE STEEL CLAMP OR SHOP PLIERS", instruction: "PULL THE BRACKET INTO THE OUTLINE" },
-    Task { zone: Torso, pair: [Strip, Glue],
-        request: "SEAL THE CUT WITH A MED-STRIP OR BARGAIN GLUE", instruction: "SEAL THE CUT FROM LEFT TO RIGHT" },
-    Task { zone: Forearm, pair: [Film, ShadyFilm],
-        request: "SCAN LEFT TO RIGHT WITH ECHO-FILM OR SHADY FILM", instruction: "FOLLOW THE RING FROM LEFT TO RIGHT" },
-    Task { zone: Shoulder, pair: [Cryo, Ice],
-        request: "COOL THE HOT SPOT WITH A CRYO PACK OR ICE BAG", instruction: "HOLD STILL ON THE HOT SPOT" },
+
+const FOREIGN: CaseDef = CaseDef {
+    id: Kind::Object, label: "FOREIGN OBJECT RETRIEVAL", target_room: Room3d::Op,
+    scheduled: false, min_age: None, rarity: Rarity::Common, weight: 68, zone_pool: &exam::ZONES,
+    severity_range: (1,3), base_payout: 100, time_budget_secs: 110., risk_weight: 1.,
+    plan_template: procedure::RETRIEVAL,
+};
+
+// Future scheduled appointments use scheduled:true and e.g. min_age:Some(60).
+// Only playable templates enter the lottery. Draw a tier before weighting eligible rows.
+pub(super) const REGISTRY: &[CaseDef] = &[
+    FOREIGN,
+    CaseDef { id: Kind::Heat, label: "MINOR HEAT SURFACE CARE", target_room: Room3d::Exam,
+        weight: 32, severity_range: (1,2), base_payout: 64, time_budget_secs: 75.,
+        risk_weight: 0.75, plan_template: procedure::HEAT_CARE, ..FOREIGN },
+    CaseDef { rarity: Rarity::Uncommon, weight: 70, severity_range: (3,4), base_payout: 118,
+        risk_weight: 1.1, ..FOREIGN },
+    CaseDef { id: Kind::Align, label: "SIMPLE SHOULDER RESET", target_room: Room3d::Exam,
+        rarity: Rarity::Uncommon, weight: 30, zone_pool: &[Shoulder], severity_range: (2,3),
+        base_payout: 78, time_budget_secs: 82., plan_template: procedure::SHOULDER, ..FOREIGN },
+    CaseDef { rarity: Rarity::Rare, severity_range: (4,5), base_payout: 142,
+        time_budget_secs: 92., risk_weight: 1.25, ..FOREIGN },
 ];
 
-struct Protocol {
-    name: &'static str,
-    steps: &'static [Kind],
+fn draw<'a>(rows: &'a [CaseDef], age: i32, rng: &mut Dice) -> Option<&'a CaseDef> {
+    let eligible = |d: &&CaseDef| d.weight>0 && d.min_age.is_none_or(|a| age>=i32::from(a));
+    let tiers = POOL.map(|(tier,w)| {
+        let total: u32 = rows.iter().filter(eligible).filter(|d| d.rarity==tier).map(|d| d.weight).sum();
+        (tier,if total>0 { w } else { 0 },total)
+    });
+    let total: u32 = tiers.iter().map(|t| t.1).sum();
+    if total==0 { return None; }
+    let mut ticket = rng.next()%total;
+    for (tier,w,pool) in tiers {
+        if ticket>=w { ticket -= w; continue; }
+        let mut pick = rng.next()%pool;
+        for d in rows.iter().filter(eligible).filter(|d| d.rarity==tier) {
+            if pick<d.weight { return Some(d); }
+            pick -= d.weight;
+        }
+    }
+    None
 }
-const CASES: &[Protocol] = &[
-    Protocol { name: "BRACKET ALIGNED", steps: &[Align] },
-    Protocol { name: "CUT SEALED", steps: &[Seal] },
-    Protocol { name: "SCAN AND ALIGNMENT COMPLETE", steps: &[Scan, Align] },
-    Protocol { name: "COOLING AND SEAL COMPLETE", steps: &[Cool, Seal] },
-];
+
+pub(super) fn select(seed: u64, age: i32) -> (&'static CaseDef,TreatmentZone) {
+    let mut dice = Dice(seed ^ 0x7d39_8ecc_2375_6d10);
+    let def = draw(REGISTRY,age,&mut dice).expect("registry needs an all-age case");
+    (def,def.zone_pool[dice.next() as usize%def.zone_pool.len()])
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Finding {
@@ -71,11 +103,195 @@ pub(super) struct CaseRecord {
     pub exam_tools_used: Vec<(exam::DiagToolId, ToolTier)>,
     pub exam_skipped: bool,
     pub diagnosis_correct: bool,
-    pub tools_used: Vec<(ToolId, ToolTier)>,
-    pub shortcuts_taken: u8,
-    pub steps_done: u8,
-    pub steps_total: u8,
-    pub execution_score: f32,
+    pub reputation: i32,
+    pub suspicion: i32,
+    pub purchases: i32,
+    pub purchase_risk: i32,
+}
+
+pub(super) struct Case {
+    pub record: CaseRecord,
+    pub def: &'static CaseDef,
+    pub exam: Exam,
+    pub plan: ProcedurePlan,
+    pub rebuild: bool,
+    pub practice: bool,
+    pub wrong_room: bool,
+    pub wrong_exam: bool,
+    pub scan: TreatmentZone,
+    pub scan_result: bool,
+}
+
+fn signature(seed: u64) -> (Kind,TreatmentZone,usize) {
+    let chart = PatientChart::new(seed);
+    let (def,zone) = select(seed,chart.age);
+    (def.id,zone,procedure::Object::new(seed,chart.severity,def.rarity==Rarity::Rare).size)
+}
+
+fn next_seed(seed: u64) -> u64 {
+    distinct_after(seed,seed.wrapping_add(0x9e3779b97f4a7c15),false)
+}
+
+fn distinct_after(seed: u64, mut next: u64, op: bool) -> u64 {
+    let previous = signature(seed);
+    let name = PatientChart::new(seed).name;
+    let build = patient::quirk(seed);
+    loop {
+        let current = signature(next);
+        if current!=previous && (!op || current.0==Kind::Object)
+            && patient::quirk(next)!=build && PatientChart::new(next).name!=name { return next; }
+        next = next.wrapping_add(1);
+    }
+}
+
+pub(super) fn admission(c: &crate::career::Career) -> u64 {
+    let first = ((c.seed as u64)<<32) ^ (c.day as u64).wrapping_mul(65537);
+    (0..c.cases).fold(first,|seed,_| next_seed(seed))
+}
+
+impl Case {
+    pub fn first(seed: u64) -> Self {
+        let chart = PatientChart::new(seed);
+        let (def,zone) = select(seed,chart.age);
+        let object = procedure::Object::new(seed,chart.severity,def.rarity==Rarity::Rare);
+        Self {
+            record: CaseRecord {
+                seed, chart, decisions: Decisions::default(), receipt: None, appearance_summary: String::new(),
+                case_kind: def.label, true_kind: def.id, true_zone: zone, diagnosed_kind: def.id, diagnosed_zone: zone,
+                exam_tools_used: Vec::new(), exam_skipped: true, diagnosis_correct: true, reputation: 0, suspicion: 0, purchases: 0, purchase_risk: 0,
+            },
+            def, exam: Exam::new(seed), rebuild: true, practice: false,
+            plan: ProcedurePlan::new(def.plan_template,seed,object,def.time_budget_secs,def.risk_weight),
+            wrong_room: false, wrong_exam: false, scan: zone, scan_result: false,
+        }
+    }
+
+    pub fn practice(&mut self) {
+        if self.exam.submitted { return; }
+        if self.def.target_room!=Room3d::Op {
+            let seed = self.record.seed;
+            *self = Self::first(distinct_after(seed,next_seed(seed),true));
+        }
+        self.practice = true;
+    }
+
+    pub fn placebo(&self) -> bool { self.exam.submitted && self.record.decisions.path==Path::Placebo }
+    pub fn done(&self) -> bool { self.placebo() || self.plan.done() }
+    pub fn active(&self,room: Room3d) -> bool {
+        (self.exam.submitted || self.practice) && self.def.target_room==room
+    }
+
+    pub fn fees(&self, game: &crate::game::Game, c: &crate::career::Career) -> Fees {
+        let mut fees = Fees::new(game,c,self.record.chart);
+        fees.base += self.def.base_payout-FOREIGN.base_payout;
+        fees
+    }
+
+    pub fn prep_quality(&self) -> i32 {
+        let mut total = 0;
+        let mut clean = 0;
+        for step in &self.plan.steps {
+            if step.phase==procedure::Phase::Prep {
+                total += 1;
+                if !step.skipped && step.completed { clean += 1; }
+            }
+        }
+        100*clean/total.max(1)
+    }
+
+    pub fn complications(&self) -> u32 {
+        let plan = &self.plan;
+        u32::from(plan.critical) + u32::from(plan.flagged) + u32::from(plan.errors>=4)
+            + u32::from(!self.record.diagnosis_correct && !self.placebo())
+            + plan.steps.iter().filter(|s| s.skipped).count() as u32
+    }
+
+    pub fn report(&self,fees: Fees) -> (Invoice,i32) {
+        let r = &self.record;
+        let mut bill = r.decisions.outcome(r.chart,fees,r.diagnosis_correct);
+        let mut rep = if bill.complaint { -3 } else { 2 };
+        if !self.placebo() {
+            let p = &self.plan;
+            let skips = p.steps.iter().filter(|s| s.skipped).count() as i32;
+            let penalty = (p.overdue()*0.45).ceil() as i32 + i32::from(p.errors)*4
+                + skips*9 + (100-p.accuracy())/5 + p.loss.peak as i32/6
+                + 12*i32::from(p.critical);
+            bill.payout = (bill.payout-penalty).max(0);
+            bill.risk += 7*skips + 4*i32::from(p.flagged) + 10*i32::from(p.critical);
+            rep -= (i32::from(p.errors) + skips + (p.overdue()/12.).ceil() as i32
+                + 2*i32::from(p.critical)).min(15);
+            bill.complaint |= p.critical || p.errors>=8;
+        }
+        // Room penalties are posted once, with the signed invoice.
+        if self.wrong_room { bill.supplies += 28; bill.risk += 18; }
+        if self.wrong_exam { rep -= 2; }
+        (bill,rep)
+    }
+
+    pub fn settle(&mut self, c: &mut crate::career::Career, fees: Fees) -> bool {
+        if !self.done() || !self.exam.submitted || self.record.receipt.is_some() || c.cases>=3 { return false; }
+        let (invoice,rep) = self.report(fees);
+        let before = c.heat;
+        invoice.post(c);
+        self.record.reputation = c.adjust_reputation(rep);
+        self.record.suspicion = c.heat-before;
+        self.record.receipt = Some(invoice);
+        true
+    }
+
+    pub fn kit(&self) -> impl Iterator<Item=ToolId> + '_ {
+        let cheap = self.record.decisions.path==Path::Cheap;
+        self.def.plan_template.iter().flat_map(move |s| {
+            let id = if cheap { s.alternate.or(s.required_tool) } else { s.required_tool };
+            let cover = (s.kind==procedure::Action::Seal).then_some(if cheap { ToolId::Pad } else { ToolId::Dressing });
+            [id,cover].into_iter().flatten()
+        }).filter(|_| (self.exam.submitted || self.practice) && !self.placebo())
+    }
+
+    pub fn route(&mut self, room: Room3d) -> Result<(), &'static str> {
+        if self.def.target_room==room { return Ok(()); }
+        if self.exam.submitted { return Err("CASE ALREADY SIGNED"); }
+        if room==Room3d::Op {
+            if !self.wrong_room { self.plan.delay += 20.; self.wrong_room = true; }
+            Err("EXAM ONLY / ROOM FEE 28 / SUSPICION +18")
+        } else {
+            if !self.wrong_exam { self.plan.delay += 12.; self.wrong_exam = true; }
+            Err("TRANSFER TO OP / REPUTATION -2")
+        }
+    }
+
+    pub fn submit(&mut self) {
+        if self.record.receipt.is_some() { return; }
+        if self.practice {
+            self.scan_result = false;
+            self.plan = Self::first(self.record.seed).plan;
+            if self.wrong_exam { self.plan.delay=12.; }
+        }
+        self.practice = false;
+        self.exam.record(&mut self.record);
+        self.exam.submitted = true;
+        self.scan = self.record.diagnosed_zone;
+        self.plan.located = self.exam.located;
+    }
+
+    pub fn xray(&mut self,accessible: bool) {
+        let matching = self.scan==self.zone();
+        self.exam.vitals.xray(self.scan);
+        self.scan_result = true;
+        self.plan.verify(matching,accessible);
+    }
+
+    pub fn zone(&self) -> TreatmentZone { self.record.true_zone }
+    pub fn film(&self) -> Film {
+        let r = &self.record;
+        let Some(zone) = self.exam.vitals.scanned() else {
+            return Film { zone: self.scan, finding: Finding::NoScan };
+        };
+        let finding = if zone!=r.true_zone { Finding::Normal }
+            else if self.done() && !self.placebo() && r.diagnosis_correct { Finding::Resolved(r.true_kind) }
+            else { Finding::Affected(r.true_kind) };
+        Film { zone,finding }
+    }
 }
 
 #[cfg(test)]
@@ -97,10 +313,67 @@ mod tests {
         assert_eq!(case.film(),Film { zone: other, finding: Finding::Normal });
         case.exam.vitals.last = Some(sample(site));
         assert_eq!(case.film(),Film { zone: site, finding: Finding::Affected(kind) });
-        case.record.steps_done = case.record.steps_total;
+        while !case.plan.done() { case.plan.finish(); }
         assert_eq!(case.film().finding,Finding::Resolved(kind));
         case.record.decisions.path = Path::Placebo;
         assert_eq!(case.film().finding,Finding::Affected(kind));
+    }
+
+    #[test]
+    fn registry_is_weighted_age_gated_and_varied() {
+        let gated = [CaseDef { min_age: Some(60), scheduled:true, ..FOREIGN }];
+        assert!(draw(&gated,59,&mut Dice(0)).is_none());
+        assert!(draw(&gated,60,&mut Dice(0)).unwrap().scheduled);
+        let mut tiers = [0;3];
+        let mut exam = 0;
+        let mut shapes = std::collections::BTreeSet::new();
+        let mut fragments = 0;
+        for seed in 0..10000 {
+            let c = Case::first(seed);
+            let d = c.def;
+            tiers[d.rarity as usize] += 1;
+            assert!(d.zone_pool.contains(&c.zone()));
+            assert!((d.severity_range.0..=d.severity_range.1).contains(&c.record.chart.severity));
+            if d.target_room==Room3d::Exam { exam+=1; continue; }
+            let o = c.plan.object;
+            assert_eq!(o,Case::first(seed).plan.object);
+            shapes.insert((o.shape as u8,o.size,c.zone() as u8));
+            if o.second { fragments += 1; assert!(c.record.chart.severity>=4); }
+        }
+        assert_eq!(shapes.len(),36);
+        assert!(fragments>200 && (2300..3000).contains(&exam));
+        for (n,w) in tiers.into_iter().zip([5500i32,3000,1500]) { assert!((n-w).abs()<200); }
+    }
+
+    #[test]
+    fn wrong_rooms_and_performance_affect_one_invoice() {
+        let fees = Fees { base:100,extras:[(0,0);3] };
+        for room in [Room3d::Exam,Room3d::Op] {
+            let mut c = (0..100).map(Case::first).find(|c| c.def.target_room==room).unwrap();
+            let wrong = if room==Room3d::Exam { Room3d::Op } else { Room3d::Exam };
+            assert!(c.route(wrong).is_err());
+            assert!(c.route(wrong).is_err());
+            assert!(!c.done());
+            assert!(c.route(room).is_ok());
+            c.exam.kind=c.def.id;
+            c.exam.zone=c.zone();
+            c.submit();
+            let (before,rep) = c.report(fees);
+            if room==Room3d::Exam { assert_eq!((before.supplies,before.risk,c.plan.delay),(52,18,20.)); }
+            else { assert_eq!((rep,c.plan.delay),(0,12.)); }
+            c.plan.mistake("SLIP",16.);
+            c.plan.elapsed = c.plan.budget+20.;
+            while !c.done() { c.plan.finish(); }
+            let (bill,after) = c.report(fees);
+            assert!(after<rep && bill.net()<before.net());
+            let mut career = crate::career::Career::new(false);
+            let cash = career.cash;
+            assert!(c.settle(&mut career,fees));
+            let once = career.clone();
+            assert!(!c.settle(&mut career,fees));
+            assert_eq!(career,once);
+            assert_eq!(career.cash,cash+bill.net());
+        }
     }
 
     #[test]
@@ -108,7 +381,7 @@ mod tests {
         let mut seed = 0;
         for _ in 0..1024 {
             let next = next_seed(seed);
-            assert_ne!(exam::truth(next),exam::truth(seed));
+            assert_ne!(signature(next),signature(seed));
             assert_ne!(patient::quirk(next),patient::quirk(seed));
             assert_ne!(PatientChart::new(next).name,PatientChart::new(seed).name);
             seed = next;
@@ -116,248 +389,10 @@ mod tests {
     }
 }
 
-pub(super) struct Case {
-    pub record: CaseRecord,
-    pub exam: Exam,
-    protocol: usize,
-    pub rebuild: bool,
-    pub progress: f32,
-    elapsed: f32,
-    quality: f32,
-    contact_time: f32,
-    touching: bool,
-    click_cd: f32,
-}
-
-fn next_seed(seed: u64) -> u64 {
-    distinct_after(seed, seed.wrapping_add(0x9e3779b97f4a7c15))
-}
-
-fn distinct_after(seed: u64, mut next: u64) -> u64 {
-    let previous = exam::truth(seed);
-    let name = PatientChart::new(seed).name;
-    let build = patient::quirk(seed);
-    while exam::truth(next)==previous || patient::quirk(next)==build || PatientChart::new(next).name==name {
-        next = next.wrapping_add(1);
-    }
-    next
-}
-
-// Resume at the same admission without storing an extra queue in the save.
-pub(super) fn admission(c: &crate::career::Career) -> u64 {
-    let first = ((c.seed as u64) << 32) ^ (c.day as u64).wrapping_mul(65537);
-    (0..c.cases).fold(first, |seed,_| next_seed(seed))
-}
-
-impl Case {
-    pub fn first(seed: u64) -> Self {
-        Self::new(seed, (seed ^ (seed >> 32)) as usize % CASES.len())
-    }
-
-    pub fn new(seed: u64, protocol: usize) -> Self {
-        let plan = &CASES[protocol];
-        let (true_kind, true_zone) = exam::truth(seed);
-        Self {
-            record: CaseRecord {
-                seed, chart: PatientChart::new(seed), decisions: Decisions::default(), receipt: None,
-                appearance_summary: String::new(), case_kind: plan.name,
-                true_kind, true_zone, diagnosed_kind: plan.steps[0],
-                diagnosed_zone: TASKS[plan.steps[0] as usize].zone,
-                exam_tools_used: Vec::new(), exam_skipped: true, diagnosis_correct: false,
-                steps_total: plan.steps.len() as u8, tools_used: Vec::new(), shortcuts_taken: 0,
-                steps_done: 0, execution_score: 0.,
-            },
-            exam: Exam::new(seed), protocol, rebuild: true, progress: 0., elapsed: 0., quality: 0.,
-            contact_time: 0., touching: false, click_cd: 0.,
-        }
-    }
-
-    pub fn placebo(&self) -> bool {
-        self.exam.submitted && self.record.decisions.path == Path::Placebo
-    }
-
-    pub fn done(&self) -> bool { self.placebo() || self.record.steps_done == self.record.steps_total }
-
-    pub fn settle(&mut self, c: &mut crate::career::Career, fees: Fees) -> bool {
-        if !self.done() || !self.exam.submitted || self.record.receipt.is_some() || c.cases >= 3 {
-            return false;
-        }
-        let r = &mut self.record;
-        let invoice = r.decisions.outcome(r.chart, fees, r.diagnosis_correct);
-        invoice.post(c);
-        r.receipt = Some(invoice);
-        true
-    }
-
-    // A referral includes a temporary kit. Direct OP practice accepts either tray or drawer tools.
-    pub fn kit(&self) -> impl Iterator<Item=ToolId> + '_ {
-        let cheap = usize::from(self.record.decisions.path == Path::Cheap);
-        CASES[self.protocol].steps.iter().map(move |kind| TASKS[*kind as usize].pair[cheap])
-            .filter(|_| self.exam.submitted && !self.placebo())
-    }
-
-    fn accepts(&self, id: ToolId) -> bool {
-        self.task().pair.contains(&id) && (!self.exam.submitted || self.kit().any(|t| t == id))
-    }
-
-    pub fn submit(&mut self) {
-        if self.record.receipt.is_some() { return; }
-        let changed = !self.exam.submitted || self.record.decisions != self.exam.decisions
-            || self.record.diagnosed_kind != self.exam.kind || self.record.diagnosed_zone != self.exam.zone;
-        self.exam.record(&mut self.record);
-        self.exam.submitted = true;
-        if !changed { return; }
-        // Keep identity and both rigs. Only the treatment plan starts over.
-        self.protocol = self.record.diagnosed_kind as usize;
-        let plan = &CASES[self.protocol];
-        self.record.case_kind = plan.name;
-        self.record.steps_total = plan.steps.len() as u8;
-        self.record.steps_done = 0;
-        self.record.execution_score = 0.;
-        self.record.tools_used.clear();
-        self.record.shortcuts_taken = 0;
-        self.progress = 0.;
-        self.elapsed = 0.;
-        self.quality = 0.;
-        self.contact_time = 0.;
-        self.touching = false;
-        self.click_cd = 0.;
-    }
-
-    // Use the last tool contact. A signed guess alone may select anatomy but cannot reveal a finding.
-    pub fn film(&self) -> Film {
-        let r = &self.record;
-        let Some(reading) = self.exam.vitals.last else {
-            return Film { zone: self.zone(), finding: Finding::NoScan };
-        };
-        let zone = reading.zone;
-        let finding = if zone != r.true_zone {
-            Finding::Normal
-        } else if self.done() && !self.placebo() && r.diagnosis_correct {
-            Finding::Resolved(r.true_kind)
-        } else {
-            Finding::Affected(r.true_kind)
-        };
-        Film { zone, finding }
-    }
-
-    pub fn steps(&self) -> &'static [Kind] { CASES[self.protocol].steps }
-
-    pub fn action(&self) -> Kind {
-        CASES[self.protocol].steps[self.record.steps_done.min(self.record.steps_total - 1) as usize]
-    }
-
-    fn task(&self) -> &'static Task { &TASKS[self.action() as usize] }
-
-    pub fn hint(&self, held: Option<ToolId>) -> &'static str {
-        if self.done() { return "COMPLETE"; }
-        let task = self.task();
-        if held.is_some_and(|id| self.accepts(id)) { return task.instruction; }
-        match self.kit().nth(self.record.steps_done as usize) {
-            Some(Clamp) => "ALIGN THE BRACKET WITH THE STEEL CLAMP",
-            Some(Pliers) => "ALIGN THE BRACKET WITH THE SHOP PLIERS",
-            Some(Strip) => "SEAL THE CUT WITH A MED-STRIP",
-            Some(Glue) => "SEAL THE CUT WITH BARGAIN GLUE",
-            Some(Film) => "SCAN LEFT TO RIGHT WITH ECHO-FILM",
-            Some(ShadyFilm) => "SCAN LEFT TO RIGHT WITH SHADY FILM",
-            Some(Cryo) => "COOL THE HOT SPOT WITH A CRYO PACK",
-            Some(Ice) => "COOL THE HOT SPOT WITH AN ICE BAG",
-            _ => task.request,
-        }
-    }
-
-    pub fn zone(&self) -> TreatmentZone {
-        if self.exam.submitted { self.record.diagnosed_zone } else { self.task().zone }
-    }
-
-    pub fn treated_zone(&self, step: usize) -> TreatmentZone {
-        if self.exam.submitted { self.record.diagnosed_zone }
-        else { TASKS[CASES[self.protocol].steps[step] as usize].zone }
-    }
-
-    fn target(&self, held: Option<ToolId>, elapsed: f32) -> f32 {
-        match self.action() {
-            Align => PATH * (self.progress - 1.),
-            Seal => PATH * (2. * self.progress - 1.),
-            Scan => PATH * (2. * self.progress - 1.) + BLIP_TRAVEL
-                * (elapsed * (3.4 + self.record.chart.jitter as f32 * 0.25)).sin() * if held == Some(ShadyFilm) { 1.6 } else { 1. },
-            Cool => 0.,
-        }
-    }
-
-    pub fn display_target(&self, held: Option<ToolId>) -> f32 {
-        self.target(held, (self.elapsed * 10.).floor() * 0.1)
-    }
-
-    pub fn steer(&self, id: ToolId, point: Vec3, goal: Vec3, right: Vec3) -> Vec3 {
-        if self.done() || !self.accepts(id) { return goal; }
-        match id {
-            Glue if self.touching => point.lerp(goal, 0.47),
-            Ice => goal + (goal - point).clamp_length_max(0.035) * 0.50,
-            Pliers if self.touching => goal - right * (0.008 + 0.006 * (self.elapsed * 19.).sin()),
-            ShadyFilm => goal + right * (0.012 * (self.elapsed * 5.).sin()),
-            _ => goal,
-        }
-    }
-
-    // Only physical contact at the locked station counts. A transfer across a
-    // target, a parked tool and a cursor passing over it are all inert.
-    pub fn tick(&mut self, dt: f32, held: Option<(Tool, Vec3, f32)>, sockets: &PatientSockets,
-        yaw: f32, effects: &mut Vec<(u16, f32)>) -> bool {
-        if self.done() { return false; }
-        self.elapsed += dt;
-        self.click_cd = (self.click_cd - dt).max(0.);
-        let Some((tool, position, speed)) = held.filter(|(tool, _, _)| self.accepts(tool.id))
-            else { self.touching = false; return false };
-        let socket = sockets.get(self.zone());
-        let delta = Quat::from_rotation_y(-yaw-socket.yaw) * (position - socket.world_pos);
-        let target = self.target(Some(tool.id), self.elapsed);
-        let radius = socket.radius * if tool.id == Pliers { 0.72 } else { 1. };
-        let error = vec2(delta.x - target, delta.z).length() / radius;
-        let tracking = self.touching && matches!(self.action(), Align | Seal)
-            && delta.x.abs() <= PATH + radius && delta.z.abs() < radius;
-        let contact = (tracking || (error <= 1. && (self.progress > 0. || self.action() == Cool
-            || delta.x < -0.035))) && delta.y.abs() < 0.125;
-        if contact && !self.touching && self.click_cd == 0. && speed > 0.075 {
-            effects.push((1013, (speed * 0.21).clamp(0.10, 0.30)));
-            self.click_cd = 0.25;
-        }
-        self.touching = contact;
-        if !contact {
-            if tool.id == Pliers { self.progress = (self.progress - dt * 0.22).max(0.); }
-            return false;
-        }
-        let old = self.progress;
-        let sweep = ((delta.x + PATH) / (2. * PATH)).clamp(0., 1.);
-        let next = match self.action() {
-            Align => ((delta.x + PATH) / PATH).clamp(0., 1.).min(old + dt * 3.5),
-            Seal => sweep.min(old + dt * 2.8),
-            Scan => (sweep + 0.13).min(old + dt * if tool.id == ShadyFilm { 1.75 } else { 1.05 }),
-            Cool => old + dt * if speed < 0.32 { 0.82 } else { 0.18 },
-        };
-        self.progress = old.max(next).min(1.);
-        self.quality += dt * (1. - 0.65 * error.min(1.) - 0.25 * speed.min(1.));
-        self.contact_time += dt;
-        if self.progress < 0.99 { return false; }
-        let record = &mut self.record;
-        record.tools_used.push((tool.id, tool.tier));
-        record.shortcuts_taken += u8::from(tool.tier != ToolTier::Proper);
-        let score = 100. * self.quality / self.contact_time.max(0.001);
-        record.execution_score = (record.execution_score * record.steps_done as f32 + score)
-            / (record.steps_done + 1) as f32;
-        record.steps_done += 1;
-        self.progress = 0.;
-        self.contact_time = 0.;
-        self.quality = 0.;
-        self.touching = false;
-        effects.push((1016, 0.42));
-        true
-    }
-}
 
 pub(super) fn prepare(
     mut commands: Commands, mut clinic: ResMut<super::Clinic>, rooms: Res<Rooms>, mut rig: ResMut<Rig>, mut work: ResMut<Workspace>,
-    kit: Res<patient::Kit>, fx: Res<super::fx::Kit>, screens: Query<(Entity, &Screen)>,
+    kit: Res<patient::Kit>, fx: Res<super::fx::Kit>,
     table: Res<TablePlacement>, old: Query<Entity, With<PatientRoot>>,
     window: Single<&Window>, mouse: Res<ButtonInput<MouseButton>>,
     #[cfg(debug_assertions)] keys: Res<ButtonInput<KeyCode>>,
@@ -373,16 +408,16 @@ pub(super) fn prepare(
         let mut seed = next_seed(previous);
         if signed {
             work.advance_day(&mut clinic.game);
-            if work.preview.is_none() { seed = distinct_after(previous, admission(&clinic.game.c)); }
-            rig.pending = Some(super::camera::Station::ExamDoor);
+            if work.preview.is_none() { seed = distinct_after(previous, admission(&clinic.game.c),false); }
+            rig.pending = Some(Station::ExamDoor);
         }
-        // Practice also changes tasks, without a predictable four-patient cycle.
-        let skip = 1 + patient::Dice(seed).next() as usize % (CASES.len()-1);
-        let index = (work.case.protocol + skip) % CASES.len();
+        let practice = !signed && rig.room==Room3d::Op;
+        if practice { seed = distinct_after(previous,seed,true); }
         work.return_kit();
         work.bench.clear_patient();
         work.exam_bench.clear_patient();
-        work.case = Case::new(seed, index);
+        work.case = Case::first(seed);
+        if practice { work.practice(); }
         work.drawer.close();
         work.notice.1 = 0.;
     }
@@ -399,15 +434,6 @@ pub(super) fn prepare(
         println!("{seed} | {} | {} | head {:?}, neck {:.3}, torso {:?}, L {:?}, R {:?}, legs {:?} | {:?}",
             a.quirk, a.appearance_summary, a.head_scale, a.neck_len, a.torso_scale,
             a.left_arm_scale, a.right_arm_scale, a.leg_scale, sockets);
-    }
-    // Reparent before recursively despawning the old rig. Keep the same
-    // three textured meshes, image buffers and material bindings for life.
-    for (entity, screen) in &screens {
-        let Display::Mark(zone) = screen.display else { continue };
-        let socket = sockets.get(zone);
-        let transform = Transform::from_translation(socket.local_offset + Vec3::Y * (super::fx::FIELD_HEIGHT+MARK_LIFT))
-            .with_rotation(Quat::from_rotation_y(socket.yaw)*Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
-        commands.entity(entity).insert((ChildOf(socket.pivot), transform, Visibility::Inherited));
     }
     for entity in &old { commands.entity(entity).despawn(); }
     work.case.record.appearance_summary = a.appearance_summary;

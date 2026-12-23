@@ -62,7 +62,7 @@ pub(super) fn stations() -> [(Station, Aabb3d); 6] {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum DiagToolId { Ir, Analog, Digital, Tube, Auto, Dial, Hammer, Mallet }
+pub(super) enum DiagToolId { Ir, Analog, Digital, Tube, Auto, Dial, Hammer, Mallet, Probe, WornProbe }
 use DiagToolId::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,15 +83,17 @@ const fn spec(id: DiagToolId, name: &'static str, tier: ToolTier, cost: i32, che
     Spec { id, name, tier, cost, check, half: Vec3::new(x, y, z) }
 }
 
-pub(super) const TOOLS: [Spec; 8] = [
+pub(super) const TOOLS: [Spec; 10] = [
     spec(Ir,      "THERMOMETER",    Proper, 24, Temp,     0.037, 0.021, 0.075),
-    spec(Analog,  "ANALOG STRIP",  Cheap,   3, Temp,     0.021, 0.005, 0.075),
-    spec(Digital, "DIGI-SCOPE",    Proper, 28, Sound,    0.036, 0.015, 0.080),
-    spec(Tube,    "ACOUSTIC TUBE", Cheap,   5, Sound,    0.039, 0.015, 0.083),
-    spec(Auto,    "AUTO-CUFF",     Proper, 22, Pressure, 0.048, 0.024, 0.071),
-    spec(Dial,    "MANUAL DIAL",   Cheap,   4, Pressure, 0.048, 0.024, 0.071),
-    spec(Hammer,  "RUBBER HAMMER", Proper, 16, Reflex,   0.049, 0.020, 0.083),
-    spec(Mallet,  "PLASTIC MALLET",Cheap,   2, Reflex,   0.049, 0.020, 0.083),
+    spec(Analog,  "WORN THERMOMETER",  Cheap,   3, Temp,     0.021, 0.005, 0.075),
+    spec(Digital, "STETHOSCOPE",    Proper, 28, Sound,    0.036, 0.015, 0.080),
+    spec(Tube,    "WORN STETHOSCOPE", Cheap,   5, Sound,    0.039, 0.015, 0.083),
+    spec(Auto,    "PRESSURE CUFF",     Proper, 22, Pressure, 0.048, 0.024, 0.071),
+    spec(Dial,    "LEAKY PRESSURE CUFF",   Cheap,   4, Pressure, 0.048, 0.024, 0.071),
+    spec(Hammer,  "REFLEX HAMMER", Proper, 16, Reflex,   0.049, 0.020, 0.083),
+    spec(Mallet,  "WORN REFLEX HAMMER",Cheap,   2, Reflex,   0.049, 0.020, 0.083),
+    spec(Probe, "ULTRASOUND PROBE", Proper, 30, Sound, 0.044,0.018,0.073),
+    spec(WornProbe, "WORN ULTRASOUND PROBE", Cheap, 6, Sound, 0.044,0.018,0.073),
 ];
 
 impl DiagToolId {
@@ -99,13 +101,13 @@ impl DiagToolId {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Kind { Align, Seam, Scan, Heat }
+pub(super) enum Kind { Align = 0, Object = 2, Heat = 3 }
 use Kind::*;
-pub(super) const KINDS: [Kind; 4] = [Align, Seam, Scan, Heat];
+pub(super) const KINDS: [Kind; 3] = [Align, Object, Heat];
 pub(super) const ZONES: [TreatmentZone; 3] = [Forearm, Shoulder, Torso];
 
 impl Kind {
-    pub fn label(self) -> &'static str { ["ALIGN", "SEAL", "SCAN", "COOL"][self as usize] }
+    pub fn label(self) -> &'static str { match self { Align => "SHOULDER RESET", Object => "FOREIGN OBJECT", Heat => "HEAT CARE" } }
 }
 
 impl TreatmentZone {
@@ -116,28 +118,15 @@ impl TreatmentZone {
 // departure from the reference band identifies the faulty mechanism.
 struct Clue(Kind, TreatmentZone, [i32; 4]);
 const NORMAL: [i32; 4] = [40, 40, 40, 40];
-const DIAGNOSTIC_CLUES: [Clue; 12] = [
-    Clue(Align, Forearm,  [46, 54, 51, 91]),
+const DIAGNOSTIC_CLUES: [Clue; 7] = [
     Clue(Align, Shoulder, [48, 57, 53, 88]),
-    Clue(Align, Torso,    [49, 56, 50, 86]),
-    Clue(Seam,  Forearm,  [51, 58,  8, 48]),
-    Clue(Seam,  Shoulder, [53, 56,  6, 49]),
-    Clue(Seam,  Torso,    [54, 60,  4, 50]),
-    Clue(Scan,  Forearm,  [58, 94, 55, 53]),
-    Clue(Scan,  Shoulder, [57, 91, 56, 55]),
-    Clue(Scan,  Torso,    [56, 89, 57, 54]),
+    Clue(Object,  Forearm,  [58, 94, 55, 53]),
+    Clue(Object,  Shoulder, [57, 91, 56, 55]),
+    Clue(Object,  Torso,    [56, 89, 57, 54]),
     Clue(Heat,  Forearm,  [89, 63, 61, 58]),
     Clue(Heat,  Shoulder, [92, 65, 63, 59]),
     Clue(Heat,  Torso,    [95, 64, 62, 57]),
 ];
-
-pub(super) fn truth(seed: u64) -> (Kind, TreatmentZone) {
-    // Independent of the default direct-entry OP practice rotation.
-    let mut dice = super::patient::Dice(seed ^ 0x7d39_8ecc_2375_6d10);
-    let index = dice.next() ^ dice.next().rotate_left(11);
-    let clue = &DIAGNOSTIC_CLUES[index as usize % DIAGNOSTIC_CLUES.len()];
-    (clue.0, clue.1)
-}
 
 #[derive(Default, Clone, Copy)]
 struct Noise {
@@ -173,6 +162,9 @@ fn sample(truth: (Kind, TreatmentZone), zone: TreatmentZone, id: DiagToolId,
         _ => 0,
     };
     let (value, flag) = match id {
+        Probe | WornProbe if noise.steady < noise.lock_time => (signal + jitter/3,"WAIT"),
+        WornProbe if noise.moving || noise.loud => (signal/2+jitter,"DRIFT"),
+        Probe | WornProbe if truth==(Object,zone) => (signal,"LOCATED"),
         Analog => {
             let gain = (noise.steady / (1.3 + noise.lock_time)).min(1.);
             let lag = ((signal - 31) as f32 * gain).round() as i32;
@@ -195,13 +187,21 @@ fn sample(truth: (Kind, TreatmentZone), zone: TreatmentZone, id: DiagToolId,
 pub(super) struct Vitals {
     pub chart: [[Option<Reading>; 3]; 4],
     pub last: Option<Reading>,
+    film_zone: Option<TreatmentZone>,
 }
 
 impl Vitals {
-    fn log(&mut self, reading: Reading) {
+    pub fn scanned(&self) -> Option<TreatmentZone> {
+        self.film_zone.or_else(|| self.last.map(|r| r.zone))
+    }
+
+    pub fn xray(&mut self, zone: TreatmentZone) { self.film_zone = Some(zone); }
+
+    pub fn log(&mut self, reading: Reading) {
         let check = reading.id.spec().check;
         self.chart[check as usize][reading.zone as usize] = Some(reading);
         self.last = Some(reading);
+        self.film_zone = None;
     }
 
 }
@@ -217,11 +217,13 @@ pub(super) struct Exam {
     pub decisions: Decisions,
     pub quirk: &'static str,
     pub vitals: Vitals,
+    pub located: bool,
     used: Vec<(DiagToolId, ToolTier)>,
     contact: Option<(DiagToolId, TreatmentZone)>,
     steady: f32,
     interval: f32,
     phase: u32,
+    pass: u32,
     noise_time: f32,
     tap_cd: f32,
     kick: f32,
@@ -231,9 +233,9 @@ pub(super) struct Exam {
 impl Exam {
     pub fn new(seed: u64) -> Self {
         Self {
-            kind: Align, zone: Forearm, submitted: false, quirk: "", vitals: Vitals::default(),
+            kind: Align, zone: Forearm, submitted: false, quirk: "", vitals: Vitals::default(), located: false,
             asked: [false;3], decisions: Decisions::default(),
-            used: Vec::new(), contact: None, steady: 0., interval: 0., phase: seed as u32,
+            used: Vec::new(), contact: None, steady: 0., interval: 0., phase: seed as u32, pass: 0,
             noise_time: 0., tap_cd: 0., kick: 0., age: 1.,
         }
     }
@@ -267,13 +269,18 @@ impl Exam {
         let entering = self.contact != Some((id, zone));
         let moving = speed > 0.15;
         if entering {
+            self.pass = self.pass.wrapping_add(1);
             self.contact = Some((id, zone));
             self.interval = 0.;
             self.steady = 0.;
             let entry = (id, id.spec().tier);
             if !self.used.contains(&entry) { self.used.push(entry); }
         }
-        self.steady = if moving { (self.steady - dt*2.).max(0.) } else { self.steady + dt };
+        let reliability = ToolId::Diagnostic(id).reliability();
+        if !reliability.catches(record.seed,id as u8,self.pass) {
+            return "POOR CONTACT / LIFT AND RETRY";
+        }
+        self.steady = if moving { (self.steady - dt*2.).max(0.) } else { self.steady + dt*reliability.speed_mult };
         self.interval -= dt;
         let tap = id.spec().check == Reflex;
         if self.interval <= 0. && (entering || !tap) {
@@ -293,6 +300,7 @@ impl Exam {
             };
             let r = sample((record.true_kind, record.true_zone), zone, id, self.quirk, noise);
             self.vitals.log(r);
+            self.located |= r.flag=="LOCATED";
             if entering && self.tap_cd == 0. {
                 if speed > 0.075 {
                     effects.push((if tap { 1015 } else { 1013 }, (speed*0.17).clamp(0.08,0.28)));
@@ -324,12 +332,7 @@ pub(super) fn aim(ray: Ray3d, sockets: &PatientSockets, tool: Tool) -> Option<Ve
 
 pub(super) fn patient(commands: &mut Commands, parent: Entity, kit: &super::patient::Kit,
     appearance: &super::patient::PatientAppearance, bench: &mut Bench) {
-    let sockets = super::patient::spawn_patient_rig(commands, parent, kit,
-        TABLE, appearance, bench, Room3d::Exam);
-    for s in sockets.iter() {
-        commands.spawn((ChildOf(s.pivot), bevy::light::NotShadowCaster, Mesh3d(kit.ring.clone()), MeshMaterial3d(kit.linen()),
-            Transform::from_translation(s.local_offset + Vec3::Y * 0.006)));
-    }
+    super::patient::spawn_patient_rig(commands, parent, kit, TABLE, appearance, bench, Room3d::Exam);
 }
 
 pub(super) fn spawn(commands: &mut Commands, assets: &AssetServer, room: &Room,
@@ -420,7 +423,7 @@ pub(super) fn spawn(commands: &mut Commands, assets: &AssetServer, room: &Room,
         }
     }
     // The patient HUD remains full detail even while the wall monitor is distant.
-    displays::hud(commands, root, images)
+    displays::hud(commands, root, images, Display::Hud, (224,168))
 }
 
 #[cfg(test)]
@@ -476,8 +479,7 @@ mod tests {
                 assert_eq!((r.diagnosed_kind, r.diagnosed_zone), (kind, zone));
                 assert_eq!(r.diagnosis_correct, (kind, zone) == hidden);
                 assert!(r.exam_skipped && r.exam_tools_used.is_empty());
-                assert_eq!(case.zone(), zone);
-                assert!(case.hint(None).starts_with(["ALIGN","SEAL","SCAN","COOL"][kind as usize]));
+                assert_eq!(case.zone(), hidden.1); // A signed guess never moves the object.
             }
         }
         case.exam.used = vec![(Ir, Proper), (Dial, Cheap)];
@@ -492,6 +494,7 @@ mod tests {
         let table = TablePlacement::default();
         let mut rig = camera::Rig::default();
         let mut work = Workspace::default();
+        work.case.practice();
         for (door, room) in [(Station::Office, Room3d::Office), (Station::ExamDoor, Room3d::Exam),
             (Station::Office, Room3d::Office), (Station::ExamDoor, Room3d::Exam),
             (Station::OpDoor, Room3d::Op), (Station::ExamDoor, Room3d::Exam)] {

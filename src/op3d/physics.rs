@@ -63,6 +63,14 @@ pub(super) fn slot(i: usize) -> Vec3 {
     Vec3::new(TRAY.top.x + x, if i < 4 { TRAY.top.y } else { PREP.top.y }, TRAY.top.z + z)
 }
 
+// The Exam bench carries five diagnostics and six supplies, with five return bays.
+pub(super) fn exam_slot(i: usize) -> Vec3 {
+    let x = [-0.225,-0.082,0.072,0.225][i%4];
+    let z = [-0.205,-0.070,0.065,0.200][i/4];
+    let p = PREP.top + Vec3::new(x,0.,z);
+    p + Vec3::Y * if TRAY.contains(p) { TRAY.top.y-PREP.top.y } else { 0. }
+}
+
 fn fixed(world: &mut PhysicsWorld, at: Vec3, half: Vec3, yaw: f32) -> ColliderHandle {
     world.insert_collider(
         ColliderBuilder::cuboid(half.x, half.y, half.z)
@@ -84,6 +92,8 @@ struct Item {
     body: RigidBodyHandle,
     collider: ColliderHandle,
     patient: bool,
+    stowed: bool,
+    returning: bool,
     fall_speed: f32,
 }
 
@@ -190,6 +200,31 @@ impl Bench {
             hard_bump: None, support: Vec::new() }
     }
 
+    fn dock(&self, i: usize) -> Vec3 {
+        if self.prep_offset==Vec3::ZERO { slot(i) } else { exam_slot(i) }
+    }
+
+    pub fn outstanding(&self) -> impl Iterator<Item=ToolId> + '_ {
+        self.items.iter().filter(|item| !item.stowed && (item.patient || self.held()==Some(item.tool.id)))
+            .map(|item| item.tool.id)
+    }
+
+    // Explicit recovery action. Return one tool to its indexed bay, even if it fell behind a rail.
+    pub fn put_back(&mut self, id: ToolId) {
+        debug_assert!(self.held().is_none());
+        let home = self.dock(id.dock())+self.prep_offset;
+        let Some(item) = self.items.iter_mut().find(|i| i.tool.id==id) else { return };
+        let body = &mut self.world.bodies[item.body];
+        item.stowed = id.tier()==super::tools::ToolTier::Cheap;
+        body.set_enabled(!item.stowed);
+        body.set_translation(home + Vec3::Y*(item.tool.half.y+0.006),true);
+        body.set_rotation(Quat::IDENTITY,true);
+        body.set_linvel(Vec3::ZERO,true);
+        body.set_angvel(Vec3::ZERO,true);
+        item.patient = false;
+        item.fall_speed = 0.;
+    }
+
     pub fn prep(&self) -> Surface {
         Surface { top: PREP.top + self.prep_offset, ..PREP }
     }
@@ -290,6 +325,12 @@ impl Bench {
         self.patient.top.y + height + half.y + 0.015
     }
 
+    pub fn drape_height(&self, point: Vec3) -> Option<f32> {
+        let local = Quat::from_rotation_y(-self.patient.yaw) * (point-self.patient.top);
+        self.support.iter().filter(|(center,h,_)| (local-*center).xz().abs().cmple(h.xz()).all())
+            .map(|(center,h,_)| self.patient.top.y+center.y+h.y+0.013).max_by(f32::total_cmp)
+    }
+
     pub fn clear_patient(&mut self) {
         self.release();
         if self.items.iter().any(|i| i.patient) { self.restock(); }
@@ -300,7 +341,7 @@ impl Bench {
     pub fn restock(&mut self) {
         for item in &mut self.items {
             let body = &mut self.world.bodies[item.body];
-            let p = slot(item.tool.id.dock()) + self.prep_offset + Vec3::Y*(item.tool.half.y+0.003);
+            let p = (if self.prep_offset==Vec3::ZERO { slot(item.tool.id.dock()) } else { exam_slot(item.tool.id.dock()) }) + self.prep_offset + Vec3::Y*(item.tool.half.y+0.003);
             body.set_translation(p,true);
             body.set_rotation(Quat::IDENTITY,true);
             body.set_linvel(Vec3::ZERO,true);
@@ -329,7 +370,7 @@ impl Bench {
     }
 
     pub fn poses(&self) -> impl Iterator<Item = (Tool, Vec3, Quat, bool)> + '_ {
-        self.items.iter().map(|item| {
+        self.items.iter().filter(|item| !item.stowed).map(|item| {
             let body = &self.world.bodies[item.body];
             (item.tool, body.translation(), *body.rotation(), item.patient)
         })
@@ -339,11 +380,15 @@ impl Bench {
         self.items.iter().any(|item| item.tool.id == id)
     }
 
+    pub fn stowed(&self, id: ToolId) -> bool {
+        self.items.iter().any(|i| i.tool.id==id && i.stowed)
+    }
+
     pub fn free(&self, i: usize) -> bool {
         self.poses().all(|(tool, p, q, patient)| {
             if patient || self.held() == Some(tool.id) { return true; }
             let extents = (Mat3::from_quat(q).abs() * tool.half).xz();
-            (p - self.prep_offset - slot(i)).xz().abs().cmpge(extents + Vec2::new(0.054, 0.088)).any()
+            (p - self.prep_offset - self.dock(i)).xz().abs().cmpge(extents + Vec2::new(0.054, 0.088)).any()
         })
     }
 
@@ -351,13 +396,13 @@ impl Bench {
         let h = tool.half;
         let (body, collider) = self.world.insert(
             RigidBodyBuilder::dynamic()
-                .translation(slot(i) + self.prep_offset + Vec3::Y * (h.y + 0.033))
+                .translation(self.dock(i) + self.prep_offset + Vec3::Y * (h.y + 0.033))
                 .enabled_rotations(false, true, false)
                 .linear_damping(2.4).angular_damping(9.).ccd_enabled(true),
             ColliderBuilder::cuboid(h.x, h.y, h.z).mass(0.24)
                 .friction(tool.handling.friction).restitution(0.035),
         );
-        self.items.push(Item { tool, body, collider, patient: false, fall_speed: 0. });
+        self.items.push(Item { tool, body, collider, patient: false, stowed: false, returning: false, fall_speed: 0. });
     }
 
     pub fn remove(&mut self, id: ToolId) {
@@ -381,6 +426,7 @@ impl Bench {
 
     pub fn grab(&mut self, id: ToolId) {
         let Some(index) = self.items.iter().position(|item| item.tool.id == id) else { return };
+        self.items[index].stowed = false;
         let body = &mut self.world.bodies[self.items[index].body];
         let q = body.rotation();
         let yaw = 2. * q.y.atan2(q.w);
@@ -399,6 +445,7 @@ impl Bench {
     pub fn transfer(&mut self) {
         if let Some(grip) = &mut self.grip {
             let item = &mut self.items[grip.index];
+            item.returning = item.patient;
             item.patient = !item.patient;
             grip.start = Some(self.world.bodies[item.body].translation());
             grip.velocity = Vec3::ZERO;
@@ -420,16 +467,22 @@ impl Bench {
         self.carry(1.);
         let Some(grip) = self.grip.take() else { return };
         let item = &self.items[grip.index];
+        if item.returning {
+            let id = item.tool.id;
+            self.items[grip.index].returning = false;
+            self.put_back(id);
+            return;
+        }
         let mut p = self.world.bodies[item.body].translation();
         let mut v = grip.velocity.xz().clamp_length_max(0.48);
         let local = p - self.prep_offset;
-        let dock = !item.patient && v.length() < 0.32 && TRAY.contains(local);
+        let dock = self.prep_offset==Vec3::ZERO && !item.patient && v.length() < 0.32 && TRAY.contains(local);
         let mut yaw = grip.yaw;
         // Once the drawer closes, a dropped tool needs a real support.
         if !item.patient && !PREP.contains(local) {
             let home = item.tool.id.dock();
             let free = std::iter::once(home).chain(4..8).find(|&i| self.free(i)).unwrap_or(home);
-            p = slot(free) + self.prep_offset + Vec3::Y*LIFT;
+            p = self.dock(free) + self.prep_offset + Vec3::Y*LIFT;
             yaw = 0.;
             v = Vec2::ZERO;
         } else if dock {
@@ -481,7 +534,7 @@ impl Bench {
         let body = &self.world.bodies[item.body];
         let mut surface = if item.patient { self.patient } else { prep };
         // A lifted drawer tool can track the cursor over the open drawer.
-        if !item.patient && item.tool.id.dock() >= 4 {
+        if !item.patient && item.tool.tier == super::tools::ToolTier::Cheap {
             let extra = super::tools::travel() * 0.5;
             surface.top.x -= extra;
             surface.half.x += extra;
@@ -508,7 +561,7 @@ impl Bench {
             let mut pose = *body.position();
             pose.rotation = rotation;
             for other in &self.items {
-                if other.patient || other.body == item.body { continue; }
+                if other.patient || other.stowed || other.body == item.body { continue; }
                 pose.translation = next;
                 let b = &mut self.world.bodies[other.body];
                 let shape = self.world.colliders[other.collider].shape();
@@ -537,7 +590,7 @@ impl Bench {
         self.hard_bump = None;
         if self.grip.is_none() && self.floor_drag.is_none()
             && self.casters.iter().all(|c| self.world.bodies[c.body].is_sleeping())
-            && self.items.iter().all(|i| self.world.bodies[i.body].is_sleeping())
+            && self.items.iter().all(|i| i.stowed || self.world.bodies[i.body].is_sleeping())
         {
             self.cooldown = (self.cooldown - dt).max(0.);
             self.caster_cd = (self.caster_cd - dt).max(0.);
@@ -585,6 +638,29 @@ mod tests {
     use crate::career::Career;
 
     #[test]
+    fn count_tracks_patient_and_stowed_drawer_tool() {
+        let surface = Surface { top: Vec3::Y, half: Vec2::new(1.1,0.30),yaw:0. };
+        let mut bench = Bench::new(surface);
+        for id in [ToolId::Forceps, ToolId::Pliers] {
+            bench.spawn(id.quote(&Career::new(false)),id.dock());
+            bench.grab(id);
+            bench.transfer();
+            bench.release();
+            assert_eq!(bench.outstanding().next(),Some(id));
+            bench.put_back(id);
+            assert!(bench.outstanding().next().is_none());
+            assert_eq!(bench.stowed(id),id==ToolId::Pliers);
+            assert!(bench.has(id));
+            bench.grab(id);
+            bench.transfer();
+            bench.transfer();
+            bench.release();
+            assert_eq!(bench.outstanding().count(),0);
+            assert_eq!(bench.stowed(id),id==ToolId::Pliers);
+        }
+    }
+
+    #[test]
     fn caster_rolls_upright_hits_the_wall_and_stops() {
         let surface = Surface { top: Vec3::Y, half: Vec2::new(1.1, 0.30), yaw: 0. };
         let mut bench = Bench::new(surface);
@@ -614,7 +690,7 @@ mod tests {
     fn release_brakes_on_contact_and_carry_docks_without_jitter() {
         let surface = Surface { top: Vec3::Y, half: Vec2::new(1.1, 0.30), yaw: 0. };
         let mut bench = Bench::new(surface);
-        let tool = ToolId::Ice.quote(&Career::new(false));
+        let tool = ToolId::Pad.quote(&Career::new(false));
         bench.spawn(tool, 4);
         let handle = bench.items[0].body;
         let start = slot(4) + Vec3::Y * LIFT;

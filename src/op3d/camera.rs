@@ -142,6 +142,7 @@ pub(super) struct Rig {
     pub hover: Option<Station>,
     pub bump: f32,
     pub zoom: f32,
+    pub expanded: bool,
     goal: f32,
     anchor: TreatmentZone,
     bias: Vec3,
@@ -157,7 +158,7 @@ impl Default for Rig {
             start: Station::Overview.view(&TablePlacement::default()),
             elapsed: GLIDE,
             hover: None,
-            bump: 0., zoom: 0., goal: 0., anchor: TreatmentZone::Forearm,
+            bump: 0., zoom: 0., expanded: false, goal: 0., anchor: TreatmentZone::Forearm,
             bias: Vec3::ZERO, close_view: None,
         }
     }
@@ -210,14 +211,17 @@ impl Rig {
             self.bias = Vec3::ZERO;
             return full;
         }
-        if (adjusting || holding) && let Some(p) = ray.and_then(|r| super::plane(r,site.y)) {
+        if (adjusting || holding && self.room==Room3d::Exam) && let Some(p) = ray.and_then(|r| super::plane(r,site.y)) {
             let bias = (p-site).clamp_length_max(PAN_LIMIT);
             self.bias = self.bias.lerp(bias, if adjusting { 0.5 } else { ease*0.35 });
             if self.bias.distance_squared(bias)<0.0000001 { self.bias = bias; }
         }
         let z = self.zoom;
         // Reach the working zone before the last part of the dolly.
-        let mut focus = full.focus.lerp(site+self.bias, 1.-(1.-z).powi(2));
+        // Reserve the right third for the strip. Keep the site locked under
+        // hand motion at full zoom, including the end of the extraction.
+        let framing = if self.room==Room3d::Op { Vec3::X*0.078*z } else { Vec3::ZERO };
+        let mut focus = full.focus.lerp(site+self.bias+framing, 1.-(1.-z).powi(2));
         if let Some(prev) = self.close_view {
             // Ease across sockets on the transition to a follow-up step.
             if focus.distance_squared(prev.focus)>0.0000001 { focus = prev.focus.lerp(focus,ease); }
@@ -237,6 +241,7 @@ impl Rig {
                 self.start.glide(self.room.view(self.station, table), self.elapsed));
             self.zoom = 0.;
             self.goal = 0.;
+            self.expanded = false;
             self.bias = Vec3::ZERO;
             self.elapsed = 0.;
             self.hover = None;
@@ -294,6 +299,7 @@ pub(super) fn navigate(
     let button = ui::button_at(&window, &rig, work.case.done());
     let click = mouse.just_pressed(MouseButton::Left);
     rig.hover = None;
+    let done = work.case.done();
     let bench = work.bench_mut(rig.room);
     if !window.focused || !mouse.pressed(MouseButton::Left) {
         bench.drop_floor();
@@ -323,11 +329,13 @@ pub(super) fn navigate(
         {
             bench.drop_floor();
             rig.go(Station::Overview, &table);
+        } else if click && button == Some(ui::Button::Chart) {
+            rig.expanded = !rig.expanded;
         } else if click && button == Some(ui::Button::Office) {
             rig.pending = Some(Station::Office);
         } else if click && button == Some(ui::Button::Exam) {
             rig.pending = Some(Station::ExamDoor);
-        } else if !rig.zoomed() && rig.locked() && (button.is_none() || bench.dragging_floor())
+        } else if !done && !rig.zoomed() && rig.locked() && (button.is_none() || bench.dragging_floor())
             && let Some(ray) = cursor_ray(&window, lens, global)
         {
             let prop = rig.room != Room3d::Office && bench.floor_pointer(ray, click);
