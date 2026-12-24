@@ -63,13 +63,8 @@ pub(super) fn slot(i: usize) -> Vec3 {
     Vec3::new(TRAY.top.x + x, if i < 4 { TRAY.top.y } else { PREP.top.y }, TRAY.top.z + z)
 }
 
-// The Exam bench carries five diagnostics and six supplies, with five return bays.
-pub(super) fn exam_slot(i: usize) -> Vec3 {
-    let x = [-0.225,-0.082,0.072,0.225][i%4];
-    let z = [-0.205,-0.070,0.065,0.200][i/4];
-    let p = PREP.top + Vec3::new(x,0.,z);
-    p + Vec3::Y * if TRAY.contains(p) { TRAY.top.y-PREP.top.y } else { 0. }
-}
+// The probe and the worn spare share the two nearest return bays.
+pub(super) fn exam_slot(i: usize) -> Vec3 { slot(i%4) }
 
 fn fixed(world: &mut PhysicsWorld, at: Vec3, half: Vec3, yaw: f32) -> ColliderHandle {
     world.insert_collider(
@@ -309,9 +304,23 @@ impl Bench {
         for (_, _, handle) in self.support.drain(..) { self.world.remove_collider(handle); }
         let rotation = Quat::from_rotation_y(surface.yaw);
         for (center, half) in parts {
-            let handle = fixed(&mut self.world, surface.top + rotation * center, half, surface.yaw);
+            // Include the matte cover once, when this patient's supports are built.
+            let cover = if self.prep_offset==Vec3::ZERO { Vec3::Y*0.008 } else { Vec3::ZERO };
+            let handle = fixed(&mut self.world, surface.top + rotation * (center+cover), half+cover, surface.yaw);
             self.support.push((center, half, handle));
         }
+    }
+
+    // The patient plan always publishes torso, head, arms, then legs in table space.
+    fn clear_head(&self, point: Vec3, half: Vec3, yaw: f32) -> Vec3 {
+        let Some((head,h,_)) = self.support.get(1) else { return point };
+        let q = Quat::from_rotation_y(self.patient.yaw);
+        let mut p = q.inverse()*(point-self.patient.top);
+        let pad = (Mat3::from_rotation_y(yaw-self.patient.yaw).abs()*half).xz()+Vec2::splat(0.018);
+        if (p.z-head.z).abs()<h.z+pad.y {
+            p.x = p.x.max(head.x+h.x+pad.x);
+        }
+        self.patient.top+q*p
     }
 
     fn above_patient(&self, p: Vec3, half: Vec3, landing: bool) -> f32 {
@@ -463,6 +472,25 @@ impl Bench {
         if t >= 1. { self.grip.as_mut().unwrap().start = None; }
     }
 
+    // A tool dropped across the window would hide the next socket. Leave it
+    // on the foot end of this table until the player actually returns it.
+    pub fn release_clear_of(&mut self, site: Vec3) {
+        if let Some(g)=&mut self.grip {
+            let item=&self.items[g.index];
+            let body=&mut self.world.bodies[item.body];
+            let q=Quat::from_rotation_y(self.patient.yaw);
+            let d=q.inverse()*(body.translation()-site);
+            if item.patient && d.x.abs()<0.22 && d.z.abs()<0.16 {
+                let i=item.tool.id.dock();
+                let bay=Vec3::new(0.44+0.13*(i%4) as f32,0.25,if i<4 {0.17} else {-0.17});
+                body.set_translation(self.patient.top+q*bay,true);
+                g.velocity=Vec3::ZERO;
+                g.yaw=self.patient.yaw;
+            }
+        }
+        self.release();
+    }
+
     pub fn release(&mut self) {
         self.carry(1.);
         let Some(grip) = self.grip.take() else { return };
@@ -506,7 +534,11 @@ impl Bench {
         let surface = if item.patient { self.patient } else { self.prep() };
         p = surface.clamp(p, item.tool.half, yaw);
         if item.patient && !self.support.is_empty() {
-            p.y = p.y.max(self.above_patient(p, item.tool.half, true));
+            p = self.clear_head(p,item.tool.half,yaw);
+            let rotated = Mat3::from_rotation_y(yaw-surface.yaw).abs()*item.tool.half;
+            p.y = p.y.max(self.above_patient(p,rotated,true));
+            let end = p+Vec3::new(v.x,0.,v.y)*0.25;
+            if self.clear_head(end,item.tool.half,yaw).distance_squared(end)>1e-8 { v=Vec2::ZERO; }
         }
         let landing = p + Vec3::new(v.x, 0., v.y) * 0.17;
         v = (surface.clamp(landing, item.tool.half, yaw) - p).xz() / 0.17;
@@ -580,6 +612,12 @@ impl Bench {
                 b.apply_impulse(n * impulse, true);
             }
         }
+        if item.patient {
+            let yaw = grip.yaw+wobble;
+            next = self.clear_head(next,item.tool.half,yaw);
+            let footprint = Mat3::from_rotation_y(yaw-self.patient.yaw).abs()*item.tool.half;
+            next.y = next.y.max(self.above_patient(next,footprint,true)+0.014);
+        }
         let body = &mut self.world.bodies[item.body];
         body.set_rotation(rotation, true);
         body.set_translation(next, true);
@@ -636,6 +674,25 @@ impl Bench {
 mod tests {
     use super::*;
     use crate::career::Career;
+
+    #[test]
+    fn head_is_clear_even_after_a_fast_release() {
+        let surface = Surface { top: Vec3::Y, half: Vec2::new(1.1,0.30),yaw:0. };
+        let mut bench = Bench::new(surface);
+        let mut parts = [(Vec3::ZERO,Vec3::splat(0.05));6];
+        parts[1] = (Vec3::new(-0.45,0.12,0.),Vec3::splat(0.12));
+        bench.support_patient(surface,parts);
+        let tool=ToolId::Forceps.quote(&Career::new(false));
+        bench.spawn(tool,0);
+        bench.grab(tool.id);
+        bench.transfer();
+        bench.carry(1.);
+        for _ in 0..80 { bench.advance(DT,Some(surface.top+parts[1].0),0.); }
+        assert!(bench.poses().next().unwrap().1.x >= -0.29);
+        bench.release();
+        for _ in 0..60 { bench.advance(DT,None,0.); }
+        assert!(bench.poses().next().unwrap().1.x >= -0.29);
+    }
 
     #[test]
     fn count_tracks_patient_and_stowed_drawer_tool() {

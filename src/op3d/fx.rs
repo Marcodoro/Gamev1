@@ -52,62 +52,175 @@ type Pixel = [u8;4];
 
 fn rgb(tint: u32) -> Pixel { [(tint>>16) as u8,(tint>>8) as u8,tint as u8,255] }
 
-// The window is a material, never an instruction surface. Only completed
-// physical strips and the final folded dressing change the base layer.
+// Two canvas pixels per sample, clipped to the actual 192 x 60 mm opening.
+const COLS: usize = 64;
+const ROWS: usize = 20;
+const CELL: f32 = 0.003;
+const AUTO_PERCENT: u32 = 90;
+const SLOT_HALF: Vec2 = Vec2::new(0.034,0.015);
+const SLOT_OFFSET: Vec2 = Vec2::new(0.,0.);
+const RIM_DEPTH: f32 = 0.0035;
+
+pub(super) struct Wash {
+    opacity: [u8;COLS*ROWS],
+    hits: u32,
+    revision: u32,
+}
+
+impl Default for Wash {
+    fn default() -> Self { Self { opacity:[0;COLS*ROWS], hits:0, revision:0 } }
+}
+
+impl Wash {
+    pub fn coverage(&self) -> f32 { self.hits as f32/(COLS*ROWS) as f32 }
+    pub fn complete(&self) -> bool { self.hits*100>=AUTO_PERCENT*(COLS*ROWS) as u32 }
+
+    // A swept disc also covers the distance between two cursor samples.
+    pub fn stamp(&mut self, a: Vec2, b: Vec2, radius: f32) {
+        let d=b-a;
+        let inv=1./d.length_squared().max(1e-10);
+        let edge=radius+CELL;
+        let mut dirty=false;
+        for (i,pixel) in self.opacity.iter_mut().enumerate() {
+            if *pixel==255 {continue;}
+            let point=vec2((i%COLS) as f32-31.5,(i/COLS) as f32-9.5)*CELL;
+            let nearest=a+d*((point-a).dot(d)*inv).clamp(0.,1.);
+            let dist=point.distance_squared(nearest);
+            if dist>=edge*edge {continue;}
+            let alpha=((edge-dist.sqrt())*(255./(2.*CELL))).round() as u8;
+            if alpha>*pixel {
+                if alpha>=128 && *pixel<128 { self.hits+=1; }
+                *pixel=alpha;
+                dirty=true;
+            }
+        }
+        if dirty { self.revision=self.revision.wrapping_add(1); }
+    }
+
+    fn sample(&self,x:i32,y:i32) -> u8 {
+        let u=((x-16)*2-1).clamp(0,252) as usize;
+        let v=((y-20)*2-1).clamp(0,76) as usize;
+        let row=|j:usize| {
+            let at=j*COLS;
+            u32::from(self.opacity[at+u/4])*(4-u%4) as u32
+                +u32::from(self.opacity[at+(u/4+1).min(COLS-1)])*(u%4) as u32
+        };
+        ((row(v/4)*(4-v%4) as u32+row((v/4+1).min(ROWS-1))*(v%4) as u32)/16) as u8
+    }
+}
+
+#[test]
+fn brush_threshold_and_repeat_contact() {
+    let mut wash=Wash::default();
+    let tip=super::tools::SWAB_RADIUS;
+    wash.stamp(Vec2::ZERO,Vec2::ZERO,tip);
+    let revision=wash.revision;
+    wash.stamp(Vec2::ZERO,Vec2::ZERO,tip);
+    assert_eq!(revision,wash.revision);
+    wash.hits=1151;
+    assert!(!wash.complete());
+    wash.hits+=1;
+    assert!(wash.complete());
+}
+
+fn amber(tone:u32, amount:u8) -> Pixel {
+    let mut skin=rgb(tone);
+    let golden=if skin[0]>175 { [151,80,24] } else { [194,120,46] };
+    for (channel,warm) in skin.iter_mut().zip(golden) {
+        *channel=(f32::from(*channel)+(warm as f32-f32::from(*channel))*(amount as f32*0.68/255.)) as u8;
+    }
+    skin
+}
+
+#[derive(Clone,Copy,PartialEq)]
+struct Field {
+    tone: u32,
+    action: Action,
+    revision: u32,
+    seed: u64,
+    finish: u8,
+    angle: f32,
+    strips: u16,
+    seat: Vec2,
+    size: usize,
+}
+
 #[derive(Resource,Default)]
 pub(super) struct SurfaceStainCanvas {
-    key: Option<(u32,TreatmentZone,u8,bool)>,
+    key: Option<Field>,
     dirty: bool,
-    replaced: bool,
 }
 
 impl SurfaceStainCanvas {
-    fn prepare(&mut self, case: &super::cases::Case, tone: u32) {
-        let step = case.plan.current();
-        let covered = step.kind==Action::Count || case.plan.done();
-        let strips = if case.plan.dressing { 10 } else if step.kind==Action::Seal {
-            (step.progress*20.) as u8
-        } else { 0 };
-        let key = Some((tone,case.zone(),strips,covered));
+    fn prepare(&mut self, case: &super::cases::Case, tone: u32, dt:f32) {
+        let p = &case.plan;
+        let finish=if p.wash.complete() {
+            let old=self.key.filter(|k| k.seed==case.record.seed).map_or(0,|k| k.finish);
+            old.saturating_add((dt*1150.).ceil() as u8)
+        } else {0};
+        let key = Some(Field { tone, action:if p.current().kind==Action::Verify && !case.site_known() {Action::Clean} else {p.current().kind}, revision:p.wash.revision,seed:case.record.seed,finish,
+            angle:if p.fragment {-0.5} else {p.object.angle}, strips:p.strips,
+            seat:p.object.origin(p.fragment), size:if p.fragment {0} else {p.object.size} });
         if self.key!=key {
-            self.replaced = self.key.is_none_or(|k| k.0!=tone || k.1!=case.zone());
-            self.key = key;
-            self.dirty = true;
+            self.key=key;
+            self.dirty=true;
         }
     }
 
-    fn pixel(&self, x:i32,y:i32) -> Pixel {
-        let (tone,zone,strips,covered) = self.key.unwrap();
-        let half = if zone==TreatmentZone::Torso { 25 } else { 18 };
-        if covered && (x-80).abs()<55 && (y-40).abs()<16 {
-            return rgb(if (y-40).abs()>12 { 0xbfbda9 } else { 0xe7e3d4 });
+    fn pixel(&self, wash:&Wash,x:i32,y:i32) -> Pixel {
+        use super::procedure::{STRIPS,slot_center};
+        let Field { tone,action,finish,strips,seat,size,angle,.. } = self.key.unwrap();
+        let dx = (x-80).abs();
+        let dy = (y-40).abs();
+        let point = vec2((x-80) as f32,(y-40) as f32)*0.0015;
+        let edge = (16-x).max(x-143).max(20-y).max(y-59);
+        if edge>0 { return rgb(match edge {1..=2=>0x1d4054,3..=5=>LIP,7=>0x1e4359,_=>BLUE}); }
+        match action {
+            Action::Verify|Action::Extract => {
+                let local=Vec2::from_angle(angle).rotate(point-seat-SLOT_OFFSET);
+                let half=SLOT_HALF*[0.75,0.9,1.][size];
+                let d=local.abs()-half;
+                let bevel=d.max_element().max((d.x+d.y+0.006)*std::f32::consts::FRAC_1_SQRT_2);
+                if bevel<0. {
+                    return rgb(if bevel < -RIM_DEPTH {0x685247}
+                        else if local.y<0. || local.x< -half.x+0.004 {0x493c36} else {0x99745c});
+                }
+            }
+            Action::Seal if strips==15 => {
+                if (dx-56).abs()<=1 && y%8<5 || (dy-15).abs()<=1 && x%8<5 && dx<=56 {
+                    return rgb(0xc8c6bc);
+                }
+                if dx<55 && dy<14 { return rgb(0x2a695b); }
+            }
+            Action::Seal if dx<60 && dy<=14 => {
+                let i = ((x-20)/30) as usize;
+                debug_assert!(i<STRIPS);
+                let d = ((point.x-slot_center(i).x).abs()/0.0015).round() as i32;
+                if d<=8 {
+                    if strips&(1<<i)!=0 { return rgb(if d>5 {0x2a695b} else {0xc8c6bc}); }
+                    if d>=7 && y%6<4 || dy>=13 && x%6<4 { return rgb(0xc8c6bc); }
+                    return rgb(0x555b56);
+                }
+            }
+            Action::Count if dx<56 && dy<16 => {
+                return rgb(if dy>12 || dx>50 {0x2a695b} else {0xc8c6bc});
+            }
+            _ => {}
         }
-        if (30..30+i32::from(strips)*10).contains(&x) && x%10<6 && (y-40).abs()<11 {
-            return rgb(0xe4ddc4);
-        }
-        let edge = (16-x).max(x-143).max(40-half-y).max(y-(39+half));
-        rgb(match edge { ..=0 => tone, 1..=2 => 0x1d4054, 3..=5 => LIP, 7 => 0x1e4359, _ => BLUE })
+        amber(tone,wash.sample(x,y).max(finish))
     }
 }
 
-pub(super) fn upload(mut canvas: ResMut<SurfaceStainCanvas>, kit: Res<Kit>, time: Res<Time>,
-    mut last: Local<Option<u32>>, mut images: ResMut<Assets<Image>>, mut layers: Query<&mut Layer>,
-    mut buffer: ResMut<super::displays::Buffer>) {
+pub(super) fn upload(work:Res<Workspace>,mut canvas: ResMut<SurfaceStainCanvas>, kit: Res<Kit>,
+    mut images: ResMut<Assets<Image>>, mut layers: Query<&mut Layer>) {
     if !canvas.dirty { return; }
-    let tick = super::displays::tick(&time);
-    // Switching patients or selecting OFF must never show the previous layer.
-    if !canvas.replaced && *last==Some(tick) { return; }
     let Ok(mut layer) = layers.single_mut() else { return };
-    let Some(current) = images.get(&kit.image).and_then(|image| image.data.as_deref()) else { return };
-    let data = &mut buffer.0[..current.len()];
-    for (i,pixel) in data.chunks_exact_mut(4).enumerate() {
-        pixel.copy_from_slice(&canvas.pixel(i as i32%WIDTH,i as i32/WIDTH));
+    let Some(mut image) = images.get_mut(&kit.image) else { return };
+    let Some(data) = image.data.as_deref_mut() else { return };
+    for (i,pixel) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        *pixel = canvas.pixel(&work.case.plan.wash,i as i32%WIDTH,i as i32/WIDTH);
     }
     canvas.dirty = false;
-    canvas.replaced = false;
-    *last = Some(tick);
-    if data == current { return; }
-    images.get_mut(&kit.image).unwrap().data.as_mut().unwrap().copy_from_slice(data);
     layer.set_changed();
 }
 
@@ -142,7 +255,7 @@ impl Kit {
             disc: meshes.add(Cylinder::new(0.5,1.).mesh().resolution(10)),
             colors: MARKS.map(|spec| matte(spec.color)),
             ring: meshes.add(Torus::new(0.021,0.025).mesh().major_resolution(16).minor_resolution(4)),
-            rail: matte(0x525b60), shard: meshes.add(Cylinder::new(0.5,1.).mesh().resolution(3)),
+            rail: matte(0xbac7c8), shard: meshes.add(Cylinder::new(0.5,1.).mesh().resolution(3)),
         }
     }
 }
@@ -174,8 +287,12 @@ impl Layer {
 
 fn drape(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets, plate: Entity) -> Entity {
     let fold = |commands: &mut Commands, parent: Entity, p: Vec3, size: Vec3, mat: &Handle<StandardMaterial>| {
-        commands.spawn((ChildOf(parent),bevy::light::NotShadowCaster,Mesh3d(kit.cube.clone()),MeshMaterial3d(mat.clone()),
-            Transform::from_translation(p).with_scale(size))).id()
+        let mut panel=commands.spawn((ChildOf(parent),bevy::light::NotShadowCaster,Mesh3d(kit.cube.clone()),MeshMaterial3d(mat.clone()),
+            Transform::from_translation(p).with_scale(size)));
+        if mat==&kit.blue && size.y<=0.010 && size.x>0.02 && size.z>0.02 {
+            panel.insert(super::loss::DrapePanel);
+        }
+        panel.id()
     };
     let t = sockets.torso;
     let h = t.half;
@@ -257,6 +374,29 @@ fn drape(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets, plate: En
     flap
 }
 
+pub(super) fn object_parts(commands:&mut Commands, kit:&Kit, root:Entity,
+    finding:Option<(Shape,&Handle<StandardMaterial>)>) {
+    let mut piece = |shape, mesh: &Handle<Mesh>, p, size| {
+        if finding.is_some_and(|(wanted,_)| wanted!=shape) { return; }
+        let material=finding.map_or(&kit.rail,|(_,ink)| ink);
+        let mut part=commands.spawn((ChildOf(root),bevy::light::NotShadowCaster,
+            Mesh3d(mesh.clone()),MeshMaterial3d(material.clone()),Transform::from_translation(p).with_scale(size)));
+        if finding.is_none() { part.insert((ObjectPiece(shape),Visibility::Hidden)); }
+    };
+    use Shape::*;
+    piece(Pin,&kit.cube,Vec3::ZERO,vec3(0.045,0.006,0.005));
+    piece(Pin,&kit.disc,vec3(-0.02,0.001,0.),vec3(0.012,0.009,0.012));
+    piece(Shard,&kit.shard,Vec3::ZERO,vec3(0.053,0.009,0.031));
+    // The ring sits inside the recess even at the largest object scale.
+    piece(Ring,&kit.ring,Vec3::ZERO,vec3(0.76,0.96,0.43));
+    piece(Ring,&kit.cube,vec3(0.016,0.001,0.),vec3(0.007,0.006,0.009));
+    piece(Bolt,&kit.cube,Vec3::ZERO,vec3(0.044,0.009,0.010));
+    piece(Bolt,&kit.cube,vec3(-0.017,0.,0.),vec3(0.013,0.014,0.023));
+    for x in [0.,0.008,0.016] {
+        piece(Bolt,&kit.cube,vec3(x,0.,0.),vec3(0.003,0.012,0.014));
+    }
+}
+
 pub(super) fn mount(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets, initial: &[SurfaceMark]) {
     let owner = sockets.arms[0].pivot;
     let slots = std::array::from_fn(|_| commands.spawn((ChildOf(owner), SurfaceDecalSlot,
@@ -264,21 +404,15 @@ pub(super) fn mount(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets
     let plate = commands.spawn((ChildOf(owner), Transform::default(), Visibility::Hidden)).id();
     let flap = drape(commands,kit,sockets,plate);
     for index in 0..2 {
-        let root = commands.spawn((ChildOf(plate), Seated(index), Visibility::Hidden,Transform::default())).id();
-        let mut piece = |shape, mesh: &Handle<Mesh>, p, size| {
-            commands.spawn((ChildOf(root), ObjectPiece(shape), Visibility::Hidden, bevy::light::NotShadowCaster,
-                Mesh3d(mesh.clone()),MeshMaterial3d(kit.rail.clone()),Transform::from_translation(p).with_scale(size)));
-        };
-        use Shape::*;
-        piece(Pin,&kit.cube,Vec3::ZERO,vec3(0.045,0.006,0.005));
-        piece(Pin,&kit.disc,vec3(-0.02,0.001,0.),vec3(0.012,0.009,0.012));
-        piece(Shard,&kit.shard,Vec3::ZERO,vec3(0.053,0.009,0.031));
-        piece(Ring,&kit.ring,Vec3::ZERO,Vec3::splat(0.78));
-        piece(Bolt,&kit.cube,Vec3::ZERO,vec3(0.044,0.009,0.010));
-        piece(Bolt,&kit.cube,vec3(-0.017,0.,0.),vec3(0.013,0.014,0.023));
-        for x in [0.,0.008,0.016] {
-            piece(Bolt,&kit.cube,vec3(x,0.,0.),vec3(0.003,0.012,0.014));
+        let rim=commands.spawn((ChildOf(plate), Rim(index), Visibility::Hidden, Transform::default())).id();
+        for sign in [-1.,1.] {
+            commands.spawn((ChildOf(rim),Mesh3d(kit.cube.clone()),MeshMaterial3d(kit.colors[1].clone()),
+                Transform::from_xyz(0.,RIM_DEPTH*0.35,sign*SLOT_HALF.y)
+                    .with_rotation(Quat::from_rotation_x(sign*0.4))
+                    .with_scale(vec3(2.*SLOT_HALF.x-0.01,RIM_DEPTH,0.004))));
         }
+        let root = commands.spawn((ChildOf(plate), Seated(index), Visibility::Hidden,Transform::default())).id();
+        object_parts(commands,kit,root,None);
     }
     let mut layer = Layer { slots, marks: std::collections::VecDeque::with_capacity(MAX_MARKS_PER_PATIENT),
         persistent: 0, plan: None, plate, flap };
@@ -292,12 +426,16 @@ pub(super) const FIELD_HEIGHT: f32 = 0.015;
 #[derive(Component)]
 pub(super) struct Seated(usize);
 #[derive(Component)]
+pub(super) struct Rim(usize);
+#[derive(Component)]
 pub(super) struct ObjectPiece(Shape);
 
-pub(super) fn sync(mut commands: Commands, mut canvas: ResMut<SurfaceStainCanvas>, kit: Res<Kit>, work: Res<Workspace>,
+#[expect(clippy::too_many_arguments, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
+pub(super) fn sync(time:Res<Time>,mut commands: Commands, mut canvas: ResMut<SurfaceStainCanvas>, kit: Res<Kit>, work: Res<Workspace>,
     patients: Query<(&PatientRoot,&PatientSockets)>, mut layers: Query<&mut Layer>,
     mut objects: Query<(&Seated,&mut Transform,&mut Visibility)>,
-    mut pieces: Query<(&ObjectPiece,&ChildOf,&mut Visibility),Without<Seated>>) {
+    mut rims: Query<(&Rim,&mut Transform,&mut Visibility),Without<Seated>>,
+    mut pieces: Query<(&ObjectPiece,&ChildOf,&mut Visibility),(Without<Seated>,Without<Rim>)>) {
     let Some((_,sockets)) = patients.iter().find(|(root,_)| root.0==Room3d::Op) else { return };
     let Ok(mut layer) = layers.single_mut() else { return };
     let case = &work.case;
@@ -305,19 +443,30 @@ pub(super) fn sync(mut commands: Commands, mut canvas: ResMut<SurfaceStainCanvas
     let plan = &case.plan;
     let obj = plan.object;
     let show = !case.placebo() && case.def.target_room==Room3d::Op;
-    canvas.prepare(case,sockets.skin);
+    canvas.prepare(case,sockets.skin,time.delta_secs());
     for (index,mut pose,mut vis) in &mut objects {
         let second = index.0==1;
-        let present = matches!(plan.current().kind,Action::Verify|Action::Clean|Action::Extract)
+        let present = (plan.current().kind==Action::Extract || plan.current().kind==Action::Verify && case.site_known())
             && if second { obj.second } else { !plan.fragment };
         vis.set_if_neq(if present { Visibility::Inherited } else { Visibility::Hidden });
         if !present { continue; }
         let moving = second==plan.fragment;
         let pos = if moving { plan.position() } else { obj.fragment() };
-        let scale = if second { 0.53 } else { [0.65,0.86,1.10][obj.size] };
+        let scale = if second { 0.53 } else { [0.65,0.86,1.08][obj.size] };
         let lift = if moving { plan.grip*0.018 } else { 0. };
-        pose.set_if_neq(Transform::from_xyz(pos.x,0.005+lift,pos.y)
+        pose.set_if_neq(Transform::from_xyz(pos.x,RIM_DEPTH*0.75+lift,pos.y)
             .with_rotation(Quat::from_rotation_y(if second { -0.5 } else { obj.angle }))
+            .with_scale(Vec3::splat(scale)));
+    }
+    for (index,mut pose,mut vis) in &mut rims {
+        let second=index.0==1;
+        let visible=second==plan.fragment && (plan.current().kind==Action::Extract || plan.current().kind==Action::Verify && case.site_known());
+        vis.set_if_neq(if visible {Visibility::Inherited} else {Visibility::Hidden});
+        if !visible {continue;}
+        let at=obj.origin(second)+SLOT_OFFSET;
+        let scale=if second {0.75} else {[0.75,0.9,1.][obj.size]};
+        pose.set_if_neq(Transform::from_xyz(at.x,0.,at.y)
+            .with_rotation(Quat::from_rotation_y(if second {-0.5} else {obj.angle}))
             .with_scale(Vec3::splat(scale)));
     }
     let key = (zone,show);

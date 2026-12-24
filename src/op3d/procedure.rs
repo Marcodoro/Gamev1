@@ -7,7 +7,7 @@ use super::loss::Loss;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Phase { Prep, Core, Close, Recovery }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Action { Verify, Clean, Extract, Seal, Count, Cool, Cover, Align, Support }
+pub(super) enum Action { Verify, Clean, Extract, Seal, Count }
 
 #[derive(Clone, Copy)]
 pub(super) struct OperationStep {
@@ -37,22 +37,11 @@ const fn step(phase: Phase, kind: Action, label: &'static str, instruction: &'st
 
 pub(super) const RETRIEVAL: &[OperationStep] = &[
     step(Prep,Verify,"CHECK AND PREP","X-RAY THE CHART SITE / CHECK KIT",None,0.,true),
-    step(Prep,Clean,"DISINFECT","SWEEP THE WINDOW LEFT TO RIGHT",Some((Swab,Some(Wipe))),0.038,true),
-    step(Core,Extract,"LOCATE AND EXTRACT","GRIP OBJECT / PULL SLOWLY",Some((Forceps,Some(Pliers))),0.027,false),
-    step(Close,Seal,"CLOSE AND DRESS","TRACE THE CENTRE LEFT TO RIGHT",Some((Strip,Some(Tape))),0.026,false),
+    step(Prep,Clean,"DISINFECT","SWEEP UNTOUCHED AREAS",Some((Swab,Some(Wipe))),0.038,true),
+    step(Core,Extract,"LOCATE AND EXTRACT","GRIP OBJECT / PULL SLOWLY",Some((Forceps,Some(Pliers))),0.035,false),
+    step(Close,Seal,"CLOSE AND DRESS","FILL THE DASHED SLOTS",Some((Strip,Some(Tape))),0.038,false),
     step(Recovery,Count,"TOOL COUNT","RETURN TOOLS / LET VITALS SETTLE",None,0.,false),
 ];
-pub(super) const HEAT_CARE: &[OperationStep] = &[
-    step(Prep,Cool,"COOL SURFACE","HOLD STILL ON SITE",Some((Compress,Some(Saline))),0.078,false),
-    step(Prep,Clean,"PREP SITE","SWEEP LEFT TO RIGHT OVER SITE",Some((PrepSwab,None)),0.065,false),
-    step(Close,Cover,"DRESS SITE","HOLD STILL ON SITE",Some((DressingPad,None)),0.078,false),
-];
-pub(super) const SHOULDER: &[OperationStep] = &[
-    step(Prep,Verify,"VERIFY OFFSET","X-RAY THE SHOULDER",None,0.,false),
-    step(Core,Align,"CONTROLLED RESET","HOLD AT SHOULDER / SLIDE RIGHT",Some((Wrap,None)),0.058,false),
-    step(Close,Support,"SUPPORT","HOLD STILL AT SHOULDER",Some((Sling,None)),0.078,false),
-];
-
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Shape { Pin, Shard, Ring, Bolt }
 
@@ -95,7 +84,13 @@ pub(super) struct Contact {
 }
 
 const EXTRACT_DISTANCE: f32 = 0.067;
-const SWEEP_HALF: f32 = 0.074;
+pub(super) const STRIPS: usize = 4;
+pub(super) const FIELD_HALF: f32 = 0.09;
+
+// Rendering and swept contact share the same centres in the socket plane.
+pub(super) fn slot_center(i: usize) -> Vec2 {
+    vec2(FIELD_HALF * (2.*(i as f32+0.5)/STRIPS as f32-1.),0.)
+}
 const STALL_SECS: f32 = 0.48;
 const PENALTY_SECS: f32 = 3.;
 
@@ -105,6 +100,10 @@ pub(super) struct ProcedurePlan {
     pub object: Object,
     pub fragment: bool,
     pub dressing: bool,
+    pub wash: super::fx::Wash,
+    pub strips: u16,
+    previous: Option<Vec2>,
+    pub total_out: usize,
     pub located: bool,
     pub elapsed: f32,
     pub budget: f32,
@@ -113,8 +112,6 @@ pub(super) struct ProcedurePlan {
     pub loss: Loss,
     pub pulse: f32,
     pub baseline: f32,
-    pub trend: i32,
-    pub beat: f32,
     pub used: Vec<ToolId>,
     pub missing: usize,
     pub flagged: bool,
@@ -137,7 +134,6 @@ pub(super) struct ProcedurePlan {
     last: Option<ToolId>,
     hold: f32,
     speed: f32,
-    quiet: f32,
     noise: f32,
 }
 
@@ -147,12 +143,12 @@ impl ProcedurePlan {
         let baseline = (64+dice.next()%21) as f32;
         let reserve = (95+dice.next()%6) as f32;
         Self {
-            steps: template.to_vec(), index: 0, object, fragment: false, dressing: false, located: false,
+            steps: template.to_vec(), index: 0, object, fragment: false, dressing: false, wash: super::fx::Wash::default(), strips: 0, previous: None, total_out: 0, located: false,
             elapsed: 0., budget: budget + (dice.next()%25) as f32-12., stress: 0., stability: reserve,
-            loss: Loss::new(seed), pulse: baseline, baseline, trend: 0, beat: 0., used: Vec::new(),
+            loss: Loss::new(seed), pulse: baseline, baseline, used: Vec::new(),
             missing: 0, flagged: false, warning: "", delay: 0., errors: 0, critical: false,
             grip: 0., next_slip: 0., offset: 0., progress_error: 0., samples: 0., seed, risk, reserve, cooldown: 0.,
-            pass: 0, engaged: false, wrong: None, last: None, hold: 0., speed: 0., quiet: 0., noise: 0.,
+            pass: 0, engaged: false, wrong: None, last: None, hold: 0., speed: 0., noise: 0.,
         }
     }
 
@@ -161,7 +157,7 @@ impl ProcedurePlan {
         if step.kind==Seal && self.dressing {
             step.required_tool = Some(Dressing);
             step.alternate = Some(Pad);
-            step.instruction = "HOLD STILL OVER THE SEAL";
+            step.instruction = "HOLD PAD ON THE SEAL";
         }
         step
     }
@@ -171,7 +167,7 @@ impl ProcedurePlan {
         let step = self.current();
         if self.done() || !step.allow_skip || step.phase!=Prep { return false; }
         self.steps[self.index].skipped = true;
-        self.stress += 12.;
+        self.stress = (self.stress+12.).min(100.);
         if step.kind==Verify { self.located=false; }
         self.finish();
         true
@@ -189,14 +185,19 @@ impl ProcedurePlan {
         self.reset_grip();
         self.warning = "";
         self.cooldown = 0.;
-        self.quiet = 0.;
     }
 
     fn reset_grip(&mut self) {
         self.engaged = false;
+        self.previous = None;
         self.grip = 0.;
         self.hold = 0.;
         self.offset = 0.;
+    }
+
+    pub fn towel_prompt(&self) -> bool {
+        matches!(self.current().kind,Extract|Seal) && self.loss.needs_towel()
+            && matches!(self.warning,""|"SEAL SET / CHANGE TOOL"|"SECOND FRAGMENT")
     }
 
     pub fn engaged(&self) -> bool { self.engaged && self.hold>0.09+self.object.tightness*0.17 }
@@ -206,7 +207,7 @@ impl ProcedurePlan {
 
     pub fn overdue(&self) -> f32 { (self.elapsed+self.delay-self.budget).max(0.) }
     pub fn strain(&self) -> f32 {
-        ((self.elapsed+self.delay)/self.budget*100.).clamp(0.,999.)
+        ((self.elapsed+self.delay)/self.budget.max(1.)*100.).clamp(0.,100.)
     }
     pub fn rating(&self) -> f32 {
         self.reserve - (self.errors as f32*4. + self.overdue()*0.32 + self.loss.peak*0.22
@@ -237,7 +238,7 @@ impl ProcedurePlan {
 
     pub fn verify(&mut self, matching: bool, accessible: bool) {
         if self.done() || self.current().kind!=Verify { return; }
-        if !matching { self.mistake("WRONG SITE / CHECK CHART",12.); }
+        if !matching { self.warning = "NORMAL / CHANGE SITE"; }
         else if !accessible { self.warning = "KIT INCOMPLETE"; }
         else { self.finish(); }
     }
@@ -245,6 +246,7 @@ impl ProcedurePlan {
     pub fn count(&mut self) {
         if self.done() || self.current().kind!=Count { return; }
         if self.missing>0 {
+            if self.flagged { return; }
             self.flagged = true;
             self.mistake("COUNT FAILED / RETURN TOOLS",13.);
         } else if self.current().progress>=1. { self.finish(); }
@@ -262,7 +264,7 @@ impl ProcedurePlan {
     fn snag(&mut self, message: &'static str, mult: f32) {
         let step = &mut self.steps[self.index];
         let floor = if self.fragment && step.kind==Extract || self.dressing && step.kind==Seal { 0.5 } else { 0. };
-        step.progress = (step.progress-0.12).max(floor);
+        if step.kind==Extract || self.dressing { step.progress = (step.progress-0.12).max(floor); }
         let back = (self.grip-0.18).max(0.);
         self.mistake(message,11.*mult);
         self.grip = back;
@@ -271,20 +273,28 @@ impl ProcedurePlan {
     fn contact(&mut self, dt: f32, held: Option<Contact>) {
         let step = self.current();
         let Some(Contact{id,point,speed}) = held else {
+            if self.wrong.is_some() && self.warning=="WRONG TOOL / CHECK STEP" { self.warning=""; }
             self.wrong = None;
             self.last = None;
+            self.previous = None;
             self.engaged = false;
             self.hold = 0.;
             return;
         };
+        if step.kind==Verify { return; }
         self.speed = speed;
         if self.last!=Some(id) {
             self.last = Some(id);
+            self.previous = None;
             self.wrong = None;
             self.engaged = false;
             self.hold = 0.;
         }
         if self.cooldown>0. || point.abs().max_element()>0.19 && !self.engaged { return; }
+        if point.x.abs()>0.125 || point.y.abs()>0.063 {
+            self.previous = None;
+            if step.kind!=Extract || !self.engaged { self.engaged=false; return; }
+        }
         if !self.used.contains(&id) { self.used.push(id); }
         if Some(id)!=step.required_tool && Some(id)!=step.alternate {
             if self.wrong!=Some(id) && point.length()<0.12 {
@@ -296,14 +306,14 @@ impl ProcedurePlan {
         let rel = id.reliability();
         let tol = step.tolerance * (1.-self.loss.value*0.003)
             * if step.kind==Extract && self.located { 1.18 } else { 1. };
-        let pull = matches!(step.kind,Extract|Align);
         let sweep = step.kind==Clean || step.kind==Seal && !self.dressing;
-        let start = if step.kind==Extract { self.position() }
-            else if sweep { vec2(-SWEEP_HALF+2.*SWEEP_HALF*step.progress*if step.kind==Seal {2.} else {1.},0.) }
-            else { Vec2::ZERO };
+        let start = if step.kind==Extract { self.position() } else { Vec2::ZERO };
+        let over_pad = point.x.abs()<=0.092 && point.y.abs()<=0.047;
         if !self.engaged {
-            let retry = sweep && point.y.abs()<=tol && (-0.11..=start.x).contains(&point.x);
-            if (!retry && point.distance(start)>tol) || speed>0.44 { return; }
+            let on_target = if sweep { point.x.abs()<=0.112 && point.y.abs()<=0.052 }
+                else if self.dressing { over_pad }
+                else { point.distance(start)<=tol && speed<0.30 };
+            if !on_target { return; }
             self.pass = self.pass.wrapping_add(1);
             if !rel.catches(self.seed,self.index as u8,self.pass) {
                 return self.snag("NO CATCH / LIFT AND RETRY",rel.stress_mult);
@@ -322,18 +332,22 @@ impl ProcedurePlan {
         }
         let mut fraction = step.progress;
         let error;
-        if pull {
-            let (origin,dir,tight) = if step.kind==Extract {
-                (self.object.origin(self.fragment), self.object.direction(self.fragment), self.object.tightness)
-            } else { (Vec2::ZERO,Vec2::X,0.2) };
+        if step.kind==Extract {
+            let (origin,dir,tight) = (self.object.origin(self.fragment),
+                self.object.direction(self.fragment), self.object.tightness);
             let delta = point-origin;
             self.offset = dir.perp_dot(delta);
             error = self.offset.abs()/tol;
             let travel = delta.dot(dir)/EXTRACT_DISTANCE;
-            if speed>0.52-0.14*tight || travel>self.grip+0.58 {
+            if !self.engaged() && (travel-self.grip).abs()>0.55 {
+                self.hold=0.;
+                self.engaged=false;
+                return;
+            }
+            if speed>0.60-0.14*tight || travel>self.grip+0.72 {
                 return self.snag("TOO FAST / REGRIP",rel.stress_mult);
             }
-            if error>1. || travel < self.grip-0.46 {
+            if error>1. || travel < self.grip-0.55 {
                 return self.snag("OFF ANGLE / REGRIP",rel.stress_mult);
             }
             self.hold += dt;
@@ -342,19 +356,28 @@ impl ProcedurePlan {
             fraction = if step.kind==Extract && self.object.second {
                 (self.grip+u8::from(self.fragment) as f32)*0.5
             } else { self.grip };
+        } else if step.kind==Clean {
+            let from=self.previous.replace(point).unwrap_or(point);
+            let radius=super::tools::SWAB_RADIUS * if id==Wipe { 1.25 } else { 1. };
+            self.wash.stamp(from,point,radius);
+            fraction=self.wash.coverage();
+            error=((point.y.abs()-0.026).max(0.)/0.026).min(1.);
         } else if sweep {
-            self.offset = point.y;
-            error = point.y.abs()/tol;
-            if error>1. || speed>0.72 || point.x.abs()>0.14 {
-                return self.snag("PASS LOST / RETRACE",rel.stress_mult);
+            let mask = &mut self.strips;
+            let a = self.previous.replace(point).unwrap_or(point);
+            let d = point-a;
+            let reach = tol * 0.92;
+            for i in 0..STRIPS {
+                let centre = slot_center(i);
+                let t = (d.dot(centre-a)/d.length_squared().max(1e-8)).clamp(0.,1.);
+                let delta = (a+t*d-centre).abs();
+                if delta.x<=reach && delta.y<=reach+0.008 { *mask |= 1<<i; }
             }
-            let scale = if step.kind==Seal { 0.5 } else { 1. };
-            let goal = (point.x/SWEEP_HALF+1.)*0.5;
-            if goal>step.progress/scale+0.52 { return self.snag("SLOW DOWN / RETRACE",rel.stress_mult); }
-            fraction = fraction.max((scale*goal.clamp(0.,1.)).min(fraction+dt*rel.speed_mult*scale*1.65));
+            error = point.y.abs()/0.052;
+            fraction = mask.count_ones() as f32/STRIPS as f32 * 0.5;
         } else {
-            error = point.length()/tol;
-            if error>1. || speed>0.28 { self.engaged = false; return; }
+            error = point.length()/0.095;
+            if !over_pad || speed>0.55 { self.engaged = false; return; }
             fraction += dt * rel.speed_mult * if self.dressing { 0.60 } else { 1.15 };
         }
         self.progress_error += dt*error.min(1.);
@@ -371,7 +394,7 @@ impl ProcedurePlan {
             self.reset_grip();
             self.warning = "SEAL SET / CHANGE TOOL";
             self.wrong = Some(id);
-        } else if fraction>=0.99 {
+        } else if fraction>=0.99 || step.kind==Clean && self.wash.complete() {
             self.wrong = Some(id);
             self.finish();
         }
@@ -379,10 +402,14 @@ impl ProcedurePlan {
 
     pub fn tick(&mut self, dt: f32, held: Option<Contact>, missing: usize, effects: &mut Vec<(u16,f32)>) {
         if self.done() { return; }
-        self.elapsed += dt;
         self.missing = missing;
+        if self.current().kind==Verify { return; }
+        self.elapsed += dt;
         self.cooldown = (self.cooldown-dt).max(0.);
         self.noise = (self.noise-dt).max(0.);
+        if self.noise==0. && !matches!(self.warning,"SECOND FRAGMENT"|"SEAL SET / CHANGE TOOL") {
+            self.warning="";
+        }
         let index = self.index;
         let step = self.current();
         let before = self.errors;
@@ -390,13 +417,12 @@ impl ProcedurePlan {
         if before!=self.errors { effects.push((1015,0.40)); }
         if index!=self.index { effects.push((1016,0.42)); }
         let recovery = step.phase==Recovery;
+        if self.current().kind==Count {
+            self.total_out = self.total_out.max(missing).max(self.used.len());
+        }
         let active = self.engaged && self.cooldown<=0. && held.is_some();
         let late = (self.strain()-65.).max(0.);
         let idle = if recovery && missing==0 { 0. } else { (late*0.52).min(50.) };
-        if recovery && missing>0 {
-            self.quiet += dt;
-            if self.quiet>3. && !self.flagged { self.flagged=true; self.mistake("TOOLS OUT / RETURN TO TRAY",9.); }
-        }
         let target = idle + if recovery && missing>0 { 12. } else { 0. };
         self.stress += (target-self.stress)*(1.-(-dt*if recovery {0.95} else if active {0.52} else {0.27}).exp());
         self.stress = self.stress.clamp(0.,100.);
@@ -405,22 +431,11 @@ impl ProcedurePlan {
             self.accuracy(),self.pressure(),self.pulse, self.speed);
         self.critical |= self.loss.value>=85.;
         let target = self.baseline + self.stress*0.63 + self.loss.value*0.58;
-        self.trend = if target-self.pulse>0.65 { 1 } else if self.pulse-target>0.65 { -1 } else { 0 };
         self.pulse += (target-self.pulse)*(1.-(-dt*2.7).exp());
         self.stability = (self.rating()-self.stress*0.45-self.loss.value*0.48).clamp(1.,100.);
-        self.beat += self.pulse*dt/60.;
-        if self.beat>=1. {
-            self.beat %= 1.;
-            if self.steps.iter().any(|s| s.kind==Extract) {
-                let danger = self.loss.value>=60. || self.stability<45.;
-                effects.push(if danger { (1019,if self.loss.value>=85. {0.65} else {0.37}) }
-                    else { (1018,0.15+self.stress*0.002) });
-            }
-        }
         if recovery {
-            if missing==0 && self.flagged { self.warning="COUNT ERROR LOGGED"; }
+            if missing==0 { self.warning=""; }
             let ready = missing==0 && self.loss.value<8. && (self.pulse-self.baseline).abs()<4.;
-            if ready && !self.flagged { self.warning=""; }
             self.steps[index].progress = if ready { (step.progress+dt*0.85).min(1.) } else { 0. };
         }
     }
@@ -467,8 +482,11 @@ mod tests {
         let mut p = plan(RETRIEVAL);
         p.object.second = true;
         p.verify(true,true);
-        let start = -Vec2::X*SWEEP_HALF;
-        pass(&mut p,Swab,start,-start);
+        let start = -Vec2::X*FIELD_HALF;
+        let row=Vec2::Y*0.014;
+        pass(&mut p,Swab,start-row,-start-row);
+        assert!(p.wash.coverage()>0.4 && !p.wash.complete());
+        pass(&mut p,Swab,-start+row,start+row);
         assert_eq!(p.current().kind,Extract);
         for second in [false,true] {
             let at = p.object.origin(second);
@@ -490,18 +508,45 @@ mod tests {
     }
 
     #[test]
-    fn exam_treatments_finish_only_after_the_right_actions() {
-        let mut heat = plan(HEAT_CARE);
-        pass(&mut heat,Compress,Vec2::ZERO,Vec2::ZERO);
-        pass(&mut heat,PrepSwab,-Vec2::X*SWEEP_HALF,Vec2::X*SWEEP_HALF);
-        pass(&mut heat,DressingPad,Vec2::ZERO,Vec2::ZERO);
-        assert!(heat.done());
-        let mut shoulder = plan(SHOULDER);
-        shoulder.verify(false,true);
-        assert_eq!(shoulder.index,0);
-        shoulder.verify(true,true);
-        pass(&mut shoulder,Wrap,Vec2::ZERO,Vec2::X*EXTRACT_DISTANCE);
-        pass(&mut shoulder,Sling,Vec2::ZERO,Vec2::ZERO);
-        assert!(shoulder.done());
+    fn verification_and_delay_are_safe() {
+        let mut p = plan(RETRIEVAL);
+        for _ in 0..1200 {
+            p.tick(0.1,Some(Contact { id:Swab, point:Vec2::ZERO, speed:0. }),0,&mut vec![]);
+        }
+        p.verify(false,true);
+        assert_eq!((p.errors,p.elapsed,p.stress),(0,0.,0.));
+        p.verify(true,true);
+        p.elapsed=350.;
+        assert_eq!(p.strain(),100.);
+        p.elapsed = -1.;
+        assert_eq!(p.strain(),0.);
+    }
+
+    #[test]
+    fn fast_reverse_pass_and_off_centre_dressing_snap() {
+        let mut p = plan(RETRIEVAL);
+        p.finish();
+        for id in [Swab,Strip] {
+            for x in [0.09,-0.09] {
+                p.tick(0.05,Some(Contact { id,point:vec2(x,0.004),speed:1.5 }),2,&mut vec![]);
+            }
+            if id==Swab {
+                assert!(!p.wash.complete());
+                pass(&mut p,Swab,vec2(-0.09,-0.015),vec2(0.09,-0.015));
+                assert!(p.wash.complete());
+                p.finish();
+            }
+        }
+        assert_eq!(p.strips,15);
+        let edge=vec2(0.072,0.027);
+        pass(&mut p,Dressing,edge,edge);
+        assert_eq!(p.current().kind,Count);
+        for _ in 0..60 { p.tick(0.1,None,2,&mut vec![]); }
+        assert!(!p.flagged);
+        p.count();
+        for _ in 0..100 { p.tick(0.1,None,0,&mut vec![]); }
+        assert_eq!((p.missing,p.warning,p.errors),(0,"",1));
+        p.count();
+        assert!(p.done());
     }
 }

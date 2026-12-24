@@ -139,6 +139,7 @@ impl Parts {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep asset stores and room placement explicit during scene setup")]
 fn assemble(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,
@@ -212,6 +213,10 @@ fn assemble(
             commands.entity(mesh).insert(bevy::light::NotShadowCaster);
             &mut lamps[usize::from(center.z < 0.)]
         } else if center.z < -4.5 {
+            // Only hide the two raised bezel indicators on the authored cart.
+            if surface=="Rot" && matches!(node_name,"Cylinder.150"|"Cylinder.151") {
+                commands.entity(mesh).insert(Visibility::Hidden);
+            }
             if surface == "Monitorfläche" {
                 monitors.push((center, half));
                 commands.entity(mesh).insert(Highlight::new(Station::Monitor, &material.0, &mut materials));

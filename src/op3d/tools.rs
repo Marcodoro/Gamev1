@@ -6,13 +6,11 @@ use super::{AMBER, CHARCOAL, TEAL, Room3d, exam::{self, DiagToolId}, physics};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ToolId {
     Swab, Wipe, Forceps, Pliers, Strip, Tape, Dressing, Pad,
-    Compress, Saline, PrepSwab, DressingPad, Wrap, Sling,
     Diagnostic(DiagToolId),
 }
 use ToolId::*;
 
 pub(super) const CATALOG: [ToolId; 8] = [Swab, Wipe, Forceps, Pliers, Strip, Tape, Dressing, Pad];
-pub(super) const SUPPLIES: [ToolId;6] = [Compress, Saline, PrepSwab, DressingPad, Wrap, Sling];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ToolTier { Proper, Cheap }
@@ -66,17 +64,15 @@ pub(super) struct Tool {
 
 impl ToolId {
     pub fn room(self) -> Room3d {
-        if matches!(self, Diagnostic(_)) || SUPPLIES.contains(&self) { Room3d::Exam } else { Room3d::Op }
+        if matches!(self, Diagnostic(_)) { Room3d::Exam } else { Room3d::Op }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Swab | PrepSwab => "ANTISEPTIC SWAB", Wipe => "BUDGET WIPE",
+            Swab => "ANTISEPTIC SWAB", Wipe => "BUDGET WIPE",
             Forceps => "FORCEPS", Pliers => "LOOSE PLIERS",
             Strip => "CLOSURE STRIPS", Tape => "WEAK TAPE",
             Dressing => "STERILE DRESSING", Pad => "OFF-BRAND PAD",
-            Compress => "COLD COMPRESS", Saline => "STERILE SALINE",
-            DressingPad => "DRESSING PAD", Wrap => "SPLINT WRAP", Sling => "SLING",
             Diagnostic(id) => id.spec().name,
         }
     }
@@ -107,16 +103,13 @@ impl ToolId {
             Forceps | Pliers => Vec3::new(0.040,0.010,0.086),
             Swab => Vec3::new(0.022,0.012,0.075),
             Tape => Vec3::new(0.047,0.015,0.047),
-            Saline | Wrap => Vec3::new(0.034,0.022,0.048),
-            _ if self.room()==Room3d::Exam => Vec3::new(0.037,0.012,0.055),
             _ => Vec3::new(0.049,0.008,0.075),
         }
     }
 
     pub fn dock(self) -> usize {
         match self {
-            Diagnostic(id) => (id as usize)/2 + (id as usize%2)*11,
-            _ if self.room()==Room3d::Exam => 5+SUPPLIES.iter().position(|t| *t==self).unwrap(),
+            Diagnostic(id) => id as usize,
             _ => {
                 let i = CATALOG.iter().position(|&id| id==self).unwrap();
                 i/2 + (i%2)*4
@@ -134,7 +127,6 @@ impl ToolId {
                 let (lot,price) = c.offer_pack(kind,self.tier()==ToolTier::Cheap);
                 (Some(lot),price)
             }
-            _ => (None,5),
         };
         let tier = self.tier();
         let (risk_weight,friction,wobble,forgiveness) = match tier {
@@ -148,16 +140,15 @@ impl ToolId {
 }
 
 // The same tip coordinate drives pointer placement, contact and visual tilt.
+pub(super) const SWAB_RADIUS: f32 = 0.021;
 const EXAM_SCALE: f32 = 0.72;
 
 impl Tool {
     pub fn tip(self) -> Vec3 {
-        use DiagToolId::*;
         Vec3::NEG_Z * match self.id {
             Forceps | Pliers => 0.073,
-            Diagnostic(Digital | Tube | Ir | Probe | WornProbe) => 0.041*EXAM_SCALE,
-            Diagnostic(Hammer | Mallet) => 0.059*EXAM_SCALE,
-            Swab => 0.060, PrepSwab => 0.044,
+            Diagnostic(_) => 0.050*EXAM_SCALE,
+            Swab => 0.054,
             _ => self.half.z * 0.62,
         }
     }
@@ -208,14 +199,26 @@ pub(super) struct Model(pub ToolId);
 #[derive(Component)]
 pub(super) struct DrawerModel(pub Room3d);
 
+#[derive(Component)]
+pub(super) struct ReturnBay(pub ToolId, pub bool);
+
+pub(super) fn return_bays(work: Res<super::Workspace>,rig: Res<super::Rig>,
+    mut bays: Query<(&ReturnBay,&mut Visibility)>) {
+    let count = rig.room==Room3d::Op && work.case.plan.current().kind==super::procedure::Action::Count;
+    for (bay,mut vis) in &mut bays {
+        let out = work.bench.outstanding().any(|id| id==bay.0);
+        let show = count && if bay.1 { !out && work.case.plan.used.contains(&bay.0) } else { out };
+        vis.set_if_neq(if show { Visibility::Inherited } else { Visibility::Hidden });
+    }
+}
+
 pub(super) fn catalog(room: Room3d, i: usize) -> ToolId {
     if room != Room3d::Exam { CATALOG[i] }
-    else if i < exam::TOOLS.len() { Diagnostic(exam::TOOLS[i].id) }
-    else { SUPPLIES[i-exam::TOOLS.len()] }
+    else { Diagnostic(exam::TOOLS[i].id) }
 }
 
 fn count(room: Room3d) -> usize {
-    if room==Room3d::Exam { exam::TOOLS.len()+SUPPLIES.len() } else { CATALOG.len() }
+    if room==Room3d::Exam { exam::TOOLS.len() } else { CATALOG.len() }
 }
 
 // Local to PREP.top. The rear lip must remain inside the cabinet at full travel.
@@ -264,8 +267,7 @@ impl Drawer {
     pub fn source(&self, id: ToolId) -> Option<Vec3> {
         let cheap = id.tier() == ToolTier::Cheap;
         let mut p = if cheap && id.room()==Room3d::Exam {
-            let i = id.dock()-11;
-            physics::TRAY.top + vec3((i%2) as f32*0.124-0.062,0.,(i/2) as f32*0.136-0.136)
+            physics::TRAY.top
         } else if id.room()==Room3d::Exam { physics::exam_slot(id.dock()) }
         else { physics::slot(id.dock()%4) };
         if cheap {
@@ -300,17 +302,16 @@ pub(super) fn furnish(
         base_color: Color::srgb_u8(172,181,184), metallic: 0.26, perceptual_roughness: 0.40, ..default()
     });
     let mut matte = |base_color| materials.add(StandardMaterial {
-        base_color, perceptual_roughness: 0.89, ..default()
+        base_color, perceptual_roughness: 0.96, ..default()
     });
     let liner = matte(Color::srgb_u8(54, 68, 71));
     let dark = matte(CHARCOAL);
-    let white = matte(Color::srgb_u8(223, 229, 213));
+    let white = matte(super::lighting::CLOTH);
     let teal = matte(TEAL);
     let tape = matte(Color::srgb_u8(178, 153, 113));
     let rust = matte(Color::srgb_u8(139, 90, 67));
+    let stain=matte(super::loss::STAIN);
     let red = matte(Color::srgb_u8(121, 57, 48));
-    let slate = matte(Color::srgb_u8(79, 125, 155));
-    let frost = matte(Color::srgb_u8(164, 196, 199));
     let amber = matte(AMBER);
 
     for kind in [Room3d::Exam, Room3d::Op] {
@@ -379,6 +380,26 @@ pub(super) fn furnish(
 
         for i in 0..count(kind) {
             let id = catalog(kind, i);
+            if kind==Room3d::Op {
+                // Both rows are indexed by dock, including the four drawer return bays.
+                let at = physics::slot(id.dock())+Vec3::Y*0.004;
+                for filled in [false,true] {
+                    let marker = commands.spawn((ReturnBay(id,filled),ChildOf(rack),Visibility::Hidden,
+                        Transform::from_translation(at))).id();
+                    let ink = if filled { &white } else { &amber };
+                    let n = if filled { 1 } else { 4 };
+                    for side in [-1.,1.] {
+                        for i in 0..n {
+                            let t = (i as f32+0.5)/n as f32-0.5;
+                            let len = if filled {1.} else {0.15};
+                            part(commands,marker,&cube,ink,vec3(side*0.056,0.,0.17*t),
+                                vec3(0.006,0.002,0.17*len),Quat::IDENTITY);
+                            part(commands,marker,&cube,ink,vec3(0.112*t,0.,side*0.085),
+                                vec3(0.112*len,0.002,0.006),Quat::IDENTITY);
+                        }
+                    }
+                }
+            }
             let root = commands.spawn((ChildOf(room), Model(id), Transform::default(), Visibility::Hidden)).id();
             // Dimensions and offsets on the modelling bench are millimetres, relative to the body centre.
             let mut piece = |shape, mat, pos: [f32; 3], size: [f32; 3], yaw| {
@@ -386,82 +407,34 @@ pub(super) fn furnish(
                 let detail = part(commands, root, shape, mat, Vec3::from_array(pos) * unit,
                     Vec3::from_array(size) * unit, Quat::from_rotation_y(yaw));
                 commands.entity(detail).insert(bevy::light::NotShadowCaster);
+                // Only the working end changes material, never the shared palette.
+                let tip=match id {
+                    Tape => pos[2]==18.,
+                    Wipe | Strip => pos[1]>0.,
+                    _ => pos[2]< -40.,
+                };
+                if kind==Room3d::Op && tip {
+                    commands.entity(detail).insert((super::patient::Motion,super::loss::WorkingEnd(id,mat.clone(),stain.clone())));
+                }
             };
             match id {
                 Diagnostic(diag) => {
-                    use DiagToolId::*;
                     let accent = if diag.spec().tier == ToolTier::Proper { &teal } else { &amber };
-                    match diag {
-                        Probe | WornProbe => {
-                            piece(&cube,&white,[0.,0.,12.],[45.,34.,119.],0.);
-                            piece(&cube,&liner,[0.,0.,-50.],[86.,33.,36.],0.);
-                            piece(&cube,accent,[0.,17.,-4.],[37.,3.,46.],0.);
-                        }
-                        Ir | Analog => {
-                            let h = diag.spec().half.y * 1000.;
-                            piece(&cube, &white, [0.,0.,0.], [42.,h*2.,148.], 0.);
-                            if diag == Ir {
-                                piece(&cube, &dark, [0.,0.,-37.], [74.,h*2.,76.], 0.);
-                                piece(&cube, accent, [0.,h,-34.], [50.,3.,41.], 0.);
-                                piece(&cylinder, &steel, [0.,h,24.], [19.,4.,19.], 0.);
-                            } else {
-                                piece(&cube, accent, [-8.,h,5.], [8.,2.,105.], 0.);
-                                for z in -3..=3 {
-                                    piece(&cube, &dark, [7.,h,z as f32*16.], [12.,2.,4.], 0.);
-                                }
-                            }
-                        }
-                        Digital | Tube => {
-                            piece(&cylinder, &steel, [0.,0.,-43.], [72.,25.,72.], 0.);
-                            piece(&cylinder, accent, [0.,12.,-43.], [49.,5.,49.], 0.);
-                            piece(&cube, &dark, [0.,0.,7.], [14.,13.,53.], 0.);
-                            if diag == Digital {
-                                piece(&cube, &white, [0.,0.,50.], [54.,28.,58.], 0.);
-                                piece(&cube, &dark, [0.,14.,50.], [36.,3.,29.], 0.);
-                            } else {
-                                for side in [-1.,1.] {
-                                    piece(&cube, &steel, [side*14.,0.,48.], [9.,11.,62.], side*0.49);
-                                    piece(&cylinder, &dark, [side*28.,0.,73.], [21.,18.,18.], 0.);
-                                }
-                            }
-                        }
-                        Auto | Dial => {
-                            piece(&cube, &liner, [0.,-9.,0.], [94.,26.,141.], 0.);
-                            piece(&cube, accent, [0.,5.,43.], [95.,4.,20.], 0.);
-                            if diag == Auto {
-                                piece(&cube, &white, [0.,11.,-19.], [86.,23.,86.], 0.);
-                                piece(&cube, &dark, [0.,23.,-19.], [60.,3.,46.], 0.);
-                            } else {
-                                piece(&cylinder, &steel, [0.,12.,-18.], [77.,19.,77.], 0.);
-                                piece(&cylinder, &white, [0.,22.,-18.], [62.,2.,62.], 0.);
-                                piece(&cube, &dark, [-6.,24.,-24.], [5.,2.,35.], 0.65);
-                            }
-                        }
-                        Hammer | Mallet => {
-                            piece(&cube, &steel, [0.,0.,17.], [15.,15.,130.], 0.);
-                            piece(&cube, accent, [0.,0.,52.], [24.,22.,61.], 0.);
-                            let head = if diag == Hammer { &dark } else { &tape };
-                            piece(&cube, head, [0.,0.,-59.], [98.,37.,43.], 0.);
-                            piece(&cube, accent, [0.,0.,-59.], [19.,40.,45.], 0.);
-                        }
-                    }
+                    piece(&cube,&white,[0.,0.,12.],[45.,34.,119.],0.);
+                    piece(&cube,&liner,[0.,0.,-50.],[86.,33.,36.],0.);
+                    piece(&cube,accent,[0.,17.,-4.],[37.,3.,46.],0.);
                 }
-                Swab | PrepSwab => {
+                Swab => {
                     piece(&cube,&steel,[0.,0.,14.],[14.,11.,120.],0.);
                     piece(&cube,&white,[0.,0.,-51.],[39.,22.,46.],0.);
                 }
-                Tape | Wrap => {
+                Tape => {
                     piece(&ring,&tape,[0.,0.,0.],[93.,110.,93.],0.);
                     piece(&cube,&white,[22.,0.,18.],[42.,26.,12.],-0.6);
                 }
-                Saline => {
-                    piece(&cube,&frost,[0.,0.,8.],[57.,53.,99.],0.);
-                    piece(&cube,&teal,[0.,0.,-52.],[28.,30.,26.],0.);
-                    piece(&cube,&white,[0.,27.,8.],[54.,2.,52.],0.);
-                }
-                Strip | Dressing | Pad | Wipe | DressingPad | Sling => {
+                Strip | Dressing | Pad | Wipe => {
                     let trim = if id.tier()==ToolTier::Cheap { &tape } else { &teal };
-                    piece(&cube,if id==Sling { &slate } else { &white },[0.,0.,0.],[94.,14.,146.],0.);
+                    piece(&cube,&white,[0.,0.,0.],[94.,14.,146.],0.);
                     if id==Strip {
                         for x in [-30.,0.,30.] { piece(&cube,trim,[x,8.,0.],[14.,3.,115.],0.); }
                     } else if id==Wipe {
@@ -488,15 +461,6 @@ pub(super) fn furnish(
                     piece(&cylinder, &liner, [0.,0.,-17.], [29.,18.,29.], 0.);
                     piece(&cylinder, &white, [0.,9.,-17.], [13.,3.,13.], 0.);
                 }
-                Compress => {
-                    piece(&cube, &frost, [0.,-4.,0.], [104.,18.,156.], 0.);
-                    for x in [-31.,0.,31.] {
-                        piece(&cube, &slate, [x,6.,0.], [28.,16.,130.], 0.);
-                    }
-                    for yaw in [0.,1.047,-1.047] {
-                        piece(&cube, &white, [0.,15.,0.], [9.,2.,59.], yaw);
-                    }
-                }
             }
             let tag = match id {
                 Tape => [31.,14.,0.],
@@ -513,8 +477,18 @@ pub(super) fn furnish(
 mod tests {
     use super::*;
     #[test]
+    fn lean_catalog_has_only_four_pairs_and_two_probes() {
+        assert_eq!(count(Room3d::Op),8);
+        assert_eq!(count(Room3d::Exam),2);
+        for i in 0..2 {
+            assert_eq!(catalog(Room3d::Exam,i).dock(),i);
+            assert_eq!(catalog(Room3d::Exam,i).tier(),[ToolTier::Proper,ToolTier::Cheap][i]);
+        }
+    }
+
+    #[test]
     fn catches_vary_by_pass_and_repeat_for_seed() {
-        for pair in CATALOG.chunks_exact(2) {
+        for pair in CATALOG.as_chunks::<2>().0 {
             let proper = pair[0].reliability();
             let cheap = pair[1].reliability();
             let mut successes = 0;

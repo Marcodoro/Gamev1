@@ -184,7 +184,7 @@ impl PatientChart {
         let insurance = match dice.next() % 10 {
             0..=4 => "PUBLIC", 5..=7 => "PRIVATE", _ => "SELF-PAY",
         };
-        let vip = dice.next() % 7 == 0;
+        let vip = dice.next().is_multiple_of(7);
         let (def,zone) = super::cases::select(seed,age);
         let (lo,hi) = def.severity_range;
         let severity = lo + (dice.next() % (hi-lo+1) as u32) as i32;
@@ -272,7 +272,7 @@ impl Decisions {
             bill.complaint = true;
         }
         // A partner referral sometimes comes back as a billing complaint.
-        bill.complaint |= self.reha_referral && chart.id % 5 == 0;
+        bill.complaint |= self.reha_referral && chart.id.is_multiple_of(5);
         bill
     }
 }

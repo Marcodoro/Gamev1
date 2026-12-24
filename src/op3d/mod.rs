@@ -4,6 +4,7 @@ mod chart;
 mod displays;
 mod exam;
 mod fx;
+mod garment;
 mod lighting;
 mod loss;
 mod procedure;
@@ -11,6 +12,7 @@ mod office;
 mod patient;
 mod physics;
 mod rooms;
+mod rhythm;
 mod scene;
 mod tools;
 mod ui;
@@ -114,7 +116,7 @@ impl Plugin for OpRoomPlugin {
             .add_systems(PreUpdate, (switch, fund_build).chain().after(InputSystems))
             .add_systems(Update, (resize, ui::resize, lighting::sync_room_lighting.before(camera::navigate)))
             .add_systems(Update, (camera::navigate,
-                (cases::prepare, interact, sync_models, patient::animate, ui::clipboard, ui::accounts, ui::update, ui::panels).chain().run_if(playing),
+                (cases::prepare, interact, sync_models, tools::return_bays, patient::animate, garment::animate, ui::clipboard, ui::accounts, ui::update, ui::panels).chain().run_if(playing),
                 (fx::sync, fx::upload, loss::simulate).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
                 displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
@@ -158,7 +160,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
     commands.insert_resource(fx::Kit::new(&mut meshes, &mut materials, &mut images, patient.cube.clone()));
     let work_cube = patient.cube.clone();
     commands.insert_resource(patient);
-    loss::spawn(&mut commands,rooms.get(Room3d::Op).root,work_cube,&mut materials);
+    loss::spawn(&mut commands,rooms.get(Room3d::Op).root,work_cube,&mut meshes,&mut materials);
     office::spawn(&mut commands, rooms.get(Room3d::Office), &mut meshes, &mut materials, &mut images);
     let vitals = exam::spawn(&mut commands, &assets, rooms.get(Room3d::Exam),
         &mut meshes, &mut materials, &mut images);
@@ -235,6 +237,7 @@ struct Warmup {
     settled: u8,
 }
 
+#[expect(clippy::too_many_arguments, clippy::type_complexity, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
 fn cache_view(
     mut lens: Single<(&mut CameraRenderGraph, Ref<Transform>, Ref<Projection>),
         (With<OpCamera>, With<Camera3d>)>,
@@ -244,7 +247,7 @@ fn cache_view(
     screens: Query<(), (Changed<displays::Screen>, With<Mesh3d>)>,
     dirty: Query<(), (
         Or<(With<scene::Highlight>, With<tools::Model>, With<tools::DrawerModel>, With<scene::Table>,
-            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>, With<loss::Particle>, With<fx::Seated>)>,
+            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>, With<loss::Particle>, With<fx::Seated>, With<tools::ReturnBay>)>,
         Or<(Changed<Transform>, Changed<Visibility>, Changed<MeshMaterial3d<StandardMaterial>>, Changed<fx::Layer>)>,
     )>,
     mut resized: MessageReader<WindowResized>,
@@ -267,6 +270,7 @@ fn cache_view(
 }
 
 // PreUpdate decides who owns the entire frame, including the edge that exits the room.
+#[expect(clippy::too_many_arguments, clippy::type_complexity, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
 fn switch(
     mut commands: Commands,
     assets: Res<AssetServer>,
@@ -288,7 +292,7 @@ fn switch(
     let click = mouse.just_pressed(MouseButton::Left);
     let escape = keys.just_pressed(KeyCode::Escape);
     let back = mode.playing() && ((escape && !rig.zoomed() && rig.locked())
-        || (click && ui::button_at(&window, &rig, work.case.done()) == Some(ui::Button::Back)));
+        || (click && ui::button_at(&window, &rig, &work.case) == Some(ui::Button::Back)));
     if !mode.loaded {
         if let Some(loader) = &clinic.loading {
             if !loader.is_finished() { return; }
@@ -386,7 +390,6 @@ fn switch(
 struct Workspace {
     bench: Bench,
     exam_bench: Bench,
-    dial_drift: i32,
     case: cases::Case,
     session: Option<(bool, bool, u32, i32)>,
     preview: Option<Career>,
@@ -403,7 +406,7 @@ impl Default for Workspace {
     fn default() -> Self {
         Self {
             bench: Bench::new(scene::TablePlacement::default().surface()),
-            exam_bench: exam::bench(), dial_drift: 0,
+            exam_bench: exam::bench(),
             case: cases::Case::first(0),
             session: None, preview: None, issued: Vec::new(), loaned: Vec::new(),
             drawer: tools::Drawer::default(), hover_tool: None,
@@ -643,6 +646,7 @@ fn hit_tool(bench: &Bench, ray: Ray3d, patient: bool) -> Option<Tool> {
         .map(|pair| pair.0)
 }
 
+#[expect(clippy::too_many_arguments, clippy::type_complexity, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
 fn interact(
     mut work: ResMut<Workspace>,
     mut rig: ResMut<Rig>,
@@ -678,20 +682,81 @@ fn interact(
     }
     work.drawer.tick(dt);
     let active = work.case.active(room);
+    let case=&mut work.case;
+    let p=&case.plan;
+    let noisy=p.noisy() || exam && case.exam.vitals.last.is_some_and(|r| r.flag=="DRIFT");
+    if case.rhythm.advance(dt,p.pulse,noisy) && active && !case.done() && p.elapsed>0. {
+        let danger=p.loss.value>=60. || p.stability<45.;
+        game.effects.push(if danger { (1019,if p.loss.value>=85. {0.65} else {0.37}) }
+            else { (1018,0.15+p.stress*0.002) });
+    }
     if active && work.case.done() {
         work.bench_mut(room).release();
         work.settle(game);
         return;
     }
     let overlay = exam && patient && rig.expanded;
-    if patient && active && rig.locked() && window.focused && !overlay && click
-        && let Some(y) = ui::strip_y(&window,&rig) {
+    if exam && patient && !overlay && rig.locked() && click && window.focused {
+        match ui::button_at(&window,&rig,&work.case) {
+            Some(ui::Button::Shirt) => { work.case.garment.toggle(); return; }
+            Some(ui::Button::Spot) => {
+                work.case.spot();
+                work.notice=("SITE CONFIRMED / OPEN CLIPBOARD",2.);
+                return;
+            }
+            _ => {}
+        }
+    }
+    let over_strip = patient && active && rig.locked() && !overlay;
+    let pointer = over_strip.then(|| ui::panel_point(&window,&rig,ui::Overlay::Strip)).flatten();
+    if exam && (rig.station==Station::Monitor || overlay) && rig.locked() && click && window.focused
+        && let Some(point) = ui::panel_point(&window,&rig,ui::Overlay::Chart) {
+        if ui::SCAN.contains(point) {
+            let zone = work.case.exam.zone;
+            work.case.exam.vitals.xray(zone);
+            if work.case.note_scan(zone,cases::XRAY) { work.notice=(cases::EXTRA_SCAN,2.4); }
+            game.effects.push((1016,0.25));
+        } else if (84..138).contains(&point.y) && !work.case.exam.submitted {
+            work.case.exam.zone = exam::ZONES[((point.y-84)/18) as usize];
+        }
+        return;
+    }
+    if window.focused && click && let Some(point) = pointer {
         use procedure::Action;
         let step = work.case.plan.current();
-        match y {
-            48..=77 => {
-                let id = if y<63 { step.required_tool } else { step.alternate };
-                if let Some(id) = id {
+        if ui::SITE.contains(point) && step.kind==Action::Verify {
+            work.case.scan = exam::ZONES[(work.case.scan as usize+1)%exam::ZONES.len()];
+            work.case.scan_result=false;
+            work.case.plan.warning="";
+        } else if ui::AUX.contains(point) {
+            if step.allow_skip {
+                let wrong_site = step.kind==Action::Verify && work.case.scan!=work.case.zone();
+                if work.case.plan.skip() && wrong_site { work.case.plan.mistake("WRONG SITE / CHECK CHART",16.); }
+                work.case.scan_result=false;
+            } else if work.case.plan.towel_prompt() {
+                work.case.plan.loss.towel();
+            }
+        } else if ui::PRIMARY.contains(point) {
+            match step.kind {
+                Action::Verify => {
+                    let accessible = work.case.kit().all(|id| work.bench(room).has(id) || work.loaned.contains(&id));
+                    work.case.xray(accessible);
+                    game.effects.push((1016,0.25));
+                }
+                Action::Count => {
+                    let out = work.bench(room).outstanding().next();
+                    if let Some(id) = out {
+                        work.bench_mut(room).release();
+                        work.bench_mut(room).put_back(id);
+                        game.effects.push((1013,0.24));
+                    }
+                    work.case.plan.missing = work.bench(room).outstanding().count();
+                    if out.is_none() {
+                        work.case.plan.count();
+                        if work.case.done() { work.settle(game); }
+                    }
+                }
+                _ => if let Some(id) = work.case.quick_tool() {
                     match work.take_tool(game,id) {
                         Ok(()) => {
                             let bench = work.bench_mut(room);
@@ -703,34 +768,6 @@ fn interact(
                     }
                 }
             }
-            196..=213 if step.kind==Action::Verify => {
-                work.case.scan = exam::ZONES[(work.case.scan as usize+1)%exam::ZONES.len()];
-            }
-            196..=213 => {
-                let out = work.bench(room).outstanding().next();
-                if let Some(id) = out {
-                    work.bench_mut(room).release();
-                    work.bench_mut(room).put_back(id);
-                    game.effects.push((1013,0.24));
-                } else { rig.go(tray,&table); }
-            }
-            218..=235 if step.kind==Action::Verify => {
-                let accessible = work.case.kit().all(|id| work.bench(room).has(id) || work.loaned.contains(&id));
-                work.case.xray(accessible);
-                game.effects.push((1016,0.25));
-            }
-            218..=235 if step.kind==Action::Count => {
-                let missing = work.bench(room).outstanding().count();
-                work.case.plan.missing = missing;
-                work.case.plan.count();
-                if work.case.done() { work.settle(game); }
-            }
-            218..=235 if !exam => work.case.plan.loss.towel(),
-            240..=257 if step.allow_skip => {
-                let wrong_site = step.kind==Action::Verify && work.case.scan!=work.case.zone();
-                if work.case.plan.skip() && wrong_site { work.case.plan.mistake("WRONG SITE / CHECK CHART",16.); }
-            }
-            _ => {}
         }
         return;
     }
@@ -743,7 +780,10 @@ fn interact(
         let ray = camera::cursor_ray(&window, lens.0, lens.1);
         if let Some((tool, position, _)) = work.bench(room).in_hand() {
             if !mouse.pressed(MouseButton::Left) {
-                work.bench_mut(room).release();
+                if patient && !exam {
+                    let site=sockets.get(work.case.zone()).world_pos;
+                    work.bench.release_clear_of(site);
+                } else { work.bench_mut(room).release(); }
             } else if keys.just_pressed(KeyCode::KeyT) {
                 work.bench_mut(room).transfer();
                 rig.go(if prep { Station::Patient } else { tray }, &table);
@@ -768,7 +808,7 @@ fn interact(
                     turn = (keys.pressed(KeyCode::KeyE) as i32 - keys.pressed(KeyCode::KeyQ) as i32) as f32;
                 }
             }
-        } else if ui::button_at(&window, &rig, work.case.done()).is_none() && let Some(ray) = ray {
+        } else if ui::button_at(&window, &rig, &work.case).is_none() && let Some(ray) = ray {
             let bench = work.bench(room);
             let local = Ray3d::new(ray.origin - bench.prep_offset, ray.direction);
             if prep && work.drawer.handle(local) {
@@ -799,6 +839,8 @@ fn interact(
                             }
                         }
                     }
+                } else if exam && patient && work.case.garment.hit(ray) {
+                    if click { work.case.garment.toggle(); }
                 } else if prep {
                     work.hint = if work.drawer.open { "DRAG A TOOL   /   HOLD AND PRESS T TO CARRY" }
                         else { "STERILE TRAY   /   PULL THE LEFT HANDLE FOR CHEAP TOOLS" };
@@ -807,12 +849,7 @@ fn interact(
         }
     }
     let impact = work.bench_mut(room).advance(dt, aim, turn);
-    let dial = ToolId::Diagnostic(exam::DiagToolId::Dial);
     let knock = work.bench(room).hard_bump;
-    if exam && (knock.is_some_and(|(a,b)| a == dial || b == dial)
-        || impact.is_some_and(|(id, speed)| id == dial && speed > 1.15)) {
-        work.dial_drift = (work.dial_drift + 13).min(39);
-    }
     if let Some((id, speed)) = impact {
         let cue = match id {
             ToolId::Diagnostic(_) => 1013,
@@ -827,13 +864,15 @@ fn interact(
         game.effects.push((if bump { 1015 } else { 1014 }, (speed * 0.20).clamp(0.09, 0.42)));
     }
     let held = if patient && rig.locked() && mouse.pressed(MouseButton::Left)
-        && aim.is_some() && window.focused { work.bench(room).in_hand() } else { None };
+        && aim.is_some() && pointer.is_none() && window.focused { work.bench(room).in_hand() } else { None };
     if exam {
-        let drift = work.dial_drift;
         let case = &mut work.case;
-        let hint = case.exam.tick(dt, held, sockets, &case.record, drift,
+        let hint = case.exam.tick(dt, held, sockets, &case.record,
             impact.is_some() || caster.is_some() || knock.is_some(), &mut game.effects);
         let swing = case.exam.swing();
+        if let Some(zone)=case.exam.probe_lock && case.note_scan(zone,cases::PROBE) {
+            work.notice=(cases::EXTRA_SCAN,2.4);
+        }
         for mut pose in &mut legs {
             if pose.rotation != swing { pose.rotation = swing; }
         }
@@ -846,19 +885,32 @@ fn interact(
             return;
         }
     }
-    if !active || !window.focused { return; }
+    if !active { return; }
+    let missing = work.bench(room).outstanding().count();
+    if work.case.plan.current().kind==procedure::Action::Count {
+        let total = work.case.plan.used.len()+work.bench(room).outstanding()
+            .filter(|id| !work.case.plan.used.contains(id)).count();
+        let p=&mut work.case.plan;
+        p.total_out=p.total_out.max(total);
+        p.missing=missing;
+        if missing>0 { p.steps[p.index].progress=0.; }
+    }
+    if !window.focused { return; }
     let site = sockets.get(work.case.zone());
     let contact = held.and_then(|(tool,pos,speed)| {
+        if aim?.xz().distance(pos.xz())>0.065 { return None; }
         let local = Quat::from_rotation_y(-table.surface().yaw-site.yaw)*(pos-site.world_pos);
         (local.y.abs()<0.125).then_some(procedure::Contact { id:tool.id,point:local.xz(),speed })
     });
-    let missing = work.bench(room).outstanding().count();
     let plan = &mut work.case.plan;
     let prev = plan.index;
     if patient || plan.elapsed>0. {
         plan.tick(dt.min(0.1),contact,missing,&mut game.effects);
     }
-    if plan.index!=prev {
+    if plan.errors>0 && plan.warning=="WRONG TOOL / CHECK STEP" {
+        work.hint="! WRONG TOOL";
+    }
+    if work.case.plan.index!=prev {
         rig.bump = 0.24;
         work.notice = ("STEP COMPLETE",0.75);
         work.case.scan_result = false;
@@ -869,6 +921,7 @@ fn interact(
     } else if !rig.zoomed() && work.hint.is_empty() { work.hint = "SELECT PATIENT TO CONTINUE"; }
 }
 
+#[expect(clippy::type_complexity, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
 fn sync_models(
     work: Res<Workspace>, rig: Res<Rig>,
     mut models: Query<(&tools::Model, &mut Visibility, &mut Transform)>,
@@ -922,7 +975,7 @@ mod tests {
         work.enter(&game);
         let starting = work.career(&game).cash;
         for (room,id) in [(Room3d::Op,ToolId::Pliers),
-            (Room3d::Exam,ToolId::Diagnostic(exam::DiagToolId::Tube))] {
+            (Room3d::Exam,ToolId::Diagnostic(exam::DiagToolId::WornProbe))] {
             let from_above = |p| Ray3d::new(p+Vec3::Y,Dir3::NEG_Y);
             assert!(work.drawer.source(id).is_none());
             assert!(work.drawer.handle(from_above(work.drawer.position()-Vec3::X*0.21)));
@@ -985,7 +1038,7 @@ mod tests {
     #[test]
     fn shortcut_prices_and_risk_follow_the_catalog() {
         let c = Career::new(false);
-        for pair in tools::CATALOG.chunks_exact(2) {
+        for pair in tools::CATALOG.as_chunks::<2>().0 {
             let proper = pair[0].quote(&c);
             let shortcut = pair[1].quote(&c);
             assert_eq!((proper.tier, proper.risk()), (ToolTier::Proper, "RISK: LOW"));

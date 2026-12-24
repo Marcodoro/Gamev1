@@ -31,7 +31,8 @@ const BODY_QUIRKS: &[(u32, &str, [f32; 6])] = &[
 const SKIN_TONES: &[u32] = &[0xdcb799, 0xae8265, 0x805941, 0xe7c7ad, 0x644539, 0xc99572, 0xb17351, 0x8e5842, 0xe9b38e, 0x523a30];
 const HAIR_COLORS: &[u32] = &[0x362e2b, 0x594637, 0x988470, 0x844c32, 0x272429, 0xb9b5a9, 0x604037, 0xd1b795, 0x56352a];
 const GOWN_COLORS: &[u32] = &[0x668984, 0x708798, 0x809482, 0x827d92, 0x839d9c, 0x617890, 0x879497, 0x577d77];
-const HAIR_STYLES: &[(u32, &str, fn(&mut Model, Entity, Vec3))] = &[
+type HairStyle = (u32, &'static str, fn(&mut Model, Entity, Vec3));
+const HAIR_STYLES: &[HairStyle] = &[
     (17, "BALD", bald), (24, "SHORT", short), (22, "SIDE PART", side_part),
     (16, "BUN", bun), (21, "MESSY", messy),
 ];
@@ -219,9 +220,11 @@ pub(super) struct Kit {
 impl Kit {
     pub fn new(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> Self {
         let colors = SKIN_TONES.iter().chain(HAIR_COLORS).chain(GOWN_COLORS)
-            .chain(&[0x17191c, 0xe7ecea]).map(|&rgb| {
-                let base_color = Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
-                (rgb, materials.add(StandardMaterial { base_color, perceptual_roughness: 0.83, ..default() }))
+            .chain(&[0x17191c, 0xa2a7a4, 0xe7ecea]).map(|&rgb| {
+                let base_color = if rgb==0xe7ecea { super::lighting::CLOTH } else {
+                    Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+                };
+                (rgb, materials.add(StandardMaterial { base_color, perceptual_roughness: 0.95, ..default() }))
             }).collect();
         Self {
             cube: meshes.add(Cuboid::default()),
@@ -230,6 +233,8 @@ impl Kit {
         }
     }
 
+    pub fn gown(&self,a:&PatientAppearance) -> Handle<StandardMaterial> { self.colors[&a.gown].clone() }
+    pub fn ink(&self) -> Handle<StandardMaterial> { self.colors[&0x17191c].clone() }
     pub fn linen(&self) -> Handle<StandardMaterial> { self.colors[&0xe7ecea].clone() }
 }
 
@@ -307,10 +312,14 @@ pub(super) struct Lid {
     width: f32,
 }
 
+pub(super) fn breathing_rate(severity:i32) -> f32 {
+    BREATHS_MIN + (BREATHS_MAX-BREATHS_MIN)*(severity.clamp(1,5)-1) as f32/4.
+}
+
 fn motion(seconds: f32, seed: u64, severity: i32) -> (f32,f32) {
     let mut dice = Dice(seed ^ 0x31b5_4fa2);
     let phase = (dice.next()%1000) as f32 * 0.001;
-    let rate = BREATHS_MIN + (BREATHS_MAX-BREATHS_MIN)*(severity.clamp(1,5)-1) as f32/4.;
+    let rate = breathing_rate(severity);
     let angle = std::f32::consts::TAU*(seconds*rate/60. + phase);
     let rise = CHEST_RISE * (0.5-0.5*angle.cos());
     let period = BLINK_MIN + (BLINK_MAX-BLINK_MIN)*(dice.next()%1001) as f32*0.001;
@@ -415,13 +424,17 @@ pub(super) fn spawn_patient_rig(
     let torso = m.joint(root, t.center, "TorsoPivot");
     let chest = m.joint(torso,Vec3::ZERO,"BreathPivot");
     m.commands.entity(chest).insert((Motion,Breath { elapsed: 0., room }));
-    m.piece(chest, Vec3::ZERO, t.half * 2., m.gown.clone(), false, 0.);
-    for side in [-1., 1.] {
-        m.piece(chest, vec3(-t.half.x+0.053,t.half.y,0.047*side),
-            vec3(0.132,0.009,0.023), m.linen.clone(), false, side*0.67);
+    if room==super::Room3d::Exam {
+        m.piece(chest, Vec3::ZERO, t.half*2., kit.colors[&0xa2a7a4].clone(), false, 0.);
+    } else {
+        m.piece(chest, Vec3::ZERO, t.half * 2., m.gown.clone(), false, 0.);
+        for side in [-1., 1.] {
+            m.piece(chest, vec3(-t.half.x+0.053,t.half.y,0.047*side),
+                vec3(0.132,0.009,0.023), m.linen.clone(), false, side*0.67);
+        }
+        m.piece(chest, vec3(t.half.x-0.032,t.half.y,0.), vec3(0.032,0.009,t.half.z*2.),
+            m.linen.clone(), false, 0.);
     }
-    m.piece(chest, vec3(t.half.x-0.032,t.half.y,0.), vec3(0.032,0.009,t.half.z*2.),
-        m.linen.clone(), false, 0.);
     let neck = vec3(-t.half.x-a.neck_len*0.5,plan.head.half.y.min(t.half.y)-t.half.y,0.);
     m.piece(torso, neck, vec3(a.neck_len+0.082,0.09,0.10), m.skin.clone(), false, 0.);
     let head = m.joint(torso, plan.head.center - t.center, "HeadPivot");

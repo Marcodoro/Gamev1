@@ -4,6 +4,7 @@ Complete tasks correctly with minimal total Codex usage. Native 2.5D Rust game u
 
 ## Workflow
 
+- Read [UI design principles](docs/UI_DESIGN_PRINCIPLES.md) and [archived tools](docs/ARCHIVED_TOOLS.md) first for OP and Exam changes.
 - Keep `UNLIMITED_CASH` enabled in `src/op3d/mod.rs` for both debug and release until the user explicitly asks to disable it. Preserve the underlying save balance.
 - Reuse current context. Consult docs/CODE_MAP.md when locating unfamiliar systems; verify relevant details against source.
 - Use targeted symbol searches and bounded reads. Follow necessary callers, dependencies and scheduling; expand scope when correctness requires it.

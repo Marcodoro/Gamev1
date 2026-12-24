@@ -67,7 +67,7 @@ impl Panel {
         } else {
             let mut visit = Game::new(None);
             visit.c = work.career(game).clone();
-            visit.prefs = game.prefs.clone();
+            visit.prefs = game.prefs;
             Self::Parked(Box::new(std::mem::replace(game, visit)))
         };
         if target == Station::Storage {

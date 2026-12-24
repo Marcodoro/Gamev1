@@ -186,6 +186,7 @@ impl Rig {
         ease(self.elapsed)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "Keep the independent pointer and camera inputs explicit")]
     fn inspect(&mut self, full: View, sockets: &PatientSockets, target: TreatmentZone,
         ray: Option<Ray3d>, wheel: f32, snap: bool, holding: bool, dt: f32) -> View {
         let adjusting = snap || wheel != 0.;
@@ -218,9 +219,8 @@ impl Rig {
         }
         let z = self.zoom;
         // Reach the working zone before the last part of the dolly.
-        // Reserve the right third for the strip. Keep the site locked under
-        // hand motion at full zoom, including the end of the extraction.
-        let framing = if self.room==Room3d::Op { Vec3::X*0.078*z } else { Vec3::ZERO };
+        // The action strip lives above the field. Leave room for extraction to the right.
+        let framing = if self.room==Room3d::Op { Vec3::X*0.018*z } else { Vec3::ZERO };
         let mut focus = full.focus.lerp(site+self.bias+framing, 1.-(1.-z).powi(2));
         if let Some(prev) = self.close_view {
             // Ease across sockets on the transition to a follow-up step.
@@ -281,6 +281,7 @@ impl Room3d {
     }
 }
 
+#[expect(clippy::too_many_arguments, clippy::type_complexity, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
 pub(super) fn navigate(
     mut rig: ResMut<Rig>,
     mode: Res<Mode>,
@@ -296,7 +297,7 @@ pub(super) fn navigate(
         (With<Camera3d>, With<OpCamera>)>,
 ) {
     let (lens, global, pose, projection) = &mut *camera;
-    let button = ui::button_at(&window, &rig, work.case.done());
+    let button = ui::button_at(&window, &rig, &work.case);
     let click = mouse.just_pressed(MouseButton::Left);
     rig.hover = None;
     let done = work.case.done();
@@ -364,6 +365,9 @@ pub(super) fn navigate(
         let held = bench.held().is_some();
         let ray = if held || snap || wheel != 0. { cursor_ray(&window, lens, global) } else { None };
         view = rig.inspect(view, sites, work.case.zone(), ray, wheel, snap, held, time.delta_secs());
+    }
+    if rig.room==Room3d::Op && rig.station==Station::Monitor && rig.expanded {
+        view.half_height/=super::ui::MONITOR_ZOOM;
     }
     let mut current = view.pose();
     if rig.bump > 0. {

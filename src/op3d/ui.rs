@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use bevy::ui::{DeprecatedInteraction as Interaction, FocusPolicy};
 
 use super::{AMBER, CHARCOAL, Clinic, OpRoot, Room3d, TEAL, Workspace, camera::{Rig, Station},
-    chart::{Fees, Path}, viewport, exam::{self, Kind}, patient::TreatmentZone, tools::ToolTier};
+    chart::{Fees, Path}, viewport, exam, patient::TreatmentZone, tools::ToolTier};
 
 const MARGIN: f32 = 16.;
 const GAP: f32 = 8.;
@@ -11,6 +11,7 @@ const UI_SCALE: f32 = 1.12;
 const BACK_WIDTH: f32 = 96.;
 const NAV_WIDTH: f32 = 136.;
 const NEXT_WIDTH: f32 = 164.;
+const CONTROL: Color = Color::srgb_u8(40,54,55);
 const INK: Color = Color::srgb_u8(232, 230, 220);
 // Keep the work area wide enough for the chart and cue row.
 fn scale(size: Vec2) -> f32 {
@@ -32,6 +33,7 @@ pub(super) fn resize(window: Single<&Window>, mut ui: ResMut<UiScale>,
     backdrop.height = px(bounds.height() / value);
 }
 
+#[expect(clippy::type_complexity, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
 pub(super) fn feedback(
     mut clinic: ResMut<Clinic>,
     mut controls: Query<(Ref<Interaction>, &mut BackgroundColor), Or<(With<MenuRow>,With<Button>)>>,
@@ -44,7 +46,7 @@ pub(super) fn feedback(
                 Color::srgb_u8(22, 62, 53)
             }
             Interaction::Hovered => TEAL,
-            Interaction::None => CHARCOAL,
+            Interaction::None => CONTROL,
         };
         bg.set_if_neq(BackgroundColor(fill));
     }
@@ -153,16 +155,21 @@ pub(super) enum Button {
     Exam,
     Next,
     Chart,
+    Shirt,
+    Spot,
 }
 
 impl Button {
-    fn visible(self, rig: &Rig, done: bool) -> bool {
+    fn visible(self, rig: &Rig, case:&super::cases::Case) -> bool {
+        let done=case.done();
         match self {
             Self::Back => true,
             Self::Overview => rig.zoomed(),
             Self::Office => rig.room != Room3d::Office && !rig.zoomed(),
             Self::Exam => rig.room == Room3d::Op && !rig.zoomed(),
             Self::Next => done && rig.room != Room3d::Office && rig.locked(),
+            Self::Shirt | Self::Spot => !done && rig.room==Room3d::Exam && rig.station==Station::Patient
+                && !rig.expanded && (self==Self::Shirt || case.visible() && !case.spotted && !case.exam.submitted),
             Self::Chart => !done && (rig.station==Station::Monitor || rig.room==Room3d::Exam && rig.station==Station::Patient),
         }
     }
@@ -172,6 +179,8 @@ impl Button {
             Self::Back => (MARGIN, BACK_WIDTH),
             Self::Overview | Self::Office => (MARGIN + BACK_WIDTH + GAP, NAV_WIDTH),
             Self::Exam => (MARGIN + BACK_WIDTH + GAP * 2. + NAV_WIDTH, NAV_WIDTH),
+            Self::Shirt => (408.,168.),
+            Self::Spot => (584.,184.),
             Self::Chart => (MARGIN + BACK_WIDTH + GAP * 2. + NAV_WIDTH, NAV_WIDTH),
             Self::Next if zoomed => (MARGIN + BACK_WIDTH + GAP * 2. + NAV_WIDTH, NEXT_WIDTH),
             Self::Next => (MARGIN + BACK_WIDTH + GAP * 3. + NAV_WIDTH * 2., NEXT_WIDTH),
@@ -197,11 +206,11 @@ pub(super) enum Field {
 #[derive(Component)]
 pub(super) struct Keycap;
 
-pub(super) fn button_at(window: &Window, rig: &Rig, done: bool) -> Option<Button> {
+pub(super) fn button_at(window: &Window, rig: &Rig, case:&super::cases::Case) -> Option<Button> {
     let bounds = viewport(window.size());
     let point = (window.cursor_position()? - bounds.min) / scale(bounds.size());
-    [Button::Back, Button::Overview, Button::Office, Button::Exam, Button::Next, Button::Chart].into_iter()
-        .find(|b| b.visible(rig, done) && b.rect(rig.zoomed()).contains(point))
+    [Button::Back, Button::Overview, Button::Office, Button::Exam, Button::Next, Button::Chart,Button::Shirt,Button::Spot].into_iter()
+        .find(|b| b.visible(rig, case) && b.rect(rig.zoomed()).contains(point))
 }
 
 // The built-in font subset has no euro glyph. Keep prices in the same text run.
@@ -248,8 +257,8 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
     for i in 0..MenuState::Settings.actions().len() {
         commands.spawn((
             ChildOf(stack), MenuRow(i), Interaction::None, Text::new(""), font.clone(), TextColor(INK),
-            BackgroundColor(CHARCOAL),
-            Node {
+            BackgroundColor(CONTROL),BorderColor::all(TEAL),
+            Node { border: UiRect::left(px(4)),
                 position_type: PositionType::Absolute, top: px(i as f32 * (ROW_HEIGHT + GAP)),
                 left: px(0), width: px(ROW_WIDTH), height: px(ROW_HEIGHT),
                 padding: UiRect::axes(px(16), px(12)), align_items: AlignItems::Center, ..default()
@@ -278,13 +287,14 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
     }
     spawn_panels(commands,root,vitals,images);
     for (button, label) in [(Button::Back, "BACK"), (Button::Overview, "OVERVIEW"),
-        (Button::Office, "OFFICE"), (Button::Exam, "EXAM ROOM"), (Button::Next, "NEXT PATIENT"),(Button::Chart,"EXPANDED")] {
+        (Button::Office, "OFFICE"), (Button::Exam, "EXAM ROOM"), (Button::Next, "NEXT PATIENT"),(Button::Chart,"EXPANDED"),
+        (Button::Shirt,"LIFT SHIRT"),(Button::Spot,"CONFIRM FINDING")] {
         let rect = button.rect(false);
         commands.spawn((
             ChildOf(root),
             button, Interaction::None,
-            BackgroundColor(CHARCOAL),
-            Node {
+            BackgroundColor(CONTROL),BorderColor::all(TEAL),
+            Node { border: UiRect::left(px(4)),
                 position_type: PositionType::Absolute,
                 left: px(rect.min.x),
                 top: px(rect.min.y),
@@ -345,29 +355,36 @@ pub(super) struct Paper;
 #[derive(Component)]
 pub(super) struct Caption(Button);
 
-pub(super) const STRIP: (u32,u32) = (204,268);
+pub(super) const MONITOR_ZOOM: f32 = 1.10;
+pub(super) const WIDE: (u32,u32) = (384,120);
+pub(super) const STRIP: (u32,u32) = (384,48);
 pub(super) const REPORT: (u32,u32) = (360,232);
-pub(super) const TRAY_LIST: (u32,u32) = (156,244);
+pub(super) const TRAY_LIST: (u32,u32) = (140,184);
 
 #[derive(Component, Clone, Copy, PartialEq)]
-pub(super) enum Overlay { Chart, Strip, Report, Film, Tray }
+pub(super) enum Overlay { Chart, Wide, Strip, Report, Film, Tray }
 
 fn spawn_panels(commands: &mut Commands, root: Entity, vitals: Handle<Image>, images: &mut Assets<Image>) {
     use super::displays::{hud,Display as Face};
-    let wave = hud(commands,root,images,Face::Wave,(224,20));
+
     for (panel,image) in [
         (Overlay::Chart,vitals),
+        (Overlay::Wide,hud(commands,root,images,Face::Wide,WIDE)),
         (Overlay::Film,hud(commands,root,images,Face::Scan,(160,120))),
         (Overlay::Strip,hud(commands,root,images,Face::Strip,STRIP)),
         (Overlay::Report,hud(commands,root,images,Face::Report,REPORT)),
         (Overlay::Tray,hud(commands,root,images,Face::Tray,TRAY_LIST)),
     ] {
-        let entity = commands.spawn((ChildOf(root),panel, ImageNode::new(image),
-            Node { display: Display::None, position_type: PositionType::Absolute, ..default() })).id();
-        if panel==Overlay::Chart {
-            commands.spawn((ChildOf(entity),ImageNode::new(wave.clone()),Node {
-                position_type: PositionType::Absolute, top: percent(19.*100./168.),
-                width: percent(100.),height: percent(20.*100./168.), ..default()
+        let entity = commands.spawn((ChildOf(root),panel, ImageNode { image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) },
+            Node { display: Display::None, overflow: Overflow::clip(), position_type: PositionType::Absolute, ..default() })).id();
+        if matches!(panel,Overlay::Chart|Overlay::Wide) {
+            let (display,size,top,height)=if panel==Overlay::Wide {
+                (Face::WideWave,(WIDE.0,36),20.,WIDE.1 as f32)
+            } else { (Face::Wave,(224,20),19.,168.) };
+            let wave=hud(commands,root,images,display,size);
+            commands.spawn((ChildOf(entity),ImageNode { image_mode: NodeImageMode::Stretch, ..ImageNode::new(wave.clone()) },Node {
+                position_type: PositionType::Absolute, left: px(0), top: percent(top*100./height),
+                width: percent(100.),height: percent(size.1 as f32*100./height), ..default()
             }));
         }
     }
@@ -380,20 +397,28 @@ fn extent(window: &Window) -> Vec2 {
 
 fn panel_rect(kind: Overlay, size: Vec2, rig: &Rig) -> Rect {
     let (w,h) = match kind {
+        Overlay::Wide => {
+            // The two cart faces share an opening spanning 84.4% of the 16:9 view.
+            let zoom=if rig.expanded {MONITOR_ZOOM} else {1.};
+            let dims=vec2(size.x*0.844,size.y*0.472)*zoom;
+            return Rect::from_center_size(size*0.5,dims);
+        }
         Overlay::Strip => STRIP, Overlay::Report => REPORT, Overlay::Film => (160,120),
         Overlay::Tray => TRAY_LIST, Overlay::Chart => (224,168),
     };
     let factor: f32 = match kind {
+        Overlay::Wide => unreachable!("wide panel returns its projected rectangle above"),
         Overlay::Chart if rig.expanded => 2.95,
         Overlay::Chart if rig.station==Station::Monitor => 2.25,
         Overlay::Chart => 1.65,
-        Overlay::Strip => 1.80, Overlay::Film => 1.30, Overlay::Tray => 1.75, Overlay::Report => 2.10,
+        Overlay::Strip => 1.68, Overlay::Film => 1.30, Overlay::Tray => 1.75, Overlay::Report => 2.10,
     };
-    let dims = vec2(w as f32,h as f32)*factor.min((size.y-144.)/h as f32);
+    let dims = (vec2(w as f32,h as f32)*factor.min((size.y-144.)/h as f32)).round();
     let at = match kind {
         Overlay::Chart if rig.expanded || rig.station==Station::Monitor => (size-dims)*0.5,
         Overlay::Report => (size-dims)*0.5,
-        Overlay::Film => vec2(MARGIN,80.),
+        Overlay::Strip => vec2(264.,MARGIN),
+        Overlay::Film => vec2(MARGIN,112.),
         _ => vec2(size.x-dims.x-MARGIN,(size.y-dims.y)*0.5),
     };
     Rect::from_corners(at,at+dims)
@@ -407,8 +432,8 @@ pub(super) fn panels(window: Single<&Window>, rig: Res<Rig>, work: Res<Workspace
     for (&kind,mut node) in &mut overlays {
         let show = rig.locked() && match kind {
             Overlay::Report => done && active,
-            Overlay::Chart => !done && (rig.station==Station::Monitor || rig.room==Room3d::Exam
-                && patient && (!active || rig.expanded)),
+            Overlay::Wide => !done && rig.station==Station::Monitor && rig.room==Room3d::Op,
+            Overlay::Chart => !done && rig.room==Room3d::Exam && (rig.station==Station::Monitor || patient && (rig.expanded || work.exam_bench.held().is_some())),
             Overlay::Strip => !done && active && patient && !(rig.room==Room3d::Exam && rig.expanded),
             Overlay::Film => !done && active && patient && work.case.scan_result && !rig.expanded,
             Overlay::Tray => !done && matches!(rig.station,Station::PrepTable|Station::Tray),
@@ -417,7 +442,7 @@ pub(super) fn panels(window: Single<&Window>, rig: Res<Rig>, work: Res<Workspace
         if node.display!=display { node.display=display; }
         if !show { continue; }
         let rect = panel_rect(kind,extent(&window),&rig);
-        if node.width!=px(rect.width()) || node.left!=px(rect.min.x) || node.top!=px(rect.min.y) {
+        if node.width!=px(rect.width()) || node.height!=px(rect.height()) || node.left!=px(rect.min.x) || node.top!=px(rect.min.y) {
             node.left=px(rect.min.x);
             node.top=px(rect.min.y);
             node.width=px(rect.width());
@@ -425,21 +450,30 @@ pub(super) fn panels(window: Single<&Window>, rig: Res<Rig>, work: Res<Workspace
         }
     }
     for (label,mut text) in &mut labels {
-        if label.0!=Button::Chart {continue;}
-        let value = if rig.expanded { "COMPACT" } else { "EXPANDED" };
+        let value = match label.0 {
+            Button::Chart => if rig.expanded { "COMPACT" } else { "EXPANDED" },
+            Button::Shirt => if work.case.garment.raising { "REPLACE SHIRT" } else { "LIFT SHIRT" },
+            _ => continue,
+        };
         if text.0!=value { text.0=value.into(); }
     }
 }
 
-pub(super) fn strip_y(window: &Window,rig: &Rig) -> Option<i32> {
+pub(super) fn panel_point(window: &Window,rig: &Rig,kind: Overlay) -> Option<IVec2> {
     let bounds = viewport(window.size());
     let p = (window.cursor_position()? - bounds.min)/scale(bounds.size());
-    let rect = panel_rect(Overlay::Strip,extent(window),rig);
-    rect.contains(p).then_some(((p.y-rect.min.y)*STRIP.1 as f32/rect.height()) as i32)
+    let rect = panel_rect(kind,extent(window),rig);
+    let native = if kind==Overlay::Strip { vec2(STRIP.0 as f32,STRIP.1 as f32) } else { vec2(224.,168.) };
+    rect.contains(p).then_some(((p-rect.min)/rect.size()*native).as_ivec2())
 }
 
+pub(super) const PRIMARY: IRect = IRect { min: IVec2::new(248,8), max: IVec2::new(376,40) };
+pub(super) const AUX: IRect = IRect { min: IVec2::new(96,24), max: IVec2::new(240,44) };
+pub(super) const SITE: IRect = IRect { min: IVec2::new(96,4), max: IVec2::new(240,22) };
+pub(super) const SCAN: IRect = IRect { min: IVec2::new(8,144), max: IVec2::new(216,164) };
+
 #[derive(Component, Clone, Copy)]
-pub(super) enum Choice { Ask(usize), Condition(Kind), Zone(TreatmentZone), Kit(Path), Extra(usize), Treat, Send }
+pub(super) enum Choice { Ask(usize), Zone(TreatmentZone), Kit(Path), Extra(usize), Treat, Send }
 
 #[derive(Component, Clone, Copy)]
 pub(super) enum Entry {
@@ -469,8 +503,8 @@ fn spawn_clipboard(commands: &mut Commands, root: Entity, font: &TextFont, small
         commands.spawn((ChildOf(paper), Text::new(label),small.clone(),TextColor(CHARCOAL),at(x,y)));
     }
     let button = |c: &mut Commands, parent, choice, x,y,w| c.spawn((ChildOf(parent), choice,
-        Interaction::None, BackgroundColor(CHARCOAL),
-        Node { width: px(w), height: px(40), justify_content: JustifyContent::Center,
+        Interaction::None, BackgroundColor(CONTROL),BorderColor::all(TEAL),
+        Node { border: UiRect::left(px(4)), width: px(w), height: px(40), justify_content: JustifyContent::Center,
             align_items: AlignItems::Center, ..at(x,y) })).id();
     let label = |c: &mut Commands, parent, text: &'static str| {
         c.spawn((ChildOf(parent), Text::new(text),small.clone(),TextColor(INK), FocusPolicy::Pass));
@@ -482,14 +516,9 @@ fn spawn_clipboard(commands: &mut Commands, root: Entity, font: &TextFont, small
         commands.spawn((ChildOf(paper),Entry::Answer(i),Text::new(""),small.clone(),TextColor(CHARCOAL),
             Node { width: px(512), ..at(36,y+44) }));
     }
-    for (i,kind) in exam::KINDS.into_iter().enumerate() {
-        let x = 24+i as i32*180;
-        let b = button(commands,paper,Choice::Condition(kind),x,368,172);
-        label(commands,b,kind.label());
-        let check = ["REFLEX","SOUND","TEMP"][i];
-        commands.spawn((ChildOf(paper),Text::new(check),small.clone(),TextColor(TEAL),
-            at(x+86-check.len() as i32*5,340)));
-    }
+    commands.spawn((ChildOf(paper),Text::new("FOREIGN OBJECT RETRIEVAL"),font.clone(),TextColor(CHARCOAL),at(24,344)));
+    commands.spawn((ChildOf(paper),Text::new("USE THE MONITOR X-RAY OR PROBE TO FIND THE SITE"),
+        small.clone(),TextColor(CHARCOAL),at(24,376)));
     for (i,zone) in exam::ZONES.into_iter().enumerate() {
         let b = button(commands,paper,Choice::Zone(zone),584+i as i32*152,368,144);
         label(commands,b,zone.label());
@@ -521,6 +550,8 @@ fn spawn_clipboard(commands: &mut Commands, root: Entity, font: &TextFont, small
     commands.spawn((ChildOf(send),Entry::Send,Text::new(""),font.clone(),TextColor(INK),FocusPolicy::Pass));
 }
 
+type ClipboardState = (u64, Fees, super::chart::Decisions, [bool;3], i32, bool);
+#[expect(clippy::too_many_arguments, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
 pub(super) fn clipboard(
     mut rig: ResMut<Rig>, mut work: ResMut<Workspace>, mut clinic: ResMut<Clinic>,
     mut paper: Single<&mut Node, With<Paper>>,
@@ -529,7 +560,7 @@ pub(super) fn clipboard(
         Without<Paper>>,
     mut entries: Query<(&Entry, &mut Text)>,
     mouse: Res<ButtonInput<MouseButton>>, window: Single<&Window>,
-    mut previous: Local<Option<(u64, Fees, super::chart::Decisions, [bool;3], i32, bool)>>,
+    mut previous: Local<Option<ClipboardState>>,
 ) {
     let exam = rig.room == Room3d::Exam && rig.locked();
     let open = exam && rig.station == Station::Clipboard;
@@ -549,7 +580,6 @@ pub(super) fn clipboard(
                 Choice::Treat => route = Some(Room3d::Exam),
                 Choice::Ask(i) => draft.asked[i] = true,
                 _ if paid || locked => continue,
-                Choice::Condition(kind) => draft.kind = kind,
                 Choice::Zone(zone) => draft.zone = zone,
                 Choice::Kit(path) => draft.decisions.path = path,
                 Choice::Extra(i) => {
@@ -568,17 +598,20 @@ pub(super) fn clipboard(
     }
     let d = draft.decisions;
     for (choice,state,mut bg,mut node) in &mut choices {
-        let display = visible(!matches!(choice,Choice::Extra(2)) || chart.age >= 60);
+        let display = visible(match choice {
+            Choice::Extra(2) => chart.age>=60,
+            Choice::Treat => super::cases::REGISTRY.iter().any(|d| d.target_room==Room3d::Exam && d.weight>0 && !d.plan_template.is_empty()),
+            _ => true,
+        });
         if node.display != display { node.display = display; }
         let active = match *choice {
             Choice::Ask(i) => draft.asked[i],
-            Choice::Condition(kind) => draft.kind == kind,
             Choice::Zone(zone) => draft.zone == zone,
             Choice::Kit(path) => d.path == path,
             Choice::Extra(i) => [d.extra_scan,d.reha_referral,d.over_60_joint][i],
             Choice::Send | Choice::Treat => true,
         };
-        let fill = if active || *state != Interaction::None { TEAL } else { CHARCOAL };
+        let fill = if active || *state != Interaction::None { TEAL } else { CONTROL };
         bg.set_if_neq(BackgroundColor(fill));
     }
     let asked = draft.asked;
@@ -601,6 +634,7 @@ pub(super) fn clipboard(
     let fees = work.case.fees(&clinic.game,c);
     let bill = work.case.record.receipt.unwrap_or_else(|| {
         let mut bill = d.quote(chart,fees);
+        work.case.scan_charges(&mut bill);
         if work.case.wrong_room { bill.supplies += 28; bill.risk += 18; }
         bill
     });
@@ -633,10 +667,11 @@ pub(super) struct Ledger;
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Balance { Cash, Due, Suspicion }
 
+type LedgerState = (i32,i32,i32,i32,bool);
 pub(super) fn accounts(work: Res<Workspace>, clinic: Res<Clinic>, rig: Res<Rig>,
     mut ledger: Single<&mut Node, With<Ledger>>,
     mut fields: Query<(&Balance, &mut Text)>,
-    mut previous: Local<Option<(i32,i32,i32,i32,bool)>>) {
+    mut previous: Local<Option<LedgerState>>) {
     let c = work.career(&clinic.game);
     let show = rig.room != Room3d::Op && !rig.zoomed() && !work.case.done();
     let visible = |v| if v { Display::Flex } else { Display::None };
@@ -650,12 +685,13 @@ pub(super) fn accounts(work: Res<Workspace>, clinic: Res<Clinic>, rig: Res<Rig>,
         let value = match *field {
             Balance::Cash => format!("{} {} ",if preview { "PREVIEW CASH" } else { "CASH" }, c.cash),
             Balance::Due => format!("BILL DUE {due} "),
-            Balance::Suspicion => format!("SUSPICION {}%",c.heat),
+            Balance::Suspicion => format!("SUSPICION {}%",c.heat.clamp(0,100)),
         };
         if text.0 != value { text.0 = value; }
     }
 }
 
+#[expect(clippy::type_complexity, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
 pub(super) fn update(
     rig: Res<Rig>,
     work: Res<Workspace>,
@@ -666,7 +702,7 @@ pub(super) fn update(
 ) {
     let mut end = MARGIN;
     for (&button, mut visibility, mut node) in &mut buttons {
-        let visible = button.visible(&rig, work.case.done());
+        let visible = button.visible(&rig, &work.case);
         if visible {
             let rect = button.rect(rig.zoomed());
             if node.left != px(rect.min.x) { node.left = px(rect.min.x); }
@@ -683,6 +719,10 @@ pub(super) fn update(
     for (field, mut text, mut node, mut color, bg, keycap) in &mut fields {
         let value = match *field {
             Field::Station => {
+                let show = !(rig.room==Room3d::Op && rig.station==Station::Patient && !work.case.done());
+                let display = if show {Display::Flex} else {Display::None};
+                if node.display!=display { node.display=display; }
+                if !show { continue; }
                 if node.left != px(end + GAP) { node.left = px(end + GAP); }
                 let room = match rig.room { Room3d::Op => "OP", Room3d::Office => "OFFICE", Room3d::Exam => "EXAM" };
                 if !text.0.starts_with(room) || !text.0.ends_with(rig.station.label()) {
@@ -708,7 +748,7 @@ pub(super) fn update(
             Field::Hint => {
                 let display = if hint.is_empty() { Display::None } else { Display::Flex };
                 if node.display != display { node.display = display; }
-                color.set_if_neq(TextColor(if hint == "LOW CASH" || hint.starts_with("TRANSFER") || hint.starts_with("EXAM ONLY") { AMBER } else { INK }));
+                color.set_if_neq(TextColor(if hint==super::cases::EXTRA_SCAN || hint == "LOW CASH" || hint.starts_with("TRANSFER") || hint.starts_with("EXAM ONLY") { AMBER } else { INK }));
                 if text.0 != hint { text.0 = hint.into(); }
                 continue;
             }

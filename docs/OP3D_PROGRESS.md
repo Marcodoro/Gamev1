@@ -1,51 +1,62 @@
-# Minor Complications · Stage 5A · Minor_Complicationsv0.9.8.0 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
+# Minor Complications · Stage 5B.1 · Minor_Complicationsv0.9.8.2 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
 
-## Playing and extending Stage 5A
+See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVED_TOOLS.md).
 
-- Office → Exam → clipboard. Interview and sign TREAT IN EXAM or SEND TO OP. The two paths share one seeded admission.
-- Direct OP opens practice with a borrowed kit. Clinic cases post to the assigned Career. PREVIEW has a separate ledger.
-- Hold a tool row on the patient strip and drag onto the site. Alternatively lift from the tray or open the left drawer, hold and press T.
-- Q/E turn. T carries back. RETURN on the strip docks one outstanding tool. Esc/RMB returns to Overview. Debug N rerolls.
-- SCROLL and Z keep the socket anchor. At close zoom the field is framed left of the strip. R resets the stool.
-- Settings retain 270P (480×270) and 360P (640×360), square pixels, sound, loss effects and FPS. FPS / ms is on by default in both profiles.
-- Patients blink only in Exam. Both rooms use the existing independent positive arm pivots and visual-only chest rise.
-- The display toggle switches COMPACT / EXPANDED. The 224×20 trace has its own phase clock and cached UI texture.
-- Exam readings are local signals on a 0–100 scale. Normal 32–48 applies only to the highlighted signal. Vital signs have separate units.
-- Ultrasound locates an object and increases grip tolerance. Measurements and X-rays use the actual examined zone. A wrong site shows NORMAL.
+## Play
 
-## Data and procedures
+- Office → Exam → Patient. Click the shirt or LIFT SHIRT, then CONFIRM FINDING when visible. The clipboard takes the selected site.
+- For imaging, open the Exam monitor. Select a site, then X-RAY. The result names the scanned site. Other sites are clear.
+- The ultrasound probe locates the object when steady. The worn probe can drift or fail to catch.
+- Use the clipboard to interview, select the treatment site and kit, then SEND TO OP. Keep billing and age checks intact.
+- Direct OP opens practice with a borrowed kit. PREVIEW has a separate ledger. Clinic invoices post once.
+- Hold the tool on the top strip and drag it to the site, or pick one from the prep table and hold T to transfer.
+- The left handle exposes the cheap drawer. Q/E turn, T carries back. Esc/RMB returns to Overview. Debug N rerolls.
+- SCROLL and Z keep anchored zoom. RES 270P and 360P use square pixels. FPS / ms is on by default in debug and release.
+- Keep UNLIMITED_CASH enabled in both builds until explicitly disabled by the user. €99,999 refills without replacing saved cash.
 
-- cases.rs REGISTRY holds playable CaseDef rows. POOL draws Common 55, Uncommon 30, Rare 15, then weight within the tier.
-- Age is generated before the case. Empty tiers drop out. A future scheduled hip case can use scheduled: true and min_age: Some(60).
-- Add the diagnostic identity, clue and interview mapping, choose target_room, zone_pool, severity_range, payment, budget, risk and plan_template.
-- No unfinished procedures enter the draw. Before repeat rejection the Exam share is 26.6%. Next patient and N reject identical case, zone and size.
-- Selecting OP for Exam reserves €28, 20 s and +18 suspicion. An Exam attempt on an OP case costs 12 s and 2 reputation. Both stay on the correct route.
-- tools.rs CATALOG pairs physical OP instruments. SUPPLIES and exam.rs TOOLS cover Exam. Edit PROPER, WORN and RELIABILITY for handling.
-- ToolReliability rolls catch_chance from seed, step and pass. slip_drift, speed_mult and stress_mult tune recoil, speed and noise.
-- procedure.rs contains RETRIEVAL, HEAT_CARE and SHOULDER templates. Reuse OperationStep actions across Prep, Core, Close and Recovery.
-- Heat care uses compress or saline, swab, pad. Shoulder uses a matching X-ray, controlled wrap pass and sling.
-- Retrieval rolls pin, shard, ring or bolt, three sizes, site, offset, angle, seating, time and stability. High severity can add a second fragment.
-- Check the X-ray and kit, sweep left to right, grip and pull slowly in the indicated direction, align strips and hold the dressing.
-- Only OP prep allows skipping. Skips, wrong tools, poor control and overtime affect quality, payout, reputation and suspicion.
-- loss.rs uses 18 pooled flecks and simplified contact surfaces. The fictional loss meter drives pulse, tolerance and alarms.
-- USE TOWEL temporarily improves control. Saturated towels need replacement. LOSS FX OFF hides the schematic effects.
-- Recovery requires every tool back and a stable pulse before COUNT AND REPORT. An early count records a mistake.
-- CaseRecord.receipt prevents double settlement. Purchases post at pickup. The report subtracts those costs without charging twice.
-- Keep unlimited cash enabled in debug and release until the user requests otherwise. The balance refills to €99,999 each frame while saves retain the underlying balance.
-- In-progress geometry and procedure state remain session-only. The 120 Hz Rapier bench and lighting.rs PROFILES remain independent of UI.
+## Active case and equipment
+
+- Foreign Object Retrieval is the only active treatment. Exam retains imaging and referral.
+- The proper tray has antiseptic swab, forceps, closure strips and sterile dressing.
+- The drawer has budget wipe, loose pliers, weak tape and off-brand pad.
+- Edit tools.rs CATALOG, PROPER, WORN and RELIABILITY for the pairs and seeded catch, speed, stress and drift.
+- cases.rs REGISTRY draws eligible nonempty templates by tier (55 / 30 / 15), then by weight. Age is rolled first.
+- Heat and shoulder rows have zero weight and no template until complete kits return. Scheduled cases can use min_age Some(60).
+- Rerolls reject the last case, zone and size combination. Object shape, angle, seating, budget and extra fragment vary by seed.
+
+## Stage 5B.1
+
+- garment.rs mounts UpperTop on the breathing torso. Toggle gathers it at the collar over a plain matte liner.
+- Set lift travel, SPEED and PICK_PAD there. Future drivers can feed the same Covered / Lifted(t) / Removed states.
+- cases.rs CaseVisibility allows visible limb findings, torso findings at 0.7 lift, or RequiresImaging.
+- Visible findings need no film. Redundant imaging adds €12 and 6 suspicion once per method on the signed invoice.
+- lighting.rs caps the OP key at 46,000 and CLOTH at #C6C4BA. Each room uses one shadow key.
+- rhythm.rs samples a 384-point ring at 84 Hz. Seeded intervals, respiration, signal noise and shape vary by beat.
+- BPM averages three intervals. Its trend, pressure drift and oxygen flicker share the same beat clock.
+
+- The compact top strip shares click bounds with its painted buttons. Only the monitor shows full vitals.
+- OP uses a 384×120 wide face with an independent 384×36 trace. Exam retains the 224×20 trace. Site bars pair NORMAL, ! CHECK and !! URGENT with distinct fills.
+- Step 1 stays idle while reading, choosing a site or checking film. Only skippable prep steps offer SKIP.
+- Step 2 sweeps tools.rs SWAB_RADIUS over a 64×20 coverage mask. fx.rs blends amber onto the cached surface and fills at 90%.
+- Step 3 has a bevel and raised lips. Tune SLOT_HALF, SLOT_OFFSET and RIM_DEPTH in fx.rs. Grip the prop and pull steadily. A second fragment has its own seat.
+- Step 4 uses four snapping strips followed by a broad central pad hold. Completed slots survive a retry.
+- Tools avoid the head. Releasing across the field sets tools aside at the foot end until they are returned.
+- Step 5 reads outstanding items from the bench. Dashed bays mark tools out, solid bays mark returns.
+- Return all tools and let vitals settle to open the report. Elapsed recovery time alone never logs a count error.
+- Monitor percentages stop at 100. Overtime still affects scoring. The report labels peak loss and uses elapsed time plus delays.
+- The A+ to F report shows prep, accuracy, time, pay and suspicion. CaseRecord.receipt guards the Career commit.
+- loss.rs pools 48 drops and 40 persistent drape marks. Tool ends keep their stain for this patient, even after return.
+- USE TOWEL helps control loss. SWAP TOWEL replaces saturated cloth. LOSS FX OFF hides the schematic effects.
 
 ## Verification
 
-- Locked cargo check passed after corrections. All 38 op3d:: tests passed. The single locked release build passed and launched.
-- Scripted debug captures at 1280×720 used the gameplay bench. These HUD samples include capture overhead and have no baseline.
-- Exam monitor COMPACT 360P ran at 71 FPS / 14.1 ms and EXPANDED 270P at 73 FPS / 13.6 ms. Heat care showed 62 FPS / 16.0 ms.
-- The tray showed 61 FPS / 16.4 ms. Seed 45 had a large arm ring at 59 FPS / 16.8 ms. Seed 55 had a medium shoulder bolt at 60 FPS / 16.7 ms.
-- Disinfect and grip showed 49 FPS / 20.4 ms. A fast pull raised pulse from 64 to 74 BPM and the sample fell to 35 FPS / 28.2 ms.
-- Closure showed 53 FPS / 19.0 ms. Count blocked one outstanding tool. After return, the report showed 97% accuracy and 52 FPS / 19.3 ms.
-- Release registers the same FPS / ms HUD by default. Desktop capture was unavailable for a release reading. Profile sustained play before judging regressions.
+- Debug captures at 1280×720. BIG ARMS covered 95 FPS / 10.5 ms, lifted 88 FPS / 11.4 ms.
+- Pale forearm mid-wash 76 FPS / 13.2 ms. Drape and absorbent cloth after impacts 69 FPS / 14.6 ms.
+- Wide OP monitor 360P 83 FPS / 12.1 ms, expanded 270P 86 FPS / 11.6 ms. Both fill the bezel.
+- One fit recheck on BIG L-ARM. Large ring sits inside the lips and matches Exam. OP 69 FPS / 14.4 ms.
+- These are HUD samples. The FPS system runs in both builds. Release was not benchmarked separately.
 
-## Stage 5B / 5C
+## Stage 5C
 
-- Add further fully playable procedures and the scheduled 60+ joint replacement after balance review.
-- Import colleague dialogue, SFX and balance changes. Review the Exam leg trigger and mannequin silhouette separately.
-- Swap room .glb models against the existing table anchors, drawer runners, sockets and lighting profiles.
+- Playtest handling, time pressure and return clarity. Restore parked procedures only with their full kits.
+- Review scheduled 60+ joint replacement, colleague dialogue, SFX and balance imports and room .glb swaps separately.
