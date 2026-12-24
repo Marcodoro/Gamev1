@@ -5,11 +5,15 @@ use super::{Workspace,Room3d};
 const MAX_SOAK: f32 = 100.;
 const CRITICAL: f32 = 85.;
 
-// Two beads per blade sample plus one small, independent release pulse
-// per extractable piece. No recycling or emission on idle frames.
-const CUT_DROPS: usize = 18;
-const RELEASE: usize = 5;
+// Finite slots per contacted column and per gripped piece. No frame-rate-dependent emitters.
+const SOURCES: usize = 9;
+const CLEAN_EDGE: usize = 3;
+const WORN_EDGE: usize = 5;
+const CUT_DROPS: usize = SOURCES * WORN_EDGE;
+const RELEASE: usize = 8;
 pub const DROPS: usize = CUT_DROPS + 2 * RELEASE;
+const _: () = assert!(DROPS <= u64::BITS as usize);
+const WORN_EDGE_LOSS: f32 = 8.;
 
 #[derive(Clone, Copy, Default)]
 pub struct Drop {
@@ -66,8 +70,15 @@ impl Drop {
             };
             if self.velocity.y < 0. && self.at.y <= floor + self.radius {
                 self.at.y = floor + self.radius * 0.34;
-                self.settled = true;
-                return;
+                // Lose normal momentum, slide over the crown, then wick rapidly
+                // into fabric. Only settled beads transfer colour to the texture.
+                self.velocity.y = 0.;
+                let friction = if z.abs() >= 0.03 { 100. } else { 42. };
+                self.velocity *= 1. / (1. + dt * friction);
+                if self.velocity.length_squared() < 0.0004 {
+                    self.settled = true;
+                    return;
+                }
             }
         }
     }
@@ -80,8 +91,8 @@ pub(super) struct Loss {
     pub towels: u32,
     pub control: f32,
     pub trace_end: f32,
-    pub beads: [f32; 9],
-    pub wick: [f32; 9],
+    pub beads: [f32; SOURCES],
+    pub wick: [f32; SOURCES],
     snag: Option<usize>,
     pub drops: [Drop; DROPS],
     emitted: u16,
@@ -97,11 +108,19 @@ impl Loss {
             towels: 1,
             control: 0.,
             trace_end: 0.,
-            wick: [0.; 9],
+            wick: [0.; SOURCES],
             snag: None,
             drops: [Drop::default(); DROPS],
             emitted: 0,
             beads: std::array::from_fn(|_| 0.55 + (dice.next() % 46) as f32 * 0.01),
+        }
+    }
+
+    pub fn cut(&mut self, progress: f32, delta: f32, dull: bool) {
+        self.trace(progress);
+        if dull {
+            self.value = (self.value + delta*WORN_EDGE_LOSS).min(100.);
+            self.peak = self.peak.max(self.value);
         }
     }
 
@@ -138,19 +157,19 @@ impl Loss {
         let edge = c.width() * super::seam::rim_factor(x / c.site.profile.half.x);
         let first = CUT_DROPS + usize::from(second) * RELEASE;
         for i in 0..RELEASE {
-            let noise = self.beads[(i + first) % 9];
+            let noise = self.beads[(i + first) % SOURCES];
             let side = if i % 2 == 0 { 1. } else { -1. };
             let at = vec2(x, c.mid(x) + side * edge);
             self.drops[first + i] = Drop::launch(
                 c.site,
                 at,
-                vec3((noise - 0.77) * 1.24, 0.42 + 0.20 * noise, side * (0.14 + i as f32 * 0.044)),
+                vec3((noise - 0.77) * 1.51, 0.46 + 0.23 * noise, side * (0.093 + i as f32 * 0.035)),
                 0.0014 + noise * 0.0012,
             );
         }
     }
 
-    // Each newly contacted sample can displace two small beads once. Idle
+    // Each newly contacted sample can displace its beads only once. Idle
     // frames, marker strokes and prep cannot create a spray.
     pub fn droplets(
         &mut self,
@@ -163,7 +182,7 @@ impl Loss {
             drop.tick(c.site, dt);
         }
         for i in 0..self.beads.len() {
-            if self.emitted & (1 << i) != 0 || self.wick[i] <= 0. {
+            if self.emitted & (1 << i) != 0 || self.trace_end <= 0. || !cut.path.contains(self.source(i)) {
                 continue;
             }
             self.emitted |= 1 << i;
@@ -171,16 +190,16 @@ impl Loss {
             let dir = self.direction(i);
             let (mid, w) = c.site.section(cut, c, cutting, u);
             let p = vec2((2. * u - 1.) * c.site.profile.half.x, mid + w * dir);
-            for j in 0..2 {
-                let k = i * 2 + j;
-                let noise = self.beads[(i + 3 * j) % 9];
-                let r = (0.00155 + 0.0011 * noise) * (1. - j as f32 * 0.23);
-                // Vary the arc, with one shorter landing near the rim and
-                // one farther out toward the reinforced textile.
+            let n = if cut.dull { WORN_EDGE } else { CLEAN_EDGE };
+            for j in 0..n {
+                let k = i * WORN_EDGE + j;
+                let noise = self.beads[(i + 2 * j) % SOURCES];
+                let r = (0.00155 + 0.0011 * noise) * (1. - j as f32 * 0.105);
+                let lateral = [0.09,0.24,0.315,-0.27,0.19][j];
                 let v = vec3(
-                    (noise - 0.77) * 1.15,
-                    0.35 + 0.22 * noise,
-                    dir * (0.11 + 0.067 * noise + j as f32 * 0.17),
+                    (noise - 0.77) * 1.53 + 0.046 * (j as f32 - 1.),
+                    0.38 + 0.26 * noise + if cut.dull {0.078} else {0.},
+                    dir * lateral,
                 );
                 self.drops[k] = Drop::launch(c.site, p, v, r);
             }
@@ -335,6 +354,23 @@ mod tests {
         assert!(loss.drops.iter().all(|d| d.radius == 0. || d.settled));
         assert!(loss.drops.iter().any(|d| d.settled));
         assert!(Loss::new(14).drops.iter().all(|d| d.radius == 0.));
+    }
+
+    #[test]
+    fn contact_retains_tangential_motion_then_stops_without_idle_emission() {
+        let c = super::super::cases::Case::first(31);
+        let mut site = c.plan.closure.site;
+        site.angle = 0.;
+        site.seat = Vec2::ZERO;
+        let mut drop = Drop::launch(site, Vec2::ZERO, vec3(0.18, -0.2, 0.), 0.002);
+        drop.tick(site, 1. / 120.);
+        let at = drop.at;
+        assert!(!drop.settled && drop.velocity.x > 0. && drop.velocity.x < 0.18);
+        drop.tick(site, 0.1);
+        assert!(drop.settled && drop.at.x > at.x);
+        let rest = drop.at;
+        drop.tick(site, 0.1);
+        assert_eq!(drop.at, rest);
     }
 
     #[test]

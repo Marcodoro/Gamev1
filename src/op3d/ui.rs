@@ -721,7 +721,12 @@ pub(super) fn clipboard(
             Entry::Insurance => format!("INSURANCE  {}    /    VIP  {}",chart.insurance,if chart.vip { "YES" } else { "NO" }),
             Entry::Answer(i) => if asked[i] { chart.answers[i] } else { "Click to ask." }.to_owned(),
             Entry::KitRisk if d.path == Path::Placebo => format!("ACCEPTANCE {}%   /   REFUSAL +24 SUSPICION",chart.acceptance()),
-            Entry::KitRisk if d.path==Path::Cheap => format!("LEFT DRAWER   /   +{} SUSPICION",c.risk(d.path.risk())),
+            Entry::KitRisk if d.path==Path::Cheap => {
+                let blade = if work.case.def.plan_template.iter().any(|s| s.kind==super::procedure::Action::Access) {
+                    "   /   DULL SCALPEL"
+                } else { "" };
+                format!("LEFT DRAWER   /   +{} SUSPICION\nOFFICE VODKA +{} RISK{blade}",c.risk(d.path.risk()),super::chart::OFFICE_PREP_SUSPICION)
+            }
             Entry::KitRisk => "STERILE TRAY   /   NO ADDED RISK".into(),
             Entry::Toggle(i) => if [d.extra_scan,d.reha_referral,d.over_60_joint][i] { "ON" } else { "OFF" }.to_owned(),
             Entry::Bonus(i) => format!("+{} ",fees.extras[i].0),

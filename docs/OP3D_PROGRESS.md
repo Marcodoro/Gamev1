@@ -22,11 +22,18 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - Exam requires a matching X-ray or steady probe and the matching clipboard site to send an internal case to OP. Practice uses X-RAY AND VERIFY instead. After prep, drag the marker along the work area, release, then trace with the scalpel. Either direction works. Resume over any missed sections. The edges part behind the blade. A lateral drag can widen the exposed part. At 95% the cut completes. Grip with forceps and drag slowly to the right. Select the suture kit and join matching edges by clicking or dragging.
 - Surface Closure restores the torso Seal protocol from commit 20fdf5e. The night-cart archive is a different design. The restored case uses the current prep, suture, dressing and count flow without extraction.
 - The proper tray has antiseptic swab, forceps, suture kit and sterile dressing.
-- The drawer has budget wipe, loose pliers, budget kit and off-brand pad. The two kits reuse the Strip and Tape inventory slots.
+- The drawer has the office glass, loose pliers, budget kit and off-brand pad. The two kits reuse the Strip and Tape inventory slots.
 - Edit tools.rs DEFINITIONS, PROPER, WORN and RELIABILITY for the pairs and seeded catch, speed, stress and drift.
 - cases.rs REGISTRY draws eligible nonempty templates by tier (55 / 30 / 15), then by weight. Age is rolled first.
 - Heat and shoulder rows have zero weight and no template until complete kits return. Scheduled cases can use min_age Some(60).
 - Rerolls reject the last case, zone and size combination. Object shape, angle, seating, budget and extra fragment vary by seed.
+
+## OP shortcuts
+
+- In Seal, join the minimum shown on the strip. FINISH 2/5 RISK keeps just those two bridges through dressing and recovery. The standard five-pair set auto-finishes at 5/5. Early closure deducts €12 and adds 1 suspicion to the invoice. The report lists the actual count, for example “2/5 pairs — optimistic”.
+- CHEAP includes the fictional office glass and a dull scalpel for access cases. Glass contact adds 1 suspicion. The worn edge follows a rougher path and increases measured loss only on new coverage. LOSS FX remains OFF by default. MILD adds short contact-driven arcs, sliding and textile absorption.
+- At tool count choose CLEAN RETURN (included in the quoted kit) or DRAWER on a used tool (+€1 saved, +1 suspicion per occupied bay). For a manual return, hold the tool, press T and release over the open drawer. Unwashed instruments settle in the drawer and block their bay for the rest of the case.
+- The surgical drape settles over the faceted patient profiles with gravity, tension and bending constraints at admission. Its binding remains pinned to the work site.
 
 ## Stage 5D.2
 

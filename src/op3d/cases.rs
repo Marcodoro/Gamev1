@@ -362,6 +362,7 @@ impl Case {
             && (self.slot_open() || self.plan.cutting() && self.plan.incision.progress > 0.)
     }
     pub fn slot_open(&self) -> bool {
+        if self.plan.shortcuts.early() { return true; }
         !self.placebo()
             && !self.plan.dressing
             && !self.done()
@@ -455,6 +456,7 @@ impl Case {
             rep -= (i32::from(p.errors) + skips + (p.overdue()/12.).ceil() as i32
                 + 2*i32::from(p.critical)).min(15);
             bill.complaint |= p.critical || p.errors>=8;
+            bill = bill.with_shortcuts(p.shortcuts);
         }
         // Room penalties are posted once, with the signed invoice.
         if self.wrong_room { bill.supplies += 28; bill.risk += 18; }
@@ -517,6 +519,7 @@ impl Case {
         }
         self.practice = false;
         self.exam.record(&mut self.record);
+        self.plan.incision.dull = self.record.decisions.path==Path::Cheap;
         self.exam.submitted = true;
         self.scan = self.record.diagnosed_zone;
         self.plan.located = self.exam.located || self.spotted;
@@ -820,8 +823,7 @@ mod tests {
         assert!(tested>50);
     }
 
-    #[test]
-    fn f6_during_access_replaces_the_rig_and_releases_tools_and_zoom() {
+    fn field_app() -> (App,u64) {
         use super::super::{Clinic, Game, clinic_hub::ClinicState, fx, style::MeshCache};
         let mut app = App::new();
         let mut meshes = Assets::default();
@@ -867,6 +869,55 @@ mod tests {
             .init_resource::<fx::SurfaceStainCanvas>()
             .add_systems(Update, (prepare, fx::sync, fx::seam_view).chain());
         app.update();
+        (app, original)
+    }
+
+    #[test]
+    fn early_finish_keeps_only_real_bridges_and_open_eyelets_through_report() {
+        use super::super::fx::Part;
+        let (mut app, _) = field_app();
+        {
+            let mut work = app.world_mut().resource_mut::<Workspace>();
+            let p = &mut work.case.plan;
+            while !p.suturing() {
+                p.finish();
+            }
+            p.sew_pair(1);
+            p.sew_pair(4);
+            p.finish_seal().unwrap();
+        }
+        // Dressing, count, then the report. An arbitrary noncontiguous mask must survive.
+        for _ in 0..3 {
+            app.update();
+            let world = app.world_mut();
+            let mut eyes = [0; 5];
+            let mut bridges = [0; 5];
+            for (part, vis) in world.query::<(&Part, &Visibility)>().iter(world) {
+                if *vis == Visibility::Hidden {
+                    continue;
+                }
+                match *part {
+                    Part::Eye(e) => eyes[e.pair] += 1,
+                    Part::Thread(pair, _) => bridges[pair] += 1,
+                    Part::Needle | Part::Preview | Part::Handle => panic!("stale pointer"),
+                    _ => {}
+                }
+            }
+            assert_eq!(eyes, [2, 0, 2, 2, 0]);
+            assert_eq!(bridges.map(|n| n > 0), [false, true, false, false, true]);
+            world.resource_mut::<Workspace>().case.plan.finish();
+        }
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F6);
+        app.update();
+        let work = app.world().resource::<Workspace>();
+        assert_eq!(work.case.plan.shortcuts, Default::default());
+        assert_eq!(work.case.plan.closure.count(), 0);
+    }
+
+    #[test]
+    fn f6_during_access_replaces_the_rig_and_releases_tools_and_zoom() {
+        use super::super::fx;
+        let (mut app, original)=field_app();
         let world = app.world_mut();
         let mut props = world.query_filtered::<(Entity, &Visibility, &Transform), With<fx::Seated>>();
         let (id, visible, pose) = props.iter(world).next().unwrap();
@@ -924,6 +975,56 @@ mod tests {
             assert_eq!(c.plan.steps.iter().any(|s|s.kind==procedure::Action::Extract),v!=Surface);
             assert_eq!(c.plan.steps.iter().any(|s|s.kind==procedure::Action::Access),v==InternalHidden);
         }
+    }
+
+    #[test]
+    fn budget_kit_costs_less_and_only_actual_contact_wears_the_edge() {
+        use super::super::chart::OFFICE_PREP_SUSPICION;
+        let mut results = Vec::new();
+        for path in [Path::Proper, Path::Cheap] {
+            let mut c = example(InternalHidden);
+            c.exam.decisions.path = path;
+            c.exam.zone = c.zone();
+            c.exam.located = true;
+            c.submit();
+            c.plan.finish();
+            let id = c.quick_tool().unwrap();
+            let fees = Fees { base: 150, extras: [(0, 0); 3] };
+            let before = c.report(fees).0;
+            assert_eq!(before.shortcuts, Default::default());
+            assert_eq!(id, if path == Path::Cheap { ToolId::Wipe } else { ToolId::Swab });
+            let p = &mut c.plan;
+            for _ in 0..120 {
+                p.tick(0.03, Some(procedure::Contact { id, point: Vec2::ZERO, speed: 0. }), 1, &mut vec![]);
+                if p.wash.coverage() > 0. {
+                    break;
+                }
+            }
+            assert!(p.wash.coverage() > 0.);
+            assert_eq!(p.shortcuts.office_prep, path == Path::Cheap);
+            assert_eq!(p.loss.value, 0.);
+            assert!(p.loss.drops.iter().all(|d| d.radius == 0.));
+            p.finish();
+            let h = p.closure.site.profile.half.x;
+            for pass in 0..2 {
+                p.access(Some(vec2(-h, 0.)), true, true, 0.016);
+                p.access(Some(vec2(h, 0.)), false, true, 0.016);
+                p.access(None, false, false, 0.016);
+                if pass == 0 {
+                    assert_eq!((p.incision.progress, p.loss.value), (0., 0.));
+                    assert!(!p.shortcuts.dull_blade);
+                }
+            }
+            assert!(p.accessed);
+            p.tick(0.016, None, 0, &mut vec![]);
+            let launched = p.loss.drops.iter().filter(|d| d.radius > 0.).count();
+            results.push((before.supplies, p.incision.deviation, p.loss.peak, launched));
+            let bill = c.report(fees).0;
+            assert_eq!(bill.shortcuts.dull_blade, path == Path::Cheap);
+            assert_eq!(bill.risk - before.risk, if path == Path::Cheap { OFFICE_PREP_SUSPICION } else { 0 });
+        }
+        let (clean, cheap) = (results[0], results[1]);
+        assert!(cheap.0 < clean.0 && cheap.1 > clean.1 && cheap.2 > clean.2 && cheap.3 > clean.3);
     }
 
     #[test]

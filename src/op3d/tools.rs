@@ -17,6 +17,7 @@ use super::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Design {
     Swab,
+    Glass,
     Pack,
     Forceps,
     Holder,
@@ -92,7 +93,11 @@ const DEFINITIONS: [ToolDef; 8] = [
             Action::Clean,
         )
     },
-    instrument(Wipe, "BUDGET WIPE", Design::Pack, 4, PACK, 0.0465, Action::Clean),
+    ToolDef {
+        grip: Vec3::new(0.026,0.023,0.012),
+        pitch: 0.,
+        ..instrument(Wipe, "OFFICE VODKA", Design::Glass, 4, Vec3::new(0.033,0.022,0.039),0.018,Action::Clean)
+    },
     instrument(Forceps, "FORCEPS", Design::Forceps, 1, CLAMP, 0.083, Action::Extract),
     instrument(Pliers, "LOOSE PLIERS", Design::Forceps, 5, CLAMP, 0.083, Action::Extract),
     instrument(Strip, "SUTURE KIT", Design::Holder, 2, CLAMP, 0.083, Action::Seal),
@@ -228,6 +233,7 @@ impl ToolId {
 
     fn half(self)->Vec3{self.def().half}
     pub fn dock(self)->usize{self.def().dock}
+    pub fn drawer_slot(self) -> usize { self.dock() % (CATALOG.len()/2) }
 
     pub fn quote(self, c: &Career) -> Tool {
         let (lot, cost) = match self {
@@ -310,12 +316,20 @@ pub(super) struct DrawerModel(pub Room3d);
 #[derive(Component)]
 pub(super) struct ReturnBay(pub ToolId, pub bool);
 
+#[derive(Component)]
+pub(super) struct Residue(ToolId);
+
 pub(super) fn return_bays(work: Res<super::Workspace>,rig: Res<super::Rig>,
-    mut bays: Query<(&ReturnBay,&mut Visibility)>) {
+    mut bays: Query<(&ReturnBay,&mut Visibility)>,
+    mut marks: Query<(&Residue,&mut Visibility),Without<ReturnBay>>) {
+    let notes = work.case.plan.shortcuts;
+    for (mark,mut vis) in &mut marks {
+        vis.set_if_neq(if notes.dirty(mark.0) {Visibility::Inherited} else {Visibility::Hidden});
+    }
     let count = rig.room==Room3d::Op && work.case.plan.current().kind==super::procedure::Action::Count;
     for (bay,mut vis) in &mut bays {
         let out = work.bench.outstanding().any(|id| id==bay.0);
-        let show = count && if bay.1 { !out && work.case.plan.used.contains(&bay.0) } else { out };
+        let show = count && !notes.dirty(bay.0) && if bay.1 { !out && work.case.plan.used.contains(&bay.0) } else { out };
         vis.set_if_neq(if show { Visibility::Inherited } else { Visibility::Hidden });
     }
 }
@@ -351,15 +365,32 @@ pub(super) fn scalpel(commands: &mut Commands, parent: Entity, kit: &super::fx::
 }
 pub(super) fn dock_scalpel(
     mut work: ResMut<super::Workspace>,
-    mut dock: Single<(&mut Visibility, &mut Transform), With<TrayScalpel>>,
+    kit: Res<super::fx::Kit>,
+    mut dock: Single<
+        (&mut Visibility, &mut Transform, &mut MeshMaterial3d<StandardMaterial>),
+        With<TrayScalpel>,
+    >,
 ) {
     let p = &work.case.plan;
     let visible = !work.case.placebo()
         && !p.cutting()
         && p.steps.iter().any(|s| s.access_mode == super::seam::AccessMode::ScalpelIncision);
+    let unwashed = p.shortcuts.dirty(Scalpel);
+    let finish = if unwashed {
+        &kit.residue
+    } else if p.incision.dull {
+        &kit.worn
+    } else {
+        &kit.rail
+    };
+    if dock.2.0 != *finish {
+        dock.2.0 = finish.clone();
+    }
     let pose = work.bench.blade(visible);
-    dock.0.set_if_neq(if visible { Visibility::Inherited } else { Visibility::Hidden });
-    if let Some((at, q)) = pose {
+    let shift = if unwashed { work.drawer.offset() } else { Some(Vec3::ZERO) };
+    dock.0.set_if_neq(if visible && shift.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+    if let (Some((at, q)), Some(offset)) = (pose, shift) {
+        let at = at + offset;
         dock.1.set_if_neq(Transform::from_translation(at).with_rotation(q).with_scale(DOCK_SCALE));
     }
 }
@@ -401,6 +432,22 @@ impl Drawer {
         physics::PREP.top + DRAWER_OFFSET - Vec3::X*(travel()*t)
     }
 
+    pub fn extended() -> physics::Surface {
+        physics::Surface {
+            top: physics::PREP.top + DRAWER_OFFSET - Vec3::X * travel(),
+            half: DRAWER_SIZE.xz() * 0.5,
+            yaw: 0.,
+        }
+    }
+
+    pub fn offset(&self) -> Option<Vec3> {
+        (self.slide > 0.).then(|| self.position() - Self::extended().top)
+    }
+
+    pub fn catches(&self, cursor: Vec3) -> bool {
+        self.open && self.slide > 0.9 && Self::extended().contains(cursor) && !physics::PREP.contains(cursor)
+    }
+
     pub fn handle(&self, ray: Ray3d) -> bool {
         static BOUNDS: std::sync::LazyLock<Aabb3d> = std::sync::LazyLock::new(|| Aabb3d::new(HANDLE,HANDLE_HALF));
         let local = Ray3d::new(ray.origin-self.position(),ray.direction);
@@ -412,7 +459,7 @@ impl Drawer {
         let mut p = if cheap && id.room()==Room3d::Exam {
             physics::TRAY.top
         } else if id.room()==Room3d::Exam { physics::exam_slot(id.dock()) }
-        else { physics::slot(id.dock()%4) };
+        else { physics::slot(id.drawer_slot()) };
         if cheap {
             if self.slide==0. { return None; }
             p += self.position()-physics::TRAY.top;
@@ -424,8 +471,8 @@ impl Drawer {
         (0..count(room))
             .filter_map(|i| {
                 let id = catalog(room, i);
-                if (bench.poses().any(|(t, ..)| t.id == id) && !bench.stowed(id))
-                    || (id.tier() == ToolTier::Cheap && (!self.open || self.slide < 0.98))
+                if !bench.at_source(id)
+                    || (id.tier() == ToolTier::Cheap && (!self.open || self.slide < 0.98 || bench.drawer_occupied(id)))
                 {
                     return None;
                 }
@@ -456,7 +503,7 @@ pub(super) fn furnish(
     let white = matte(super::lighting::CLOTH);
     let teal = matte(TEAL);
     let tape = matte(Color::srgb_u8(178, 153, 113));
-    let rust = matte(Color::srgb_u8(139, 90, 67));
+    let rust = kit.residue.clone();
     let red = matte(Color::srgb_u8(121, 57, 48));
     let amber = matte(AMBER);
 
@@ -553,6 +600,12 @@ pub(super) fn furnish(
                 }
             }
             let root = commands.spawn((ChildOf(room), Model(id), Transform::default(), Visibility::Hidden)).id();
+            if kind==Room3d::Op {
+                let half = id.half();
+                let stain = part(commands,root,&cube,&rust,
+                    vec3(0.,half.y,-0.75*half.z),vec3(half.x*0.68,0.002,half.z*0.28),Quat::IDENTITY);
+                commands.entity(stain).insert((Residue(id),Visibility::Hidden));
+            }
             // Dimensions and offsets on the modelling bench are millimetres, relative to the body centre.
             let mut piece = |shape, mat, pos: [f32; 3], size: [f32; 3], yaw| {
                 let unit = if kind == Room3d::Exam { EXAM_SCALE } else { 1. } * 0.001;
@@ -582,6 +635,13 @@ pub(super) fn furnish(
                 Design::Roll => {
                     piece(&shape, &tape, [0., 0., 0.], [93., 110., 93.], 0.);
                     piece(&cube, &white, [22., 0., 18.], [42., 26., 12.], -0.6);
+                }
+                Design::Glass => {
+                    // Frosted office tumbler and improvised pad share one upright body.
+                    piece(&cylinder, &liner, [0.,-2.,5.], [62.,34.,62.], 0.);
+                    piece(&cylinder, &white, [0.,16.,5.], [65.,7.,65.], 0.);
+                    piece(&cylinder, &teal, [0.,20.,5.], [55.,3.,55.], 0.);
+                    piece(&shape, &tape, [0.,-19.,-13.], [53.,6.,52.], 0.);
                 }
                 Design::Pack => {
                     piece(&shape, &white, [0., 0., 0.], [94., 14., 146.], 0.);
@@ -620,7 +680,8 @@ pub(super) fn furnish(
             let tag = match id {
                 Tape => [31.,14.,0.],
                 Pliers => [22.,12.,44.],
-                Wipe | Pad => [31.,10.,-60.],
+                Wipe => [0.,22.,5.],
+                Pad => [31.,10.,-60.],
                 _ => continue,
             };
             piece(&cylinder, &amber, tag, [19.,3.,19.], 0.);

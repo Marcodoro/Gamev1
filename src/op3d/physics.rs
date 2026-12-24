@@ -149,6 +149,7 @@ pub(super) struct Bench {
     world: PhysicsWorld,
     pan: Option<super::collection::Pan>,
     docked_blade: Option<RigidBodyHandle>,
+    pub blade_pending: bool,
     recoil:Vec2,
     casters: Vec<Caster>,
     floor_drag: Option<FloorDrag>,
@@ -182,6 +183,11 @@ impl Bench {
             fixed(&mut world,center,Vec3::new((RIGHT-LEFT)*0.5,0.05,(FRONT-BACK)*0.5),0.);
         }
         install(&mut world, Surface { top: PREP.top + prep_offset, ..PREP });
+        if prep_offset == Vec3::ZERO {
+            // Drawer contents settle in the extended runner frame. The cabinet slide
+            // translates that whole frame, never a collider through a sleeping tool.
+            install(&mut world, super::tools::Drawer::extended());
+        }
         let pads = install(&mut world, patient);
         for &(x,z,hx,hz) in obstacles {
             fixed(&mut world, Vec3::new(x,0.12,z), Vec3::new(hx,0.12,hz), 0.);
@@ -223,6 +229,7 @@ impl Bench {
             world,
             pan,
             docked_blade,
+            blade_pending: false,
             recoil: Vec2::ZERO,
             display_stock: false,
             items: Vec::with_capacity(super::tools::CATALOG.len()),
@@ -295,14 +302,80 @@ impl Bench {
         if self.prep_offset==Vec3::ZERO { slot(i) } else { exam_slot(i) }
     }
 
-    pub fn outstanding(&self) -> impl Iterator<Item=ToolId> + '_ {
-        self.items.iter().filter(|item| !item.stowed && (item.patient || self.held()==Some(item.tool.id)))
+    pub fn outstanding(&self) -> impl Iterator<Item = ToolId> + '_ {
+        self.items
+            .iter()
+            .filter(|item| !item.stowed && (item.patient || self.held() == Some(item.tool.id)))
             .map(|item| item.tool.id)
+            .chain(self.blade_pending.then_some(ToolId::Scalpel))
+    }
+
+    // Stowed stock is disabled. A used tool tossed into the drawer stays dynamic.
+    fn in_drawer(&self, item: &Item) -> bool {
+        item.stowed && self.world.bodies[item.body].is_enabled()
+    }
+
+    pub fn eligible_return(&self, id: ToolId) -> bool {
+        if id == ToolId::Scalpel {
+            return self.blade_pending;
+        }
+        self.items.iter().any(|i| i.tool.id == id && (i.patient || i.returning)) && !self.drawer_occupied(id)
+    }
+
+    pub fn drawer_occupied(&self, id: ToolId) -> bool {
+        self.items.iter().any(|i| self.in_drawer(i) && i.tool.id.drawer_slot() == id.drawer_slot())
+    }
+
+    // Only unissued stock and clean, stowed replacements use a source hitbox.
+    // A dirty instrument must not leave an invisible pickup on the sterile tray.
+    pub fn at_source(&self, id: ToolId) -> bool {
+        self.items.iter().find(|i| i.tool.id == id)
+            .is_none_or(|i| i.stowed && !self.in_drawer(i))
+    }
+
+    pub fn drawer_pose(&self, id: ToolId) -> Option<(Vec3, Quat)> {
+        let item = self.items.iter().find(|i| i.tool.id == id && self.in_drawer(i))?;
+        let body = &self.world.bodies[item.body];
+        Some((body.translation(), *body.rotation()))
+    }
+
+    pub fn toss(&mut self, id: ToolId) {
+        debug_assert!(self.eligible_return(id));
+        if self.held() == Some(id) {
+            self.grip = None;
+        } else {
+            self.release();
+        }
+        let (handle, bay, height) = if id == ToolId::Scalpel {
+            // Reserve the same clear middle channel as on the sterile tray.
+            let Some(handle) = self.docked_blade else { return };
+            self.blade_pending = false;
+            (handle, Vec3::ZERO, super::tools::BLADE.docked_half().y)
+        } else {
+            let Some(item) = self.items.iter_mut().find(|i| i.tool.id == id) else { return };
+            item.patient = false;
+            item.returning = false;
+            item.stowed = true;
+            item.fall_speed = 0.;
+            (item.body, slot(id.drawer_slot()) - TRAY.top, item.tool.half.y)
+        };
+        let body = &mut self.world.bodies[handle];
+        let home = super::tools::Drawer::extended().top + bay;
+        body.set_enabled(true);
+        body.set_rotation(Quat::IDENTITY, true);
+        body.set_translation(home + Vec3::Y * (height + 0.019), true);
+        body.set_linvel(Vec3::new(-0.066, -0.26, 0.038), true);
+        body.set_angvel(Vec3::Y * 0.68, true);
     }
 
     // Explicit recovery action. Return one tool to its indexed bay, even if it fell behind a rail.
     pub fn put_back(&mut self, id: ToolId) {
         debug_assert!(self.held().is_none());
+        if id==ToolId::Scalpel {
+            self.blade_pending=false;
+            self.blade(false);
+            return;
+        }
         let home = self.dock(id.dock())+self.prep_offset+id.def().offset;
         let Some(item) = self.items.iter_mut().find(|i| i.tool.id==id) else { return };
         let body = &mut self.world.bodies[item.body];
@@ -432,13 +505,21 @@ impl Bench {
 
     pub fn clear_patient(&mut self) {
         self.release();
-        if self.items.iter().any(|i| i.patient) { self.restock(); }
+        self.blade_pending = false;
+        self.blade(false);
+        if self.items.iter().any(|i| i.patient || self.in_drawer(i)) {
+            self.restock();
+        }
     }
 
     // Only at a room boundary. Both issued and sealed tools occupy physical bays.
     pub fn restock(&mut self) {
         for item in &mut self.items {
             let body = &mut self.world.bodies[item.body];
+            if item.stowed && body.is_enabled() {
+                item.stowed = item.tool.id.tier()==super::tools::ToolTier::Cheap;
+                body.set_enabled(!item.stowed);
+            }
             let p = (if self.prep_offset==Vec3::ZERO { slot(item.tool.id.dock()) } else { exam_slot(item.tool.id.dock()) }) + self.prep_offset + item.tool.id.def().offset + Vec3::Y*(item.tool.half.y+0.003);
             body.set_translation(p,true);
             body.set_rotation(Quat::IDENTITY,true);
@@ -698,7 +779,7 @@ impl Bench {
         let body = &self.world.bodies[item.body];
         let mut surface = if item.patient { self.patient } else { prep };
         // A lifted drawer tool can track the cursor over the open drawer.
-        if !item.patient && item.tool.tier == super::tools::ToolTier::Cheap {
+        if !item.patient && (item.returning || item.tool.tier == super::tools::ToolTier::Cheap) {
             let extra = super::tools::travel() * 0.5;
             surface.top.x -= extra;
             surface.half.x += extra;
@@ -772,7 +853,7 @@ impl Bench {
             && self.recoil == Vec2::ZERO
             && self.pan.as_ref().is_none_or(|p| p.sleeping(&self.world))
             && self.casters.iter().all(|c| self.world.bodies[c.body].is_sleeping())
-            && self.items.iter().all(|i| i.stowed || self.world.bodies[i.body].is_sleeping())
+            && self.items.iter().all(|i| !self.world.bodies[i.body].is_enabled() || self.world.bodies[i.body].is_sleeping())
         {
             self.cooldown = (self.cooldown - dt).max(0.);
             self.caster_cd = (self.caster_cd - dt).max(0.);

@@ -167,6 +167,7 @@ struct Field {
     seed: u64,
     finish: u8,
     dressing:bool,
+    partial:bool,
 }
 
 #[cfg(test)]
@@ -257,7 +258,7 @@ struct WetFrame {
     spread: u8,
     soak: u8,
     contact: bool,
-    landed: u32,
+    landed: u64,
     enabled: bool,
 }
 struct Transfer {
@@ -296,7 +297,7 @@ impl Transfer {
                 .drops
                 .iter()
                 .enumerate()
-                .fold(0, |mask, (i, d)| mask | (u32::from(d.settled && d.radius > 0.) << i)),
+                .fold(0, |mask, (i, d)| mask | (u64::from(d.settled && d.radius > 0.) << i)),
             wet: loss.wick.map(|v| (v * 16.) as u8),
             spread: (cut.spread * 16.) as u8,
             soak: if loss.trace_end > 0. { loss.soak.ceil() as u8 } else { 0 },
@@ -436,7 +437,7 @@ impl SurfaceStainCanvas {
             old.saturating_add((dt*1150.).ceil() as u8)
         } else {0};
         let key = Some(Field { tone, action:p.current().kind, revision:p.wash.revision,
-            seed:case.record.seed,finish,dressing:p.dressing });
+            seed:case.record.seed,finish,dressing:p.dressing,partial:p.shortcuts.early() });
         if self.key!=key {
             self.key=key;
             self.dirty=true;
@@ -444,10 +445,16 @@ impl SurfaceStainCanvas {
     }
 
     fn pixel(&self, wash:&Wash,x:i32,y:i32) -> Pixel {
-        let Field { tone,action,finish,dressing,.. } = self.key.unwrap();
+        let Field { tone,action,finish,dressing,partial,.. } = self.key.unwrap();
         let dx = (x-80).abs();
         let dy = (y-40).abs();
         match action {
+            // Leave the actual open pairs visible between two dressing tabs.
+            Action::Seal | Action::Count if partial => {
+                if (47..56).contains(&dx) && dy<16 {
+                    return rgb(if dy>12 {0x2a695b} else {0xc8c6bc});
+                }
+            }
             Action::Seal if dressing => {
                 if (dx-56).abs()<=1 && y%8<5 || (dy-15).abs()<=1 && x%8<5 && dx<=56 {
                     return rgb(0xc8c6bc);
@@ -543,6 +550,8 @@ pub(super) struct Kit {
     drop:Handle<Mesh>,
     stain:Handle<StandardMaterial>,
     pub rail: Handle<StandardMaterial>,
+    pub worn: Handle<StandardMaterial>,
+    pub residue: Handle<StandardMaterial>,
     nylon: Handle<StandardMaterial>,
     slate: Handle<StandardMaterial>,
     bevel: Handle<StandardMaterial>,
@@ -583,7 +592,7 @@ impl Kit {
             ribbon:meshes.add(geometry::ribbon(false)),ink:meshes.add(geometry::ribbon(true)),
             disc:cache.get(MeshId::Hex,meshes),
             colors: MARKS.map(|spec| matte(spec.color)),
-            nylon:matte(0x162636),slate:matte(0x49474a),bevel:matte(0x956f5d),
+            residue:matte(0x8b5a43),worn:matte(0x7d7366),nylon:matte(0x162636),slate:matte(0x49474a),bevel:matte(0x956f5d),
         }
     }
 }
@@ -823,6 +832,8 @@ pub(super) fn seam_view(
                     )
                 }),
                 Part::Blade if cutting && !cut.drawing() => cut.tip.map(|p| {
+                    let finish = if cut.dull { &kit.worn } else { &kit.rail };
+                    if material.0 != *finish { material.0=finish.clone(); }
                     Transform::from_translation(
                         at(p) + Vec3::Y * if cut.dragging { -super::tools::BLADE.clearance } else { 0.003 },
                     )
@@ -843,7 +854,7 @@ pub(super) fn seam_view(
                 Part::Drop(i) if *level == GoreLevel::Mild && loss.drops[i].radius > 0. => {
                     Some(loss.drops[i].shape())
                 }
-                Part::Bead(i) if *level == GoreLevel::Mild && loss.trace_end > 0. && !closing => {
+                Part::Bead(i) if *level == GoreLevel::Mild && loss.trace_end > 0. && !closing && !case.plan.dressing => {
                     let r = loss.beads[i];
                     let u = loss.source(i);
                     let size = loss.wick[i];
@@ -860,7 +871,7 @@ pub(super) fn seam_view(
                         )
                     }
                 }
-                Part::Eye(e) if closing && c.armed && !c.done(e.pair) => {
+                Part::Eye(e) if (closing && c.armed || case.plan.shortcuts.early()) && !c.done(e.pair) => {
                     let active = c.selected.is_some_and(|s| s.pair == e.pair) || c.hover == Some(e);
                     let mat = if active { &kit.rail } else { &kit.nylon };
                     if material.0 != *mat {

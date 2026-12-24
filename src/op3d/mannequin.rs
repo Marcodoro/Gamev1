@@ -80,9 +80,9 @@ const SECTION: [[f32; 2]; 8] = [
 ];
 
 impl Form {
-    pub fn mesh(self) -> Mesh {
+    fn profile(self) -> &'static [Ring] {
         use Form::*;
-        let profile: &[Ring] = match self {
+        match self {
             Head => HEAD,
             Arm => ARM,
             Leg => LEG,
@@ -107,7 +107,28 @@ impl Form {
                 [0.86, 1., 1., 0.],
                 [1., 0.9, 0.92, -0.035],
             ],
-        };
+        }
+    }
+
+    // Top of the same faceted cross-section used by the renderer. The surgical
+    // drape samples this once at admission, never by ray-walking the triangles.
+    pub fn support(self, center: Vec3, half: Vec3, point: Vec2) -> f32 {
+        let local = point - center.xz();
+        let x = (local.x / half.x).clamp(-1., 1.);
+        let rings = self.profile();
+        let j = rings.partition_point(|r| r[0] < x).clamp(1, rings.len() - 1);
+        let (a, b) = (Vec4::from(rings[j - 1]), Vec4::from(rings[j]));
+        let r = a.lerp(b, (x - a.x) / (b.x - a.x));
+        let width = half.z * r.z * if self == Self::Pear { 1. + x * 0.19 } else { 1. };
+        let z = (local.y.abs() / width).min(1.);
+        let crest = 1. - (z - SECTION[1][1]).max(0.) * (1. - SECTION[2][0]) / (1. - SECTION[1][1]);
+        let outside = (local.abs() - vec2(half.x, width)).max(Vec2::ZERO);
+        center.y + half.y * (r.w + r.y * crest) - outside.length() * 1.45
+    }
+
+    pub fn mesh(self) -> Mesh {
+        use Form::*;
+        let profile=self.profile();
         let mut m = Surface::default();
         let n = profile.len() + 1;
         m.patch(style::SIDES, n as u32, |u, v| {

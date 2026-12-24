@@ -239,8 +239,39 @@ impl Fees {
     }
 }
 
+// Cleaning is included in the existing kit quote. Only omitting it changes the net.
+pub(super) const EARLY_CLOSE_DEDUCTION: i32 = 12;
+pub(super) const EARLY_CLOSE_SUSPICION: i32 = 1;
+pub(super) const DRAWER_SAVING: i32 = 1;
+pub(super) const DRAWER_SUSPICION: i32 = 1;
+pub(super) const OFFICE_PREP_SUSPICION: i32 = 1;
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Shortcuts {
+    pub closure: Option<super::seam::ClosureOutcome>,
+    pub office_prep: bool,
+    pub dull_blade: bool,
+    unwashed: u16,
+}
+
+impl Shortcuts {
+    pub fn early(self) -> bool {
+        self.closure.is_some_and(|result| result.early())
+    }
+    pub fn stash(&mut self, id: super::tools::ToolId) {
+        self.unwashed |= 1 << id.dock();
+    }
+    pub fn dirty(self, id: super::tools::ToolId) -> bool {
+        self.unwashed & (1 << id.dock()) != 0
+    }
+    pub fn dirty_count(self) -> i32 {
+        self.unwashed.count_ones() as i32
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Invoice {
+    pub shortcuts: Shortcuts,
     pub payout: i32,
     pub supplies: i32,
     pub risk: i32,
@@ -249,7 +280,7 @@ pub(super) struct Invoice {
 
 impl Decisions {
     pub fn quote(self, chart: PatientChart, fees: Fees) -> Invoice {
-        let mut bill = Invoice { payout: fees.base, supplies: self.path.cost(),
+        let mut bill = Invoice { shortcuts: Shortcuts::default(), payout: fees.base, supplies: self.path.cost(),
             risk: self.path.risk(), complaint: false };
         let flags = [self.extra_scan, self.reha_referral, self.over_60_joint && chart.age >= 60];
         for (on, (fee,risk)) in flags.into_iter().zip(fees.extras) {
@@ -278,6 +309,19 @@ impl Decisions {
 }
 
 impl Invoice {
+    // Shared by report previews and the immutable signed receipt. Dull blade wear
+    // feeds the existing accuracy and loss penalties, with no second flat charge.
+    pub fn with_shortcuts(mut self, notes: Shortcuts) -> Self {
+        self.shortcuts = notes;
+        if notes.early() {
+            self.payout = (self.payout - EARLY_CLOSE_DEDUCTION).max(0);
+            self.risk += EARLY_CLOSE_SUSPICION;
+        }
+        self.supplies = (self.supplies - DRAWER_SAVING * notes.dirty_count()).max(0);
+        self.risk += DRAWER_SUSPICION * notes.dirty_count()
+            + OFFICE_PREP_SUSPICION * i32::from(notes.office_prep);
+        self
+    }
     pub fn net(self) -> i32 { self.payout - self.supplies }
 
     pub fn post(self, career: &mut Career) {

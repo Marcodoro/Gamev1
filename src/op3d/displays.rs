@@ -82,6 +82,15 @@ impl Canvas<'_> {
                 '↑' => [4,14,21,4,4,4,4],
                 '↓' => [4,4,4,4,21,14,4],
                 '°' => [6,9,6,0,0,0,0],
+                '—' => [0,0,0,31,0,0,0],
+                'a' => [0,0,14,1,15,17,15],
+                'c' => [0,0,14,16,16,16,14],
+                'i' => [4,0,12,4,4,4,14],
+                'o' => [0,0,14,17,17,17,14],
+                'p' => [0,0,30,17,30,16,16],
+                'r' => [0,0,22,25,16,16,16],
+                's' => [0,0,15,16,14,1,30],
+                't' => [0,8,30,8,8,8,6],
                 _ => match c as u8 {
                 b'!' => [4,4,4,4,4,0,4],
                 b'>' => [16,8,4,2,4,8,16],
@@ -662,7 +671,10 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clin
             Report => active && case.done(),
             Tray => matches!(rig.station,Station::PrepTable|Station::Tray),
         };
-        if !visible { continue; }
+        if !visible {
+            if matches!(display, Report) && screen.last.is_some() { screen.last = None; }
+            continue;
+        }
         stamp.phase = match display {
             Wave|WideWave => case.rhythm.cursor,
             Signal => case.rhythm.cursor/5,
@@ -749,6 +761,7 @@ impl Canvas<'_> {
         } else if step.kind==Access {
             let cut=&p.incision;
             let (prompt,tool,hint)=if cut.drawing(){("DRAW YOUR MARK","MARKER","COVER BOTH ENDS")}
+                else if cut.dull {("TRACE YOUR MARK","DULL SCALPEL","! HIGHER LOSS")}
                 else{("TRACE YOUR MARK","SCALPEL","BOTH DIRECTIONS")};
             self.label(prompt,174,10);
             self.ink_label(if cut.hint {"START ON THE FIELD"} else {hint},174,29,PALE);
@@ -763,18 +776,30 @@ impl Canvas<'_> {
             self.label(action,168,10);
             if p.towel_prompt() {self.button(AUX,if p.loss.soak>=100. {"SWAP SURGICAL TOWEL"} else {"USE SURGICAL TOWEL"},true);}
             if s.armed {
-                self.label("SUTURES",294,20);
-                self.number(s.count() as i32,330,20);
-                self.label("/",335,20);
-                self.number(s.site.profile.pairs as i32,346,20);
+                let (done, required) = (s.count(),s.site.profile.pairs);
+                if s.complete() {
+                    self.label(caption(&mut buf,format_args!("SUTURES {done}/{required}")),312,20);
+                } else if s.can_finish() {
+                    self.button(PRIMARY,caption(&mut buf,format_args!("FINISH {done}/{required}  RISK")),true);
+                } else {
+                    self.rect(248,8,128,32,DIM);
+                    self.ink_label(caption(&mut buf,format_args!("{done}/{required}  NEED {} PAIRS",s.site.profile.minimum())),312,20,PALE);
+                }
             } else if let Some(id)=c.quick_tool() {
                 self.button(PRIMARY,id.name(),id.tier()==ToolTier::Cheap);
             }
         } else if step.kind==Count {
-            self.label(caption(&mut buf,format_args!("TOOLS OUT  {}/{}",p.missing,p.total_out)),168,12);
-            if let Some(id) = work.bench.outstanding().next() {
-                self.ink_label(id.name(),168,28,PALE);
-                self.button(PRIMARY,"RETURN TOOL",false);
+            let out = work.bench.outstanding().next();
+            let name = out.map_or("TOOLS OUT",|id| id.name());
+            self.label(caption(&mut buf,format_args!("{name}  {}/{}",p.missing,p.total_out)),168,10);
+            if let Some(id) = out {
+                self.button(PRIMARY,"CLEAN RETURN",false);
+                if work.can_stash(id) {
+                    use super::chart::{DRAWER_SAVING,DRAWER_SUSPICION};
+                    self.button(AUX,caption(&mut buf,format_args!("DRAWER +{DRAWER_SAVING}€  RISK +{DRAWER_SUSPICION}")),true);
+                } else {
+                    self.ink_label("CLEANING INCLUDED",168,29,PALE);
+                }
             } else if step.progress>=1. {
                 self.ink_label("ALL RETURNED",168,28,PALE);
                 self.button(PRIMARY,"OPEN REPORT",false);
@@ -818,7 +843,9 @@ impl Canvas<'_> {
         for (group,tier) in [ToolTier::Proper,ToolTier::Cheap].into_iter().enumerate() {
             let y = 8+group as i32*88;
             let cheap = tier==ToolTier::Cheap;
-            self.ink_label(if !cheap { "STERILE TRAY" } else if work.drawer.open {
+            self.ink_label(if !exam && !cheap && work.case.plan.shortcuts.dirty_count()>0 {
+                "! UNWASHED IN DRAWER"
+            } else if !cheap { "STERILE TRAY" } else if work.drawer.open {
                 "! CHEAP DRAWER" } else { "LEFT HANDLE / CHEAP" },70,y,if cheap {HOT} else {PALE});
             let count = if exam { 1 } else { 4 };
             for i in 0..count {
@@ -826,8 +853,9 @@ impl Canvas<'_> {
                 let top = y+16+i as i32*16;
                 if work.hover_tool.is_some_and(|(t,_)| t==id) { self.rect(4,top-3,132,13,TEAL); }
                 let out = work.bench(room).outstanding().any(|o|o==id);
-                self.ink_label(id.name(),64,top,if out {HOT} else {CHALK});
-                if out { self.ink_label("!",128,top,HOT); }
+                let dirty = !exam && work.case.plan.shortcuts.dirty(id);
+                self.ink_label(id.name(),64,top,if out || dirty {HOT} else {CHALK});
+                if dirty || out { self.ink_label("!",128,top,HOT); }
             }
         }
     }
@@ -870,6 +898,10 @@ impl Canvas<'_> {
                 self.label(&value,316,y);
             }
         } else { self.label("NO PROCEDURE",228,84); }
+        if let Some(result) = bill.shortcuts.closure.filter(|r| r.early()) {
+            let mut line = [0;48];
+            self.ink_label(caption(&mut line,format_args!("{result}")),180,130,HOT);
+        }
         self.rect(16,140,328,1,DIM);
         for (x,name,value) in [(60,"NET PAY",format!("{:+} €",bill.net()-r.purchases)),
             (180,"SUSPICION",format!("{suspicion:+}")),(300,"REPUTATION",format!("{reputation:+}"))] {
@@ -877,10 +909,17 @@ impl Canvas<'_> {
             self.ink_label(&value,x,168,if x==180 && suspicion>0 { HOT } else { CHALK });
         }
         if !c.placebo() {
+            let notes=bill.shortcuts;
+            if notes.dirty_count()>0 || notes.office_prep || notes.dull_blade {
+                let mut line=[0;48];
+                let prep=if notes.office_prep {"OFFICE PREP   "} else {""};
+                let blade=if notes.dull_blade {"DULL BLADE   "} else {""};
+                self.ink_label(caption(&mut line,format_args!("{prep}{blade}UNWASHED {}",notes.dirty_count())),180,201,HOT);
+            }
             self.label(&format!("{} MISTAKES    {} S DELAY    PEAK LOSS {}%    {}",
-                p.errors,p.delay as i32,p.loss.peak.round(),if p.flagged { "LATE RETURN" } else { "TOOLS IN" }),180,192);
+                p.errors,p.delay as i32,p.loss.peak.round(),if p.flagged { "LATE RETURN" } else { "TOOLS IN" }),180,186);
         }
         self.ink_label(if c.practice { "PRACTICE / ESTIMATE ONLY" } else if work.preview.is_some() {
-            "PREVIEW / SANDBOX INVOICE" } else { "CLINIC / INVOICE POSTED" },180,212,PALE);
+            "PREVIEW / SANDBOX INVOICE" } else { "CLINIC / INVOICE POSTED" },180,217,PALE);
     }
 }

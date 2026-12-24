@@ -597,6 +597,32 @@ impl Workspace {
         Ok(())
     }
 
+    fn can_stash(&self, id: ToolId) -> bool {
+        let p = &self.case.plan;
+        !p.done()
+            && p.current().kind == procedure::Action::Count
+            && p.used.contains(&id)
+            && !p.shortcuts.dirty(id)
+            && self.bench.eligible_return(id)
+    }
+
+    fn return_tool(&mut self, id: ToolId, dirty: bool) {
+        if dirty && !self.can_stash(id) {
+            return;
+        }
+        if dirty {
+            self.drawer.open = true;
+            self.bench.toss(id);
+            self.case.plan.shortcuts.stash(id);
+            self.notice = ("UNWASHED / DRAWER", 1.2);
+        } else {
+            self.bench.release();
+            self.bench.put_back(id);
+            self.notice = ("RETURNED FOR CLEANING", 1.2);
+        }
+        self.case.plan.missing = self.bench.outstanding().count();
+    }
+
     fn settle(&mut self, game: &mut Game) {
         if !self.case.exam.submitted || self.case.record.receipt.is_some() { return; }
         let fees = self.case.fees(game,self.career(game));
@@ -720,7 +746,9 @@ fn interact(
     let Some((_, sockets)) = sockets.iter().find(|(root, _)| root.0 == room) else { return };
     work.notice.1 = (work.notice.1 - dt).max(0.);
     work.cash_flash.1 = if prep { (work.cash_flash.1 - dt).max(0.) } else { 0. };
-    if !prep || !rig.locked() {
+    if prep && rig.locked() && room==Room3d::Op && work.bench.held().is_some_and(|id| work.can_stash(id)) {
+        work.drawer.open=true;
+    } else if !prep || !rig.locked() {
         work.drawer.close();
         if !rig.locked() && work.notice.0!=work.case.def.label { work.notice.1 = 0.; }
     }
@@ -777,7 +805,13 @@ fn interact(
             work.case.scan_result=false;
             work.case.plan.warning="";
         } else if ui::AUX.contains(point) {
-            if step.allow_skip {
+            if step.kind==Action::Count && room==Room3d::Op {
+                let out = work.bench.outstanding().next();
+                if let Some(id) = out && work.can_stash(id) {
+                    work.return_tool(id,true);
+                    game.effects.push((1013,0.28));
+                }
+            } else if step.allow_skip {
                 let wrong_site = step.kind==Action::Verify && work.case.scan!=work.case.zone();
                 if work.case.plan.skip() && wrong_site { work.case.plan.mistake("WRONG SITE / CHECK CHART",16.); }
                 work.case.scan_result=false;
@@ -794,8 +828,12 @@ fn interact(
                 Action::Count => {
                     let out = work.bench(room).outstanding().next();
                     if let Some(id) = out {
-                        work.bench_mut(room).release();
-                        work.bench_mut(room).put_back(id);
+                        if room==Room3d::Op {
+                            work.return_tool(id,false);
+                        } else {
+                            work.bench_mut(room).release();
+                            work.bench_mut(room).put_back(id);
+                        }
                         game.effects.push((1013,0.24));
                     }
                     work.case.plan.missing = work.bench(room).outstanding().count();
@@ -804,7 +842,15 @@ fn interact(
                         if work.case.done() { work.settle(game); }
                     }
                 }
-                _ if closing && work.case.plan.closure.armed => {}
+                _ if closing && work.case.plan.closure.armed => {
+                    // A complete set already has its own short presentation hold.
+                    if !work.case.plan.closure.complete() {
+                        match work.case.plan.finish_seal() {
+                            Ok(()) => rig.go(Station::Overview, &table),
+                            Err(reason) => work.notice = (reason, 1.4),
+                        }
+                    }
+                }
                 _ => if let Some(id) = work.case.quick_tool() {
                     match work.take_tool(game,id) {
                         Ok(()) => {
@@ -840,9 +886,15 @@ fn interact(
                 .and_then(|ray|work.case.plan.closure.project(ray,seam_root.single().ok()?));
             if cutting {
                 work.case.plan.access(point,click,mouse.pressed(MouseButton::Left),dt);
-                if work.case.plan.accessed { rig.after_access(); }
+                if work.case.plan.accessed {
+                    work.bench.blade_pending=true;
+                    rig.after_access();
+                }
             } else {
                 work.case.plan.closure.pointer(point,click,mouse.just_released(MouseButton::Left),dt);
+                if work.notice.0==procedure::NEED_PAIRS && work.case.plan.closure.can_finish() {
+                    work.notice.1=0.;
+                }
             }
         }
     } else if !rig.locked() {
@@ -851,8 +903,16 @@ fn interact(
         work.bench_mut(room).carry(1.);
         let ray = camera::cursor_ray(&window, lens.0, lens.1);
         if let Some((tool, position, _)) = work.bench(room).in_hand() {
+            let stash = prep && !exam && work.can_stash(tool.id);
+            let over_drawer = stash && ray.and_then(|r| plane(r,physics::PREP.top.y + physics::LIFT))
+                .is_some_and(|p| work.drawer.catches(p));
+            if stash {
+                work.hint = if over_drawer { "RELEASE / DIRTY DRAWER  RISK" } else { "CLEAN RETURN   /   LEFT DRAWER TO SKIP" };
+            }
             if !mouse.pressed(MouseButton::Left) {
-                if patient && !exam {
+                if over_drawer {
+                    work.return_tool(tool.id,true);
+                } else if patient && !exam {
                     let site=sockets.get(work.case.zone()).world_pos;
                     work.bench.release_clear_of(site);
                 } else { work.bench_mut(room).release(); }
@@ -1055,6 +1115,14 @@ fn sync_models(
             }
             pose.set_if_neq(Transform::from_translation(p).with_rotation(q));
             visibility.set_if_neq(Visibility::Inherited);
+        } else if rig.room==Room3d::Op && (work.case.plan.shortcuts.dirty(model.0)
+            || model.0.tier()==tools::ToolTier::Cheap && bench.drawer_occupied(model.0)) {
+            if let Some((p,q)) = bench.drawer_pose(model.0) && let Some(offset)=work.drawer.offset() {
+                pose.set_if_neq(Transform::from_translation(p+offset).with_rotation(q));
+                visibility.set_if_neq(Visibility::Inherited);
+            } else {
+                visibility.set_if_neq(Visibility::Hidden);
+            }
         } else if let Some(p) = work.drawer.source(model.0) {
             pose.set_if_neq(Transform::from_translation(p+bench.prep_offset));
             visibility.set_if_neq(Visibility::Inherited);
@@ -1198,6 +1266,72 @@ mod tests {
         game.c.day += 1;
         work.enter(&game);
         assert_eq!(work.bench.poses().count(), 0);
+    }
+
+    #[test]
+    fn dirty_returns_land_in_the_drawer_and_credit_only_used_tools_once() {
+        use chart::{DRAWER_SAVING, DRAWER_SUSPICION};
+        let mut game = Game::new(None);
+        let mut work = Workspace::default();
+        work.practice();
+        let id = ToolId::Forceps;
+        work.take_tool(&mut game, id).unwrap();
+        work.bench.transfer();
+        work.bench.carry(1.);
+        work.bench.release();
+        while work.case.plan.current().kind != procedure::Action::Count {
+            work.case.plan.finish();
+        }
+        assert!(!work.can_stash(id));
+        work.case.plan.used.push(id);
+        let fees = work.case.fees(&game, work.career(&game));
+        let base = work.case.report(fees).0;
+        assert!(work.can_stash(id));
+        work.bench.grab(id);
+        work.bench.transfer();
+        work.bench.carry(1.);
+        work.drawer.open = true;
+        work.drawer.tick(1.);
+        assert!(work.drawer.catches(work.drawer.position()));
+        assert!(!work.drawer.catches(physics::TRAY.top));
+        work.return_tool(id, true);
+        work.return_tool(id, true);
+        assert!(!work.can_stash(id));
+        for _ in 0..60 {
+            work.bench.advance(1. / 60., None, 0.);
+        }
+        let drawer = tools::Drawer::extended();
+        let (p, _) = work.bench.drawer_pose(id).unwrap();
+        assert!(drawer.contains(p));
+        assert!((p.y - drawer.top.y - id.quote(work.career(&game)).half.y).abs() < 0.004);
+        assert!(work.bench.outstanding().next().is_none());
+        let dirty = work.case.report(fees).0;
+        assert_eq!(dirty.net(), base.net() + DRAWER_SAVING);
+        assert_eq!(dirty.risk, base.risk + DRAWER_SUSPICION);
+        assert_eq!(dirty.shortcuts.dirty_count(), 1);
+        assert!(dirty.shortcuts.dirty(id));
+        assert!(work.bench.held().is_none());
+        assert!(work.bench.drawer_occupied(ToolId::Pliers));
+        for tool in [id, ToolId::Pliers] {
+            let source = work.drawer.source(tool).unwrap();
+            let ray = Ray3d::new(source + Vec3::Y, Dir3::NEG_Y);
+            assert_eq!(work.drawer.pick(ray, Room3d::Op, &work.bench), None);
+        }
+
+        // The separately issued access tool has its own channel between bays.
+        work.case.plan.used.push(ToolId::Scalpel);
+        work.bench.blade_pending = true;
+        assert_eq!(work.bench.outstanding().next(), Some(ToolId::Scalpel));
+        work.return_tool(ToolId::Scalpel, true);
+        for _ in 0..60 {
+            work.bench.advance(1. / 60., None, 0.);
+        }
+        let (blade, _) = work.bench.blade(true).unwrap();
+        assert!(drawer.contains(blade) && blade.y > drawer.top.y);
+        assert!(work.bench.outstanding().next().is_none());
+        assert_eq!(work.case.report(fees).0.shortcuts.dirty_count(), 2);
+        work.bench.clear_patient();
+        assert!(work.bench.drawer_pose(id).is_none());
     }
 
     #[test]

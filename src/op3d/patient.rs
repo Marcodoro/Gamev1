@@ -294,6 +294,10 @@ struct Plan {
     legs: [Part; 2],
 }
 
+fn shoe_size(leg: Vec3, scale: f32) -> Vec3 {
+    vec3(0.061 * scale, leg.y + 0.026 * scale, leg.z * 1.03)
+}
+
 impl Plan {
     fn new(a: &PatientAppearance) -> Self {
         let mut half = vec3(0.285, 0.111, 0.143) * a.torso_scale;
@@ -367,6 +371,7 @@ impl Plan {
             torso: face(torso, self.torso),
             arms: std::array::from_fn(|i| face(arms[i], self.arms[i])),
             legs: std::array::from_fn(|i| face(legs[i], self.legs[i])),
+            shoe_half: shoe_size(self.legs[0].half,appearance.shoe),
             skin: appearance.skin,
         }
     }
@@ -399,6 +404,7 @@ pub(super) struct PatientSockets {
     pub torso: Face,
     pub arms: [Face;2],
     pub legs: [Face;2],
+    pub shoe_half: Vec3,
     pub skin: u32,
 }
 impl PatientSockets {
@@ -1073,7 +1079,7 @@ pub(super) fn spawn_patient_rig(
         let pivot = m.joint(origin, center, name);
         m.form(pivot, kit.forms.leg.clone(), Vec3::ZERO, leg.half, m.gown.clone());
         {
-            let size = vec3(0.061 * a.shoe, leg.half.y + 0.026 * a.shoe, leg.half.z * 1.03);
+            let size = shoe_size(leg.half,a.shoe);
             let shoe = vec3(leg.half.x, size.y - leg.half.y, 0.);
             m.form(
                 pivot,
@@ -1256,18 +1262,28 @@ mod tests {
                 let sheet = super::super::geometry::surgical_drape(&sockets, site);
                 let verts = sheet.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
                 let mut skirt = [false; 3];
+                let mut hem = [f32::INFINITY, f32::NEG_INFINITY];
+                let mut pins = [false; 2];
                 for v in verts {
                     let q = site.table_pos
                         + Vec3::Y * super::super::fx::FIELD_HEIGHT
                         + Quat::from_rotation_y(site.yaw) * Vec3::from(*v);
                     assert!(q.is_finite());
+                    if v[0].abs() < 0.00001 && (v[2].abs() - 0.038).abs() < 0.00001 {
+                        assert!((v[1] + 0.009).abs() < 0.0001);
+                        pins[usize::from(v[2] > 0.)] = true;
+                    }
                     if q.y < -0.14 {
+                        hem[0] = hem[0].min(q.y);
+                        hem[1] = hem[1].max(q.y);
                         skirt[0] |= q.z < -table.half.y;
                         skirt[1] |= q.z > table.half.y;
                         skirt[2] |= q.x > table.half.x;
                     }
                 }
                 assert_eq!(skirt, [true; 3]);
+                assert_eq!(pins, [true; 2]);
+                assert!(hem[1] - hem[0] > 0.01, "hem lost its folds");
             }
         }
     }

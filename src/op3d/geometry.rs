@@ -104,91 +104,204 @@ pub(super) fn surgical_drape(s: &super::patient::PatientSockets, site: &super::p
     let pad = super::layout::PAD_HALF;
     let origin = site.table_pos + Vec3::Y * super::fx::FIELD_HEIGHT;
     let to_world = Quat::from_rotation_y(site.yaw);
-    let collar = (s.torso.center.x - s.torso.half.x + 0.023).min(origin.x - 0.154);
+    let collar = (s.torso.center.x - s.torso.half.x - 0.012).min(origin.x - 0.154);
     let leg = s.legs[1];
     let heel = (leg.center.x + leg.half.x).min(pad.x - 0.09);
     // Do not taper until the fabric has cleared the knuckles on both sides.
     let wrist = s.arms[0].center.x + s.arms[0].half.x * 1.12 + 0.078;
     let join = wrist.max(origin.x + 0.184).max(leg.center.x - leg.half.x + 0.13).min(heel - 0.31);
-    let w = pad.y + 0.037;
-    let outer = [0., 0.084, 0.155, 0.26, 0.47, 0.745, 0.935, 0.97, 1.];
-    let rows = [
+    // Table-space cloth grid. In-plane pleats are cut into the pattern. The
+    // vertical degree of freedom settles under gravity once per admission.
+    // The pinned binding and all picking remain in the same socket frame.
+    const WIDTHS: [f32; 11] = [0., 0.09, 0.19, 0.32, 0.45, 0.58, 0.72, 0.87, 1., 1., 1.];
+    const MID: usize = WIDTHS.len() - 1;
+    const COLS: usize = 2 * WIDTHS.len();
+    const ROWS: usize = 17;
+    let rows: [f32; ROWS] = [
         collar,
         collar.lerp(origin.x - 0.107, 0.64),
         origin.x - 0.107,
         origin.x,
         origin.x + 0.107,
+        (origin.x + 0.107).lerp(join, 0.54),
         join,
-        join.lerp(heel, 0.35),
-        join.lerp(heel, 0.6),
-        heel - 0.11,
+        join.lerp(heel, 0.27),
+        join.lerp(heel, 0.51),
+        join.lerp(heel, 0.68),
+        heel - 0.078,
         heel,
-        heel + 0.078,
-        pad.x + 0.023,
+        heel + 0.076,
+        (heel + 0.076).lerp(pad.x + 0.012, 0.55),
+        pad.x + 0.012,
+        pad.x + 0.033,
         pad.x + 0.052,
-        pad.x + 0.065,
     ];
-    let point = |i: usize, j: usize| {
-        let side = if i < 9 { -1. } else { 1. };
-        let k = if i < 9 { 8 - i } else { i - 9 };
-        let t = outer[k];
-        let x = rows[j];
-        let field = origin + to_world * vec3(x - origin.x, 0., side * 0.038);
-        let relax = match j {
-            0 => 0.15,
-            1..=4 => 0.,
-            5 => 0.26,
-            6 => 0.71,
-            _ => 1.,
-        };
-        let bed_z = side * (0.008 + t * (w - 0.008));
-        let z = field.z.lerp(side * w, t).lerp(bed_z, relax);
-        let mut p = vec3(field.x.lerp(x, (t + relax).min(1.)), 0., z);
-        let fold = ((i * 11 + j * 2) % 7) as f32 * 0.00135;
-        let shoulder = 2. * s.torso.half.y + 0.017 + fold;
-        // Two separate raised ridges with a shallow valley and clearance for the shoes.
-        let ridge = 1. - ((z.abs() - leg.center.z).abs() / 0.115).min(1.);
-        let lower = 2. * leg.half.y
-            + 0.009
-            + ridge * 0.053
-            + fold
-            + match j {
-                8 => 0.054,
-                9 | 10 => 0.089,
-                _ => 0.,
-            };
-        let y = shoulder.lerp(
-            lower,
-            match j {
-                0..=5 => 0.,
-                6 => 0.68,
+    let foot = rows.len() - 3;
+    use super::mannequin::Form;
+    let chest = if s.pear { Form::Pear } else { Form::Torso };
+    let mut grid = [[Vec3::ZERO; COLS]; ROWS];
+    let mut floor = [[0.; COLS]; ROWS];
+    let mut velocity = floor;
+    let mut slack = [[Vec2::ZERO; COLS]; ROWS];
+    let pinned = |i: usize, j: usize| (i == MID || i == MID + 1) && (2..=4).contains(&j);
+    for (j, &x) in rows.iter().enumerate() {
+        for i in 0..COLS {
+            let side = if i <= MID { -1. } else { 1. };
+            let k = if i <= MID { MID - i } else { i - MID - 1 };
+            let t = WIDTHS[k];
+            let field = origin + to_world * vec3(x - origin.x, 0., side * 0.038);
+            let relax = match j {
+                0 => 0.12,
+                1..=4 => 0.,
+                5 => 0.22,
+                6 => 0.48,
+                7 => 0.86,
                 _ => 1.,
-            },
-        );
-        let edge = if j <= 5 { 0. } else { (z.abs() - 0.288).max(0.) / 0.061 };
-        p.y = y.lerp(0.018 + fold, edge.clamp(0., 1.));
-        if (1..=5).contains(&j) && k < 2 {
-            let at_binding = (2..=4).contains(&j) && k == 0;
-            if at_binding {
-                p.y = origin.y - 0.009;
-            } else if j != 5 {
-                p.y = p.y.min(origin.y - 0.005);
+            };
+            let pleat = (x * 24. + side * 0.94).sin();
+            let fold = (i as f32 * 1.72 + x * 11.).cos();
+            let mut z =
+                field.z.lerp(side * (pad.y + 0.012), t).lerp(side * 0.008_f32.lerp(pad.y + 0.012, t), relax);
+            let mut px = field.x.lerp(x, (t + relax).min(1.));
+            if k > 8 {
+                z += side * (k - 8) as f32 * (0.014 + 0.009 * pleat);
+            }
+            if j > foot {
+                px += fold * 0.008 * (j - foot) as f32;
+            }
+            let at = vec2(px, z);
+            // Expand by a fraction of a grid cell so the triangle spanning two
+            // contacts clears the high point between them, including the cuffs.
+            let support = |form: Form, center: Vec3, h: Vec3| {
+                let dz = (at.y - center.z).clamp(-0.022, 0.022);
+                let mut top = f32::NEG_INFINITY;
+                for dx in [-0.036, 0., 0.036] {
+                    top = top.max(form.support(center, h, at - vec2(dx, dz)));
+                }
+                top
+            };
+            let mut contact = support(chest, s.torso.center, s.torso.half);
+            for arm in s.arms {
+                let h = arm.half;
+                contact = contact.max(support(Form::Arm, arm.center, h)).max(support(
+                    Form::Hand,
+                    arm.center + h * vec3(1.114, -0.214, 0.),
+                    vec3(0.071, h.y * 0.68, h.z),
+                ));
+            }
+            for leg in s.legs {
+                let shoe = vec3(heel, s.shoe_half.y, leg.center.z);
+                contact = contact.max(support(Form::Leg, leg.center, leg.half)).max(support(
+                    Form::Shoe,
+                    shoe,
+                    s.shoe_half + vec3(0.014, 0., 0.004),
+                ));
+            }
+            let rib = 1. - (z.abs() / s.torso.half.z).min(1.).powi(2);
+            let chest_fold = (1. - ((x - s.torso.center.x) / s.torso.half.x + 0.35).abs()).max(0.);
+            // The broad sheet hangs between the two leg ridges instead of
+            // stretching a single flat triangle over both shins.
+            let ridge = (1. - (z.abs() - leg.center.z).abs() / leg.half.z).max(0.);
+            let pleat_height = (0.021 + 0.008 * pleat) * ridge * relax;
+            contact = (contact + 0.019 + 0.024 * rib * chest_fold + pleat_height).max(0.011) + 0.006 * fold;
+            let skirt = (k.saturating_sub(8)).max(j.saturating_sub(foot));
+            if skirt > 0 {
+                contact = if skirt == 1 { -0.063 } else { -0.207 } + pleat * 0.013 + fold * 0.007;
+            }
+            if (1..=5).contains(&j) && k < 2 {
+                contact = contact.min(origin.y - 0.005);
+            }
+            if pinned(i, j) {
+                contact = origin.y - 0.009;
+            }
+            floor[j][i] = contact;
+            let mut p = vec3(px, contact, z);
+            // Maximum rise of an unstretched link relative to its horizontal
+            // span. Allow extra material for the roll around the mattress.
+            let link =
+                |q: Vec3, edge: bool| if edge { 0.162 } else { p.xz().distance(q.xz()) * 1.10 + 0.004 };
+            if i > 0 {
+                slack[j][i].x = link(grid[j][i - 1], i.min(COLS - i) < 3);
+            }
+            if j > 0 {
+                slack[j][i].y = link(grid[j - 1][i], j > foot);
+            }
+            if !pinned(i, j) {
+                p.y += 0.12;
+            }
+            grid[j][i] = p;
+        }
+    }
+
+    // Damped, fixed-step position constraints. No edge crosses the window.
+    const DT: f32 = 1. / 60.;
+    for _ in 0..36 {
+        for j in 0..rows.len() {
+            for i in 0..COLS {
+                if pinned(i, j) {
+                    continue;
+                }
+                let v = &mut velocity[j][i];
+                *v = *v * 0.84 - 9.81 * DT;
+                let p = &mut grid[j][i];
+                p.y = (p.y + *v * DT).max(floor[j][i]);
+                if p.y == floor[j][i] {
+                    *v = 0.;
+                }
             }
         }
-        // Separate vertical bands hang over both long edges and the foot.
-        if k >= 7 || j >= 12 {
-            p.y = if k == 8 || j == 13 { -0.194 + 2. * fold } else { -0.033 + fold };
-            if k >= 7 {
-                p.z = side * (w + if k == 8 { 0.037 + fold } else { 0.019 });
+        // Bending stiffness spans the valleys between supports. Avoid smoothing
+        // across the opening or pulling the free hems back onto the mattress.
+        for j in 1..foot {
+            for i in 2..COLS - 2 {
+                if pinned(i, j) {
+                    continue;
+                }
+                let across = (grid[j][i - 1].y + grid[j][i + 1].y) * 0.5;
+                let down = (grid[j - 1][i].y + grid[j + 1][i].y) * 0.5;
+                let y = &mut grid[j][i].y;
+                *y = y.lerp(across.lerp(down, 0.3), 0.58).max(floor[j][i]);
             }
         }
-        let shade = if p.y < 0. { 0.72 } else { 0.95 + fold * 6. };
-        (to_world.inverse() * (p - origin), vec2(i as f32 / 17., j as f32 / 13.), gray(shade))
+        for reverse in [false, true] {
+            for n in 0..rows.len() * COLS {
+                let index = if reverse { rows.len() * COLS - 1 - n } else { n };
+                let (i, j) = (index % COLS, index / COLS);
+                let mut constrain = |a: usize, b: usize, limit: f32| {
+                    let dy = grid[j][i].y - grid[b][a].y;
+                    let excess = dy - dy.clamp(-limit, limit);
+                    if excess == 0. {
+                        return;
+                    }
+                    if !pinned(i, j) {
+                        grid[j][i].y = (grid[j][i].y - excess * 0.5).max(floor[j][i]);
+                    }
+                    if !pinned(a, b) {
+                        grid[b][a].y = (grid[b][a].y + excess * 0.5).max(floor[b][a]);
+                    }
+                };
+                if i > 0 && !(i == MID + 1 && j == 3) {
+                    constrain(i - 1, j, slack[j][i].x);
+                }
+                if j > 0 {
+                    constrain(i, j - 1, slack[j][i].y);
+                }
+            }
+        }
+    }
+    let point = |i: usize, j: usize| {
+        let p = grid[j][i];
+        let shade = 0.76 + 0.24 * ((p.y + 0.09) / 0.22).clamp(0., 1.);
+        (
+            to_world.inverse() * (p - origin),
+            vec2(i as f32 / (COLS - 1) as f32, j as f32 / (rows.len() - 1) as f32),
+            gray(shade),
+        )
     };
     let mut m = Surface::default();
     for j in 0..rows.len() - 1 {
-        for i in 0..17 {
-            if i == 8 && (2..4).contains(&j) {
+        for i in 0..COLS - 1 {
+            if i == MID && (2..4).contains(&j) {
                 continue;
             }
             m.patch(1, 1, |u, v| point(i + u as usize, j + v as usize));

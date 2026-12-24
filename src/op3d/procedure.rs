@@ -185,6 +185,8 @@ const FIELD_HALF: f32 = 0.09;
 const STALL_SECS: f32 = 0.48;
 const PENALTY_SECS: f32 = 3.;
 
+pub(super) const NEED_PAIRS: &str = "CONNECT THE MINIMUM PAIRS";
+
 pub(super) struct ProcedurePlan {
     pub steps: Vec<OperationStep>,
     pub index: usize,
@@ -196,6 +198,7 @@ pub(super) struct ProcedurePlan {
     pub dressing: bool,
     pub wash: super::fx::Wash,
     pub closure: super::seam::Closure,
+    pub shortcuts: super::chart::Shortcuts,
     previous: Option<Vec2>,
     pub total_out: usize,
     pub located: bool,
@@ -239,9 +242,10 @@ impl ProcedurePlan {
         Self {
             steps: template.to_vec(), index: 0, object, fragment: false, accessed:false, incision:Incision::default(), extracted:false, dressing: false, wash: super::fx::Wash::default(),
             closure: super::seam::Closure::new(super::seam::SiteAnchor::new(site,object)),
+            shortcuts: Default::default(),
             previous: None, total_out: 0, located: false,
             elapsed: 0., budget: budget + (dice.next()%25) as f32-12., stress: 0., stability: reserve,
-            loss: Loss::new(seed), pulse: baseline, baseline, used: Vec::with_capacity(super::tools::CATALOG.len()),
+            loss: Loss::new(seed), pulse: baseline, baseline, used: Vec::with_capacity(super::tools::CATALOG.len()+1),
             missing: 0, flagged: false, warning: "", delay: 0., errors: 0, critical: false,
             grip: 0., next_slip: 0., offset: 0., progress_error: 0., samples: 0., seed, risk, reserve, cooldown: 0.,
             pass: 0, engaged: false, wrong: None, last: None, hold: 0., speed: 0., noise: 0.,
@@ -261,6 +265,29 @@ impl ProcedurePlan {
     pub fn suturing(&self) -> bool {
         self.current().kind == Seal && !self.dressing
     }
+    #[cfg(test)]
+    pub fn sew_pair(&mut self, pair: usize) {
+        assert!(self.suturing());
+        self.equip(Strip);
+        let edge = super::seam::Edge { pair, side: false };
+        let c = &mut self.closure;
+        c.pointer(Some(c.point(edge)), true, false, 0.01);
+        c.pointer(Some(c.point(edge.opposite())), false, true, 0.01);
+    }
+
+    pub fn finish_seal(&mut self) -> Result<(), &'static str> {
+        if self.done() || !self.suturing() {
+            return Err("NOT SUTURING");
+        }
+        let result = self.closure.accept().ok_or(NEED_PAIRS)?;
+        self.shortcuts.closure = Some(result);
+        self.dressing = true;
+        self.reset_grip();
+        // The second half of this step measures dressing, independently of stitch count.
+        self.steps[self.index].progress = 0.5;
+        self.warning = "SEAL SET / CHANGE TOOL";
+        Ok(())
+    }
     pub fn cutting(&self) -> bool {
         self.current().access_mode == AccessMode::ScalpelIncision
     }
@@ -276,7 +303,8 @@ impl ProcedurePlan {
         let cut = &self.incision;
         self.steps[self.index].progress = (cut.mark + cut.progress) * 0.5;
         if cut.progress > old {
-            self.loss.trace(cut.progress);
+            self.shortcuts.dull_blade |= cut.dull;
+            self.loss.cut(cut.progress, cut.progress - old, cut.dull);
             if cut.complete() {
                 self.progress_error += cut.deviation * 2.;
                 self.samples += 2.;
@@ -286,6 +314,7 @@ impl ProcedurePlan {
         }
         if cut.complete() {
             self.closure.path = cut.path;
+            if !self.used.contains(&Scalpel) { self.used.push(Scalpel); }
             self.finish();
         }
     }
@@ -521,7 +550,9 @@ impl ProcedurePlan {
         } else if step.kind==Clean {
             let from=self.previous.replace(point).unwrap_or(point);
             let radius=super::tools::SWAB_RADIUS * if id==Wipe { 1.25 } else { 1. };
+            let before = self.wash.coverage();
             self.wash.stamp(from,point,radius);
+            self.shortcuts.office_prep |= id == Wipe && self.wash.coverage() > before;
             fraction=self.wash.coverage();
             error=((point.y.abs()-0.026).max(0.)/0.026).min(1.);
         } else {
@@ -557,12 +588,10 @@ impl ProcedurePlan {
         let step = self.current();
         let before = self.errors;
         if self.suturing() {
+            self.steps[self.index].progress = self.closure.progress()*0.5;
             if self.closure.advance(dt) {
-                self.dressing=true;
-                self.reset_grip();
-                self.warning="SEAL SET / CHANGE TOOL";
+                let _ = self.finish_seal();
             }
-            self.steps[self.index].progress=self.closure.progress()*0.5;
         } else if !matches!(step.kind,Count|Access) { self.contact(dt,held); }
         if before!=self.errors { effects.push((1015,0.40)); }
         if index!=self.index { effects.push((1016,0.42)); }
@@ -611,15 +640,65 @@ mod tests {
     }
 
     fn stitch(p:&mut ProcedurePlan) {
-        p.equip(Strip);
         for pair in 0..p.closure.site.profile.pairs {
-            let a=super::super::seam::Edge{pair,side:false};
-            let c=&mut p.closure;
-            c.pointer(Some(c.point(a)),true,false,0.01);
-            c.pointer(Some(c.point(a.opposite())),false,true,0.01);
+            p.sew_pair(pair);
         }
         for _ in 0..9 {p.tick(0.1,None,1,&mut vec![]);}
         assert!(p.dressing);
+    }
+
+    #[test]
+    fn seal_gate_keeps_the_actual_pairs_and_advances_to_dressing_once() {
+        for count in 1..=5 {
+            let mut p = plan(&[SUTURE, RETURN]);
+            for i in 0..count {
+                p.sew_pair(4 - i);
+            }
+            match count {
+                1 => {
+                    assert_eq!(p.finish_seal(), Err("CONNECT THE MINIMUM PAIRS"));
+                    assert!(p.suturing() && p.closure.armed && p.shortcuts.closure.is_none());
+                    continue;
+                }
+                5 => {
+                    for _ in 0..9 {
+                        p.tick(0.1, None, 0, &mut vec![]);
+                    }
+                }
+                _ => p.finish_seal().unwrap(),
+            }
+            assert!(p.dressing && !p.closure.armed && p.closure.selected.is_none());
+            assert_eq!(p.current().required_tool, Some(Dressing));
+            assert_eq!(p.current().progress, 0.5);
+            assert!(p.finish_seal().is_err());
+            let result = p.shortcuts.closure.unwrap();
+            assert_eq!((result.pairs_done, result.pairs_required, result.early()), (count, 5, count < 5));
+            assert_eq!(p.closure.count(), count);
+            for i in 0..5 {
+                assert_eq!(p.closure.done(i), i >= 5 - count);
+            }
+            pass(&mut p, Dressing, Vec2::ZERO, Vec2::ZERO);
+            assert_eq!(p.current().kind, Count);
+            assert_eq!(p.closure.count(), count);
+        }
+    }
+
+    #[test]
+    fn custom_closure_threshold_clamps_to_its_own_pair_count() {
+        for (min, expected) in [(0, 1), (3, 3), (usize::MAX, 4)] {
+            let mut p = plan(&[SUTURE, RETURN]);
+            let spec = &mut p.closure.site.profile.closure;
+            spec.pairs = 4;
+            spec.min_required_pairs = min;
+            assert_eq!(spec.minimum(), expected);
+            for i in 0..expected {
+                assert!(!p.closure.can_finish());
+                p.sew_pair(i);
+            }
+            assert!(p.closure.can_finish());
+            p.finish_seal().unwrap();
+            assert_eq!(p.shortcuts.early(), expected < 4);
+        }
     }
 
     #[test]

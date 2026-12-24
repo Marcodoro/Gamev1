@@ -44,10 +44,36 @@ impl RevealSpec {
 pub struct ClosureSpec {
     pub half: Vec2,
     pub pairs: usize,
+    pub min_required_pairs: usize,
     pub pitch: f32,
     pub thread: f32,
     pub closed_width: f32,
 }
+impl ClosureSpec {
+    pub fn minimum(self) -> usize {
+        self.min_required_pairs.clamp(1, self.pairs)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ClosureOutcome {
+    pub pairs_done: usize,
+    pub pairs_required: usize,
+}
+impl ClosureOutcome {
+    pub fn early(self) -> bool {
+        self.pairs_done < self.pairs_required
+    }
+}
+impl std::fmt::Display for ClosureOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.early() {
+            write!(f, "{}/{} pairs — optimistic", self.pairs_done, self.pairs_required)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct SiteProfile {
     pub opening: Opening,
@@ -68,6 +94,7 @@ pub(super) const STANDARD: SiteProfile = SiteProfile {
     closure: ClosureSpec {
         half: Vec2::new(0.038, 0.013),
         pairs: 5,
+        min_required_pairs: 2,
         pitch: 0.014,
         thread: 0.00165,
         closed_width: 0.002,
@@ -180,14 +207,21 @@ impl Stroke {
         let a = i as usize;
         self.z[a].lerp(self.z[(a + 1).min(SAMPLES - 1)], i - a as f32)
     }
-    fn paint(&mut self, a: Vec2, b: Vec2) {
+    fn paint(&mut self, a: Vec2, b: Vec2, dull: bool) {
         let (a, b) = if a.x > b.x { (b, a) } else { (a, b) };
         let lo = Self::index(a.x);
         let hi = Self::index(b.x);
         for i in lo..=hi {
             self.mask |= 1 << i;
             let f = (i as f32 / (SAMPLES - 1) as f32 - a.x) / (b.x - a.x).max(0.00001);
-            self.z[i] = a.y.lerp(b.y, f.clamp(0., 1.));
+            let z = a.y.lerp(b.y, f.clamp(0., 1.));
+            // A worn edge catches and releases under lateral load. Sample by
+            // distance, so a fast swipe and many small moves leave the same teeth.
+            let chatter = if dull {
+                const TEETH: [f32; 6] = [0., 0.6, -0.8, 0.2, -0.4, 1.];
+                TEETH[i % TEETH.len()] * (0.0015 - z.abs()*0.06).max(0.)
+            } else { 0. };
+            self.z[i] = z + chatter;
         }
     }
     fn coverage(&mut self) -> f32 {
@@ -213,6 +247,7 @@ pub(super) struct Incision {
     pub path: Stroke,
     pub tip: Option<Vec2>,
     pub dragging: bool,
+    pub dull: bool,
     pub hint: bool,
     previous: Option<Vec2>,
     pull: f32,
@@ -294,7 +329,7 @@ impl Incision {
                 } else {
                     (&mut self.path, &mut self.progress)
                 };
-                stroke.paint(last, sample);
+                stroke.paint(last, sample, !drawing && self.dull);
                 *pass = stroke.coverage();
                 if !drawing {
                     if site.profile.reveal.ready(*pass) {
@@ -323,6 +358,9 @@ impl Incision {
                     }
                 }
             }
+        }
+        if self.dull && self.dragging && !self.drawing() && self.path.contains(t) {
+            p.y = self.path.sample(t);
         }
         self.tip = Some(if self.dragging || press {
             p
@@ -472,6 +510,19 @@ impl Closure {
             }
         }
         self.rejected = 0.65;
+    }
+    pub fn can_finish(&self) -> bool {
+        self.count() >= self.site.profile.minimum()
+    }
+    // Freeze the actual stitch mask, including any gaps, through recovery.
+    pub fn accept(&mut self) -> Option<ClosureOutcome> {
+        if !self.can_finish() {
+            return None;
+        }
+        self.cancel();
+        self.armed = false;
+        self.draw = self.progress();
+        Some(ClosureOutcome { pairs_done: self.count(), pairs_required: self.site.profile.pairs })
     }
     pub fn advance(&mut self, dt: f32) -> bool {
         self.rejected = (self.rejected - dt).max(0.);

@@ -196,6 +196,9 @@ impl ClinicState {
             self.cases_completed += 1;
             self.report("CASE COMPLETE   ");
             let _ = write!(self.notice, "{:+} EUR", bill.net());
+            if let Some(result) = bill.shortcuts.closure.filter(|r| r.early()) {
+                let _ = write!(self.notice, "   /   {result}");
+            }
             if work.case.record.unnecessary_scans != 0 {
                 self.notice.push_str("   /   EXTRA SCAN");
             }
@@ -933,6 +936,61 @@ mod tests {
         assert_eq!(hub.cases_completed, 1);
         assert_eq!(hub.queue.iter().flatten().count(), 3);
         assert_eq!(game.c, initial);
+    }
+
+    #[test]
+    fn actual_pairs_are_signed_once_and_retired_with_the_patient() {
+        use super::super::chart::{EARLY_CLOSE_DEDUCTION, EARLY_CLOSE_SUSPICION};
+        for count in [2, 5] {
+            let (mut game, mut work, mut hub) = clinic();
+            let entry = hub
+                .queue
+                .iter()
+                .flatten()
+                .find(|e| e.def.visibility == cases::CaseVisibility::Surface)
+                .copied()
+                .unwrap();
+            hub.visit(Target::Seat(entry.seat), &mut work);
+            work.case.exam.kind = work.case.record.true_kind;
+            work.case.exam.zone = work.case.zone();
+            work.case.submit();
+            let fees = work.case.fees(&game, work.career(&game));
+            let p = &mut work.case.plan;
+            while !p.suturing() {
+                p.finish();
+            }
+            for i in 0..count {
+                p.sew_pair(i);
+            }
+            p.finish_seal().unwrap();
+            while !p.done() {
+                p.finish();
+            }
+            let (preview, _) = work.case.report(fees);
+            let before = work.career(&game).clone();
+            work.settle(&mut game);
+            let signed = work.case.record.receipt.unwrap();
+            assert_eq!(signed, preview);
+            let early = count < 5;
+            assert_eq!(signed.payout, fees.base - if early { EARLY_CLOSE_DEDUCTION } else { 0 });
+            assert_eq!(signed.risk, if early { EARLY_CLOSE_SUSPICION } else { 0 });
+            let line = signed.shortcuts.closure.unwrap().to_string();
+            assert_eq!(line, if early { "2/5 pairs — optimistic" } else { "" });
+            let once = work.career(&game).clone();
+            work.settle(&mut game);
+            assert_eq!(work.career(&game), &once);
+            hub.arrive(&mut work, &mut game);
+            hub.arrive(&mut work, &mut game);
+            assert_eq!(hub.cash, before.cash + signed.net());
+            assert_eq!(hub.suspicion, before.heat + signed.risk);
+            assert_eq!(hub.cases_completed, 1);
+            assert_eq!(hub.notice.contains("optimistic"), early);
+            assert_eq!(work.case.plan.shortcuts, Default::default());
+            hub.visit(Target::Next, &mut work);
+            assert_eq!(work.case.plan.closure.count(), 0);
+            assert!(work.case.record.receipt.is_none());
+            assert_eq!(work.case.plan.shortcuts, Default::default());
+        }
     }
 
     #[test]
