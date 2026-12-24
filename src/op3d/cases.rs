@@ -540,6 +540,9 @@ mod tests {
                     }
                     c.plan.access(None,false,false,0.02);
                 }
+                assert!(c.plan.incision.spreading() && !c.prop_present());
+                c.plan.access(Some(Vec2::ZERO),true,true,0.02);
+                c.plan.access(Some(vec2(0.,0.018)),false,true,0.02);
             }
             assert_eq!(c.plan.current().kind,Extract);
             assert!(c.prop_present() && c.slot_open());
@@ -571,13 +574,13 @@ mod tests {
     }
 
     #[test]
-    fn access_needs_two_strokes_and_can_pause_resume_and_reset() {
+    fn access_needs_two_strokes_and_lateral_spread_and_can_pause_resume_and_reset() {
         let mut c=example(InternalHidden);
         c.xray(true);
         c.plan.finish();
         let point=|u:f32,z|Some(vec2((u*2.-1.)*0.038,z));
         let dt=1./60.;
-        c.plan.access(point(1.,0.),true,true,dt);
+        c.plan.access(Some(vec2(0.06,0.)),true,true,dt);
         assert!(c.plan.incision.hint);
         for i in 0..=30 {c.plan.access(point(i as f32/30.,0.),i==0,true,dt);}
         assert_eq!((c.plan.incision.mark,c.plan.incision.progress,c.plan.loss.trace_end),(1.,0.,0.));
@@ -586,8 +589,8 @@ mod tests {
         for i in 0..=15 {c.plan.access(point(i as f32/30.,0.),i==0,true,dt);}
         let mid=c.plan.incision.progress;
         assert!((0.45..0.55).contains(&mid));
-        c.plan.access(point(0.9,0.02),false,true,dt);
-        c.plan.access(point(0.3,0.),false,true,dt);
+        c.plan.access(point(0.9,0.02),false,false,dt);
+        c.plan.access(point(0.3,0.),false,false,dt);
         c.plan.access(None,false,false,dt);
         assert_eq!(mid,c.plan.incision.progress);
         assert_eq!(mid,c.plan.loss.trace_end);
@@ -599,8 +602,14 @@ mod tests {
             let last=c.plan.incision.progress;
             c.plan.access(point(i as f32/30.,0.),i==15,true,dt);
             assert!(last<=c.plan.incision.progress);
-            assert_eq!(c.prop_present(),c.plan.incision.progress==1.);
+            assert!(!c.prop_present());
         }
+        assert!(c.plan.incision.spreading());
+        c.plan.access(None,false,false,dt);
+        c.plan.access(point(0.5,0.),true,true,dt);
+        c.plan.access(point(0.5,0.005),false,true,dt);
+        assert!(c.plan.incision.spread>0. && !c.prop_present());
+        c.plan.access(point(0.5,0.018),false,true,dt);
         assert!(c.plan.accessed && c.prop_present());
         assert_eq!(c.plan.current().kind,procedure::Action::Extract);
     }

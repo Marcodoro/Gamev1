@@ -1,4 +1,4 @@
-//! Startup-only parametric meshes. Coordinates for the work field are in metres.
+//! Prebuilt parametric meshes with a deformable work ribbon. Coordinates for the work field are in metres.
 use bevy::{
     asset::RenderAssetUsages, image::ImageSampler, mesh::Indices, prelude::*,
     render::render_resource::PrimitiveTopology,
@@ -6,7 +6,7 @@ use bevy::{
 use std::f32::consts::TAU;
 
 #[derive(Default)]
-struct Surface {
+pub(super) struct Surface {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     uv: Vec<[f32; 2]>,
@@ -14,7 +14,12 @@ struct Surface {
     indices: Vec<u32>,
 }
 impl Surface {
-    fn patch(&mut self, nu: u32, nv: u32, f: impl Fn(f32, f32) -> (Vec3, Vec2, [f32; 4])) {
+    pub(super) fn patch(
+        &mut self,
+        nu: u32,
+        nv: u32,
+        f: impl Fn(f32, f32) -> (Vec3, Vec2, [f32; 4]),
+    ) {
         let start = self.positions.len() as u32;
         for j in 0..=nv {
             for i in 0..=nu {
@@ -36,7 +41,7 @@ impl Surface {
             }
         }
     }
-    fn finish(self) -> Mesh {
+    pub(super) fn finish(self) -> Mesh {
         Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
@@ -104,7 +109,7 @@ pub(super) fn drape() -> Mesh {
         let shadow = 0.46 + 0.54 * (edge / 0.007).clamp(0., 1.);
         (
             vec3(p.x, y, p.y),
-            p * vec2(4., 8.) + Vec2::splat(0.5),
+            p / vec2(0.24, 0.12) + Vec2::splat(0.5),
             gray(r.w * shadow),
         )
     });
@@ -163,6 +168,125 @@ pub(super) fn recess() -> Mesh {
         (vec3(p.x, r.y, p.y), p * 0.4 + Vec2::splat(0.5), gray(r.z))
     });
     m.finish()
+}
+
+// A strip has a fixed index buffer. On pointer changes only the preallocated
+// vertices move. Across the strip the profile stays the same height throughout.
+pub(super) const RIM_Y: f32 = 0.00088;
+const CROSS: &[(f32, f32, f32)] = &[
+    (-1.10, -0.0002, 0.66),
+    (-1.04, 0.00064, 1.08),
+    (-1., RIM_Y, 1.12),
+    (-0.94, 0.00055, 0.76),
+    (-0.77, 0.00023, 0.36),
+    (0., 0.00018, 0.17),
+    (0.77, 0.00023, 0.36),
+    (0.94, 0.00055, 0.76),
+    (1., RIM_Y, 1.12),
+    (1.04, 0.00064, 1.08),
+    (1.10, -0.0002, 0.66),
+];
+pub(super) fn ribbon(ink: bool) -> Mesh {
+    let mut m = Surface::default();
+    m.patch(
+        CROSS.len() as u32 - 1,
+        super::seam::SAMPLES as u32 - 1,
+        |u, v| {
+            let (_, height, shade) = CROSS[(u * (CROSS.len() - 1) as f32).round() as usize];
+            (
+                vec3(0.1 * v - 0.05, height, u * 0.06 - 0.03),
+                vec2(u, v),
+                gray(if ink { 1. } else { shade }),
+            )
+        },
+    );
+    m.finish()
+}
+
+pub(super) fn fit_ribbon(
+    mesh: &mut Mesh,
+    closure: &super::seam::Closure,
+    cut: &super::seam::Incision,
+    cutting: bool,
+    ink: bool,
+) {
+    use super::seam::{SAMPLES, rim_factor};
+    use bevy::mesh::VertexAttributeValues::Float32x3;
+    let site = closure.site;
+    let h = site.profile.half.x;
+    let Some(Float32x3(points)) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION) else {
+        return;
+    };
+    for (i, column) in points.chunks_exact_mut(CROSS.len()).enumerate() {
+        let u = i as f32 / (SAMPLES - 1) as f32;
+        let x = h * (2. * u - 1.);
+        // Taper into the neighbouring sample at a stroke boundary. An unused
+        // column's zero offset would pull a visible spike back to the guide.
+        let stroke = if ink { &cut.ink } else { &cut.path };
+        let j = if !cutting || stroke.contains(u) {
+            i
+        } else if i > 0 && stroke.mask & (1 << (i - 1)) != 0 {
+            i - 1
+        } else {
+            (i + 1).min(SAMPLES - 1)
+        };
+        let mid = if ink {
+            cut.ink.z[j]
+        } else if cutting {
+            cut.centre(j as f32 / (SAMPLES - 1) as f32)
+        } else {
+            closure.mid(x)
+        };
+        let taper = rim_factor(x / h);
+        let width = if ink {
+            if cut.ink.contains(u) && !cut.path.contains(u) {
+                0.00059
+            } else {
+                0.
+            }
+        } else if cutting {
+            if cut.path.contains(u) {
+                0.00091_f32.lerp(site.profile.half.y, cut.spread) * taper
+            } else {
+                0.
+            }
+        } else {
+            closure.width() * taper
+        };
+        for (pt, &(lateral, y, _)) in column.iter_mut().zip(CROSS) {
+            // Width alone would leave vertical triangles at the old rim height.
+            let z = mid + lateral * width;
+            let surface = site.height(vec2(x, z));
+            *pt = [
+                x,
+                surface
+                    + if width == 0. {
+                        0.
+                    } else if ink {
+                        0.00039
+                    } else {
+                        y
+                    },
+                z,
+            ];
+        }
+    }
+    // Same topology, no runtime index reconstruction or mesh traversal for picking.
+    let Some(Float32x3(normals)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL) else {
+        return;
+    };
+    for row in normals.chunks_exact_mut(CROSS.len()) {
+        for (n, &(s, _, _)) in row.iter_mut().zip(CROSS) {
+            let tilt = if ink || s.abs() < 0.76 {
+                0.
+            } else if s.abs() > 1. {
+                s.signum() * 0.32
+            } else {
+                -s.signum() * 0.54
+            };
+            *n = vec3(0., 1., tilt).normalize().to_array();
+        }
+    }
 }
 
 // A flattened, irregular contact mark. Its edge sinks into the bevel.

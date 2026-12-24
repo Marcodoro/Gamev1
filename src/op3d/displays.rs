@@ -8,7 +8,7 @@ use TreatmentZone::*;
 
 const FILM_SIZE: (u32,u32) = (160,120);
 const EXAM_SIZE: (u32,u32) = (224,168);
-const CART_SIZE: (u32,u32) = (140,100); // Authored faces are 2.1 by 1.5.
+const CART_SIZE: (u32,u32) = (160,50); // One live face spans both monitor mounts.
 const SAMPLE_HZ: f64 = 10.;
 pub(super) fn tick(time: &Time) -> u32 { (time.elapsed_secs_f64()*SAMPLE_HZ) as u32 }
 
@@ -255,8 +255,17 @@ impl Canvas<'_> {
 
     fn cart(&mut self, case: &Case, f: Stamp) {
         let p = &case.plan;
-        let ink = if p.noisy() { HOT } else { TEAL };
-        self.overview(140,100,&case.rhythm,ink,f.fill);
+        let ink = if p.noisy() { HOT } else { PALE };
+        self.rect(0,0,160,50,DARK);
+        let mut last=(5,22);
+        for x in 6..110 {
+            let y=(22+case.rhythm.history(((109-x)*3) as usize)).clamp(4,36);
+            self.line(last,(x,y),ink);
+            last=(x,y);
+        }
+        self.ink_label("BPM",135,7,ink);
+        self.number(case.rhythm.bpm,134,22);
+        self.meter(5,42,150,f.fill,TEAL);
     }
 
     fn op_chart(&mut self, case: &Case) {
@@ -488,7 +497,7 @@ mod tests {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Display { Xray, Signal, Status, Vitals, Hud, Wave, Wide, WideWave, Strip, Report, Scan, Tray }
+pub(super) enum Display { Xray, Signal, Vitals, Hud, Wave, Wide, WideWave, Strip, Report, Scan, Tray }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 struct Stamp {
@@ -590,7 +599,7 @@ pub(super) fn screen(
 ) -> Handle<Image> {
     let (width, height) = match display {
         Display::Xray => FILM_SIZE, Display::Vitals | Display::Hud => EXAM_SIZE,
-        Display::Signal | Display::Status => CART_SIZE, _ => unreachable!(),
+        Display::Signal => CART_SIZE, _ => unreachable!(),
     };
     let image = blank_image((width,height),images);
     let mut node = commands.spawn((ChildOf(parent), Screen { display, image: image.clone(), last: None, vitals: None },
@@ -599,7 +608,7 @@ pub(super) fn screen(
             base_color_texture: Some(image.clone()), unlit: true,
             ..default()
         })), transform, bevy::light::NotShadowCaster));
-    if matches!(display, Display::Signal | Display::Status) {
+    if matches!(display, Display::Signal) {
         node.insert(Name::new("Monitor"));
     }
     image
@@ -636,7 +645,7 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clin
         let display = screen.display;
         let visible = match display {
             Vitals => exam && (!rig.zoomed() || rig.station==Station::Monitor),
-            Signal|Status => !exam && matches!(rig.station, Station::Overview|Station::Monitor),
+            Signal => !exam && matches!(rig.station, Station::Overview|Station::Monitor),
             Xray => !exam && matches!(rig.station,Station::Overview|Station::Diagnostics),
             Hud|Wave => chart && exam,
             Wide|WideWave => chart && !exam,
@@ -648,6 +657,7 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clin
         if !visible { continue; }
         stamp.phase = match display {
             Wave|WideWave => case.rhythm.cursor,
+            Signal => case.rhythm.cursor/5,
             Strip|Tray => tick,
             Wide => tick,
             Hud => case.rhythm.beats,
@@ -658,7 +668,7 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clin
         if matches!(display,Strip) && p.current().kind==super::procedure::Action::Count {
             f.fill=p.missing as i32 + if p.current().progress>=1. { 16 } else { 0 };
         }
-        if matches!(display,Signal|Status) { f.fill = if f.distant { f.fill/20*20 } else { 0 }; }
+        if matches!(display,Signal) { f.fill = if f.distant { f.fill/20*20 } else { 0 }; }
         if matches!(display,Hud|Wave) { f.distant = exam; f.zone=case.exam.zone; }
         if matches!(display,Tray) { f.distant = work.drawer.open; f.noisy = exam; }
         if screen.last==Some(f) && (!exam || screen.vitals==Some(case.exam.vitals)) { continue; }
@@ -678,8 +688,8 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clin
                 canvas.trace(&case.rhythm,ink);
             }
             Xray|Scan => canvas.film(f.film,f.distant),
-            Signal|Status if !f.distant => canvas.rect(0,0,140,100,DARK),
-            Signal|Status => canvas.cart(case,f),
+            Signal if !f.distant => canvas.rect(0,0,160,50,DARK),
+            Signal => canvas.cart(case,f),
             Strip => canvas.strip(&work),
             Tray => canvas.tray(&work,rig.room),
             Report => canvas.report(&work,&clinic.game),
@@ -687,7 +697,7 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clin
         screen.bypass_change_detection().vitals = Some(case.exam.vitals);
         screen.bypass_change_detection().last = Some(saved);
         if current == pixels { continue; }
-        if matches!(display,Vitals|Xray|Signal|Status) { screen.set_changed(); }
+        if matches!(display,Vitals|Xray|Signal) { screen.set_changed(); }
         images.get_mut(&screen.image).unwrap().data.as_mut().unwrap().copy_from_slice(pixels);
     }
 }
@@ -730,10 +740,12 @@ impl Canvas<'_> {
             self.button(PRIMARY,if c.def.scheduled { "CHECK CHART" } else if c.site_known() && c.scan==c.zone() { "CONFIRM SITE" } else { "X-RAY AND VERIFY" },false);
         } else if step.kind==Access {
             let cut=&p.incision;
-            self.label(if cut.drawing() {"DRAW ALONG MARK"} else {"DRAG SCALPEL ALONG MARK"},174,10);
-            self.ink_label(if cut.hint {"RESUME AT MARK"} else if cut.drawing() {"LEFT TO RIGHT"}
-                else if cut.progress==0. {"RELEASE / START AT LEFT"} else {"FOLLOW THE LINE"},174,29,PALE);
-            self.label(if cut.drawing() {"MARKER"} else {"SCALPEL"},312,10);
+            let (prompt,tool,hint)=if cut.drawing(){("DRAW YOUR MARK","MARKER","COVER BOTH ENDS")}
+                else if cut.spreading(){("PULL EDGES APART","SPREAD","DRAG ACROSS THE LINE")}
+                else{("TRACE YOUR MARK","SCALPEL","BOTH DIRECTIONS")};
+            self.label(prompt,174,10);
+            self.ink_label(if cut.hint {"START ON THE FIELD"} else {hint},174,29,PALE);
+            self.label(tool,312,10);
             self.number((cut.front()*100.).round() as i32,318,29);
             self.label("%",324,29);
         } else if p.suturing() {

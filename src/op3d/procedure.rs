@@ -178,10 +178,22 @@ impl ProcedurePlan {
     pub fn access(&mut self,point:Option<Vec2>,press:bool,down:bool,dt:f32) {
         if !self.cutting() || !self.located { return; }
         let old=self.incision.progress;
-        self.incision.drag(self.closure.site.profile.half.x,point,press,down,dt);
-        self.steps[self.index].progress=(self.incision.mark+self.incision.progress)*0.5;
-        if self.incision.progress>old {self.loss.trace(self.incision.progress);}
-        if self.incision.progress>=1. {self.finish();}
+        self.incision.drag(self.closure.site,point,press,down,dt);
+        let cut=&self.incision;
+        self.steps[self.index].progress=(cut.mark+cut.progress+cut.spread)/3.;
+        if cut.progress>old {
+            self.loss.trace(cut.progress);
+            if cut.spreading() {
+                self.progress_error+=cut.deviation*2.;
+                self.samples+=2.;
+                self.delay+=cut.deviation*3.;
+                self.stress+=cut.deviation*9.;
+            }
+        }
+        if cut.spread>=1. {
+            self.closure.path=cut.path;
+            self.finish();
+        }
     }
     pub fn equip(&mut self,id:ToolId) {
         let step=self.current();
@@ -289,7 +301,12 @@ impl ProcedurePlan {
     }
 
     pub fn position(&self) -> Vec2 {
-        self.object.origin(self.fragment) + self.object.direction(self.fragment)*self.grip*EXTRACT_DISTANCE
+        self.origin() + self.object.direction(self.fragment)*self.grip*EXTRACT_DISTANCE
+    }
+
+    fn origin(&self)->Vec2 {
+        let d=if self.fragment {0.}else{self.closure.mid(0.)};
+        self.object.origin(self.fragment)+Vec2::from_angle(-self.object.angle).rotate(vec2(0.,d))
     }
 
     fn snag(&mut self, message: &'static str, mult: f32) {
@@ -297,6 +314,9 @@ impl ProcedurePlan {
         let floor = if self.fragment && step.kind==Extract || self.dressing && step.kind==Seal { 0.5 } else { 0. };
         if step.kind==Extract || self.dressing { step.progress = (step.progress-0.12).max(floor); }
         let back = (self.grip-0.18).max(0.);
+        if step.kind==Extract && self.engaged() && self.grip>0. && self.grip<0.6 && !self.fragment {
+            self.loss.snag(self.offset);
+        }
         self.mistake(message,11.*mult);
         self.grip = back;
     }
@@ -364,7 +384,7 @@ impl ProcedurePlan {
         let mut fraction = step.progress;
         let error;
         if step.kind==Extract {
-            let (origin,dir,tight) = (self.object.origin(self.fragment),
+            let (origin,dir,tight) = (self.origin(),
                 self.object.direction(self.fragment), self.object.tightness);
             let delta = point-origin;
             self.offset = dir.perp_dot(delta);
@@ -449,6 +469,7 @@ impl ProcedurePlan {
         let open = (self.loss.trace_end>0. || self.loss.value>0.) && matches!(step.kind,Access|Extract|Seal);
         self.loss.advance(dt, open,active, recovery,self.stress,self.stability,
             self.accuracy());
+        self.loss.flow(&self.incision,dt,open && !self.dressing && !self.closure.complete());
         self.critical |= self.loss.value>=85.;
         let target = self.baseline + self.stress*0.63 + self.loss.value*0.58;
         self.pulse += (target-self.pulse)*(1.-(-dt*2.7).exp());

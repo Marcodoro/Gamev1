@@ -62,12 +62,8 @@ pub(super) fn mount(commands:&mut Commands, kit:&Kit, sockets:&PatientSockets,
     let shirt=commands.spawn((ChildOf(chest.pivot), Motion, Visibility::Inherited, Transform::default(),
         Shirt {slot:GarmentSlot::UpperTop, driver:LiftDriver::Toggle,
             center:chest.world_pos-chest.local_offset, half})).id();
-    let mut piece=|position:Vec3,size:Vec3,material:Handle<StandardMaterial>| {
-        commands.spawn((ChildOf(shirt), Mesh3d(kit.cube.clone()), MeshMaterial3d(material),
-            Transform::from_translation(position).with_scale(size)));
-    };
-    piece(Vec3::ZERO,vec3(2.*half.x,0.010,2.*half.z),gown);
-    piece(vec3(half.x-0.017,0.006,0.),vec3(0.028,0.003,2.*half.z),kit.linen());
+    commands.spawn((ChildOf(shirt),Mesh3d(kit.forms.shirt.clone()),MeshMaterial3d(gown),
+        Transform::from_translation(-Vec3::Y*half.y).with_scale(half+vec3(0.002,0.004,0.008))));
 }
 
 // Extend the short sleeve with four fitted panels. The opening is a real gap
@@ -84,10 +80,10 @@ pub(super) fn opening(commands:&mut Commands,kit:&Kit,sockets:&PatientSockets,
     let centre=frame.translation;
     let mut panel=|x:f32,z:f32,w:f32,d:f32,trim:bool| {
         if w<=0. || d<=0. {return;}
-        commands.spawn((ChildOf(site.pivot),Mesh3d(kit.cube.clone()),
+        commands.spawn((ChildOf(site.pivot),Mesh3d(kit.forms.cuff.clone()),
             MeshMaterial3d(if trim {kit.ink()} else {gown.clone()}),bevy::light::NotShadowCaster,
-            Transform::from_xyz(x,arm.y+if trim {0.005} else {0.002},z)
-                .with_scale(vec3(w,if trim {0.002} else {0.004},d))));
+            Transform::from_xyz(x,arm.y+if trim {0.003} else {-0.010},z)
+                .with_scale(vec3(w*0.5,if trim {0.0016} else {0.012},d*0.5))));
     };
     for side in [-1.,1.] {
         let end=if side<0. {-arm.x*0.24} else {arm.x*0.75};
@@ -113,7 +109,7 @@ pub(super) fn animate(time:Res<Time>, rig:Res<Rig>, mut work:ResMut<Workspace>,
             let h=shirt.half;
             let scale=1.-LIFT_HEIGHT*f;
             let offset=vec3((scale-1.)*h.x,h.y+PANEL_OFFSET+0.009*f,0.);
-            let next=Transform::from_translation(offset).with_scale(vec3(scale,1.+1.8*f,1.));
+            let next=Transform::from_translation(offset).with_scale(vec3(scale,1.,1.));
             if pose.set_if_neq(next) || g.bounds.is_none() {
                 g.bounds=Some(Aabb3d::new(shirt.center+offset,vec3(h.x*scale,0.006,h.z)+PICK_PAD));
             }

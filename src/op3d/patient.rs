@@ -130,21 +130,25 @@ struct Plan {
 
 impl Plan {
     fn new(a: &PatientAppearance) -> Self {
-        let half = vec3(0.285, 0.117, 0.155) * a.torso_scale;
+        let mut half = vec3(0.285, 0.117, 0.155) * a.torso_scale;
+        // Keep both forearm crests over the pad, even on the widest rolled builds.
+        let reach=(0.055*a.left_arm_scale.z.max(a.right_arm_scale.z)).max(0.064);
+        half.z=half.z.min(super::layout::PAD_HALF.y-reach-0.018);
         let torso = Part { center: PATIENT_TABLE_OFFSET + Vec3::Y * half.y, half };
-        let h = vec3(0.135, 0.121, 0.122) * a.head_scale;
+        let mut h = vec3(0.135, 0.121, 0.122) * a.head_scale;
+        h.x=h.x.min((super::layout::PAD_HALF.x+PATIENT_TABLE_OFFSET.x-half.x-a.neck_len)/2.15);
         let head = Part { half: h, center: PATIENT_TABLE_OFFSET
             + vec3(-half.x - a.neck_len - h.x, h.y, 0.) };
         let arms = [(a.left_arm_scale, 1.), (a.right_arm_scale, -1.)].map(|(scale, side)| {
             let r = vec3(0.285, 0.058, 0.055) * scale;
-            // A low rear arm disappeared behind the gown at the front camera.
-            // Rest both arms beside the torso, with a small rise on the far board.
-            let surface = half.y*2. + if side < 0. { 0.018 } else { -0.042 };
+            // Support small arms on the side bolster, clear of the breathing cover.
+            let surface = (half.y*2. - 0.026).min(r.y*2.+0.080);
             Part { half: r, center: PATIENT_TABLE_OFFSET
-                + vec3(-half.x + r.x, (surface-r.y).max(r.y), side*(half.z+r.z+0.008)) }
+                + vec3(-half.x + r.x, (surface-r.y).max(r.y), side*(half.z+r.z+0.012)) }
         });
         let legs = [-1., 1.].map(|side| {
-            let r = vec3(0.406, 0.072, 0.064) * a.leg_scale;
+            let mut r = vec3(0.406, 0.072, 0.064) * a.leg_scale;
+            r.x=r.x.min((super::layout::PAD_HALF.x-PATIENT_TABLE_OFFSET.x-half.x-0.085)*0.5);
             Part { half: r, center: PATIENT_TABLE_OFFSET
                 + vec3(half.x + r.x - 0.012, r.y, side * (r.z + 0.007)) }
         });
@@ -156,7 +160,7 @@ impl Plan {
         let arm = self.arms[0];
         let socket = |zone, pivot, part: Part, fraction: f32, lift: f32| {
             // Let the folded rim clear the taller chest panel on narrow arms.
-            let inset = (0.062-part.half.z).clamp(0.,0.016);
+            let inset=if zone==TreatmentZone::Torso {0.}else{(0.064-part.half.z).clamp(0.,0.025)};
             let local_offset = vec3(part.half.x*fraction + appearance.site_shift, part.half.y + lift, inset);
             let world_pos = surface.top + Quat::from_rotation_y(surface.yaw) * (part.center + local_offset);
             Socket { zone, pivot, local_offset, world_pos, yaw: appearance.site_yaw,
@@ -167,7 +171,7 @@ impl Plan {
         PatientSockets {
             sites: [
                 socket(Forearm, arms[0], arm, 0.32, 0.),
-                socket(Shoulder, arms[0], arm, -0.51, 0.006),
+                socket(Shoulder, arms[0], arm, -0.51, 0.001),
                 socket(Torso, torso, self.torso, 0.14, 0.),
             ],
             torso: face(torso,self.torso),
@@ -213,6 +217,7 @@ impl PatientSockets {
 #[derive(Resource)]
 pub(super) struct Kit {
     pub cube: Handle<Mesh>,
+    pub forms: super::mannequin::Forms,
     round: Handle<Mesh>,
     colors: std::collections::HashMap<u32, Handle<StandardMaterial>>,
 }
@@ -228,7 +233,8 @@ impl Kit {
             }).collect();
         Self {
             cube: meshes.add(Cuboid::default()),
-            round: meshes.add(Sphere::new(0.5).mesh().ico(1).unwrap()),
+            round: meshes.add(Sphere::new(0.5).mesh().uv(16,10)),
+            forms:super::mannequin::Forms::new(meshes),
             colors,
         }
     }
@@ -241,6 +247,7 @@ impl Kit {
 // All pivots are rigid. Only leaf geometry receives a scale.
 struct Model<'a, 'w, 's> {
     commands: &'a mut Commands<'w, 's>,
+    forms: super::mannequin::Forms,
     cube: Handle<Mesh>,
     round: Handle<Mesh>,
     skin: Handle<StandardMaterial>,
@@ -255,6 +262,10 @@ impl Model<'_, '_, '_> {
         self.commands.spawn((ChildOf(parent), Name::new(name), Transform::from_translation(p),
             Visibility::Inherited)).id()
     }
+    fn form(&mut self,parent:Entity,mesh:Handle<Mesh>,p:Vec3,half:Vec3,material:Handle<StandardMaterial>) {
+        self.commands.spawn((ChildOf(parent),Mesh3d(mesh),MeshMaterial3d(material),
+            Transform::from_translation(p).with_scale(half)));
+    }
     fn piece(&mut self, parent: Entity, p: Vec3, size: Vec3, mat: Handle<StandardMaterial>,
         round: bool, roll: f32) {
         let mesh = if round { &self.round } else { &self.cube };
@@ -264,7 +275,7 @@ impl Model<'_, '_, '_> {
         if size.min_element() < 0.028 { piece.insert(bevy::light::NotShadowCaster); }
     }
     fn hair(&mut self, parent: Entity, h: Vec3, p: Vec3, size: Vec3, roll: f32) {
-        self.piece(parent, h * p, h * size, self.hair.clone(), false, roll);
+        self.piece(parent, h * p, h * size, self.hair.clone(), true, roll);
     }
 }
 
@@ -356,31 +367,22 @@ pub(super) fn animate(time: Res<Time>, rig: Res<super::Rig>, work: Res<super::Wo
         visible.set_if_neq(if closed>0. { Visibility::Inherited } else { Visibility::Hidden });
         if closed>0. && pose.scale.x != lid.width*closed {
             pose.scale.x = lid.width*closed;
-            pose.translation.x = -lid.width*0.25 - lid.width*(1.-closed)*0.5;
+            pose.translation.x = -lid.width*0.84 - lid.width*(1.-closed)*0.5;
         }
     }
 }
 
 fn face(m: &mut Model, parent: Entity, h: Vec3, a: &PatientAppearance, room: super::Room3d) {
-    m.piece(parent, Vec3::ZERO, h * 2., m.skin.clone(), true, 0.);
+    m.form(parent,m.forms.head.clone(),Vec3::ZERO,h,m.skin.clone());
     for side in [-1., 1.] {
         m.piece(parent, h * vec3(0.08, 0., side * 0.96), h * vec3(0.45,0.36,0.30), m.skin.clone(), true, 0.);
-        if room == super::Room3d::Op {
-            // A closed seam, including before the first animation update.
-            m.piece(parent,h * vec3(-0.08,0.929,side*0.35), h * vec3(0.042,0.06,0.31), m.ink.clone(),false,0.);
-        } else {
-            m.piece(parent, h * vec3(-0.08,0.91,side*0.35), h * vec3(0.29,0.105,0.32), m.linen.clone(), false, 0.);
-            m.piece(parent, h * vec3(-0.064,0.98,side*0.35), h * vec3(0.14,0.04,0.11), m.ink.clone(), false, 0.);
-            let width = h.x*0.32;
-            m.commands.spawn((ChildOf(parent), Motion, Lid { room, width }, Visibility::Hidden,
-                bevy::light::NotShadowCaster, Mesh3d(m.cube.clone()), MeshMaterial3d(m.skin.clone()),
-                Transform::from_translation(h*vec3(-0.08,1.008,side*0.35))
-                    .with_scale(vec3(width,h.y*0.012,h.z*0.34))));
-        }
-        m.piece(parent, h * vec3(-0.30,0.91,side*0.36), h * vec3(0.065,0.07,0.38), m.hair.clone(), false, side*0.18);
+        let width=h.x*0.095;
+        // A single small eye with a sliding lid. No separate face plates.
+        m.piece(parent,h*vec3(-0.08,0.957,side*0.34),h*vec3(0.105,0.04,0.117),m.ink.clone(),true,0.);
+        m.commands.spawn((ChildOf(parent), Motion, Lid{room,width},Visibility::Hidden,
+            bevy::light::NotShadowCaster,Mesh3d(m.round.clone()),MeshMaterial3d(m.skin.clone()),
+            Transform::from_translation(h*vec3(-0.08,0.966,side*0.34)).with_scale(vec3(width,h.y*0.055,h.z*0.15))));
     }
-    m.piece(parent, h * vec3(0.14,1.,0.), h * vec3(0.27,0.33,0.22), m.skin.clone(), false, 0.);
-    m.piece(parent, h * vec3(0.49,0.856,0.), h * vec3(0.07,0.05,0.42), m.ink.clone(), false, 0.12);
     let hair = m.joint(parent, Vec3::ZERO, "HairSlot");
     (HAIR_STYLES[a.hair].2)(m, hair, h);
     let slot = m.joint(parent, Vec3::ZERO, "AccessorySlot");
@@ -394,9 +396,9 @@ fn face(m: &mut Model, parent: Entity, h: Vec3, a: &PatientAppearance, room: sup
                     for edge in [-1., 1.] {
                         let z = side * 0.36;
                         m.piece(slot, h * vec3(-0.08+edge*0.20,1.015,z),
-                            h * vec3(0.065,0.065,0.63), m.ink.clone(), false, 0.);
+                            h * vec3(0.043,0.042,0.63), m.ink.clone(), false, 0.);
                         m.piece(slot, h * vec3(-0.08,1.015,z+edge*0.28),
-                            h * vec3(0.42,0.065,0.065), m.ink.clone(), false, 0.);
+                            h * vec3(0.42,0.042,0.043), m.ink.clone(), false, 0.);
                     }
                 }
                 m.piece(slot, h * vec3(-0.08,1.015,0.), h * vec3(0.07,0.07,0.18), m.ink.clone(), false, 0.);
@@ -416,7 +418,7 @@ pub(super) fn spawn_patient_rig(
     let root = commands.spawn((PatientRoot(room), ChildOf(parent), Visibility::Inherited,
         Transform::from_translation(surface.top).with_rotation(Quat::from_rotation_y(surface.yaw)))).id();
     let mut m = Model {
-        commands, cube: kit.cube.clone(), round: kit.round.clone(),
+        commands, forms:kit.forms.clone(), cube: kit.cube.clone(), round: kit.round.clone(),
         skin: kit.colors[&a.skin].clone(), hair: kit.colors[&a.hair_color].clone(),
         gown: kit.colors[&a.gown].clone(), linen: kit.linen(), ink: kit.colors[&0x17191c].clone(),
     };
@@ -424,19 +426,10 @@ pub(super) fn spawn_patient_rig(
     let torso = m.joint(root, t.center, "TorsoPivot");
     let chest = m.joint(torso,Vec3::ZERO,"BreathPivot");
     m.commands.entity(chest).insert((Motion,Breath { elapsed: 0., room }));
-    if room==super::Room3d::Exam {
-        m.piece(chest, Vec3::ZERO, t.half*2., kit.colors[&0xa2a7a4].clone(), false, 0.);
-    } else {
-        m.piece(chest, Vec3::ZERO, t.half * 2., m.gown.clone(), false, 0.);
-        for side in [-1., 1.] {
-            m.piece(chest, vec3(-t.half.x+0.053,t.half.y,0.047*side),
-                vec3(0.132,0.009,0.023), m.linen.clone(), false, side*0.67);
-        }
-        m.piece(chest, vec3(t.half.x-0.032,t.half.y,0.), vec3(0.032,0.009,t.half.z*2.),
-            m.linen.clone(), false, 0.);
-    }
-    let neck = vec3(-t.half.x-a.neck_len*0.5,plan.head.half.y.min(t.half.y)-t.half.y,0.);
-    m.piece(torso, neck, vec3(a.neck_len+0.082,0.09,0.10), m.skin.clone(), false, 0.);
+    let base=if room==super::Room3d::Exam {kit.colors[&0xa2a7a4].clone()} else {m.gown.clone()};
+    m.form(chest,kit.forms.torso.clone(),Vec3::ZERO,t.half,base);
+    let neck=vec3(-t.half.x-a.neck_len*0.5,plan.head.half.y.min(t.half.y)-t.half.y,0.);
+    m.form(torso,kit.forms.joint.clone(),neck,vec3(a.neck_len*0.5+0.065,0.054,0.064),m.skin.clone());
     let head = m.joint(torso, plan.head.center - t.center, "HeadPivot");
     face(&mut m, head, plan.head.half, a, room);
     let arms = [(plan.arms[0], "LeftArmPivot"), (plan.arms[1], "RightArmPivot")].map(|(arm, name)| {
@@ -444,14 +437,18 @@ pub(super) fn spawn_patient_rig(
         let pivot = m.joint(torso, arm.center - t.center, name);
         let rise = arm.center.y - h.y;
         if rise > 0.001 {
-            m.piece(pivot,vec3(0.,-h.y-rise*0.5,0.),vec3(h.x*2.05,rise,h.z*2.04),
-                m.ink.clone(),false,0.);
+            m.form(pivot,kit.forms.joint.clone(),vec3(0.,-h.y-rise*0.5,0.),
+                vec3(h.x,rise*0.5+0.001,h.z),m.ink.clone());
         }
-        m.piece(pivot, Vec3::ZERO, h * 2., m.skin.clone(), false, 0.);
-        m.piece(pivot, vec3(-h.x*0.63,0.003,0.), vec3(h.x*0.78,h.y*2.+0.006,h.z*2.+0.012),
-            m.gown.clone(), false, 0.);
-        m.piece(pivot, Vec3::X*h.x*0.88, vec3(0.026,h.y*2.06,h.z*2.12), m.linen.clone(), false, 0.);
-        m.piece(pivot, Vec3::X*h.x, vec3(0.132,h.y*1.98,h.z*2.05), m.skin.clone(), true, 0.);
+        m.form(pivot,kit.forms.arm.clone(),Vec3::ZERO,h,m.skin.clone());
+        if room==super::Room3d::Exam {
+            m.form(pivot,kit.forms.sleeve.clone(),vec3(-h.x*0.63,0.,0.),
+                vec3(h.x*0.405,h.y+0.003,h.z+0.006),m.gown.clone());
+        }
+        m.form(pivot,kit.forms.cuff.clone(),h*vec3(0.83,-0.16,0.),vec3(0.012,h.y*0.88,h.z*0.91),m.linen.clone());
+        m.form(pivot,kit.forms.hand.clone(),h*vec3(1.08,-0.24,0.),
+            vec3(0.078,h.y*0.73,h.z*0.86),m.skin.clone());
+        m.piece(pivot,h*vec3(1.06,0.04,-arm.center.z.signum()*0.57),vec3(0.066,h.y*0.55,h.z*0.76),m.skin.clone(),true,-0.26);
         pivot
     });
     let legs = [(plan.legs[0],"LeftLegPivot"),(plan.legs[1],"RightLegPivot")].map(|(leg,name)| {
@@ -464,11 +461,12 @@ pub(super) fn spawn_patient_rig(
             center -= hip;
         }
         let pivot = m.joint(origin, center, name);
-        m.piece(pivot, Vec3::ZERO, leg.half*2., m.gown.clone(), false, 0.);
-        m.piece(pivot, vec3(leg.half.x,0.024,0.), vec3(0.116,0.20,leg.half.z*2.),
-            m.linen.clone(), false, 0.);
-        m.piece(pivot, vec3(leg.half.x+0.056,0.024,0.), vec3(0.024,0.20,leg.half.z*2.),
-            m.ink.clone(), false, 0.);
+        m.form(pivot,kit.forms.leg.clone(),Vec3::ZERO,leg.half,m.gown.clone());
+        if room==super::Room3d::Exam {
+        let shoe=vec3(leg.half.x,0.017,0.);
+        m.form(pivot,kit.forms.joint.clone(),shoe,vec3(0.060,leg.half.y+0.017,leg.half.z*0.91),m.linen.clone());
+        m.piece(pivot,shoe+Vec3::X*0.051,vec3(0.031,0.16,leg.half.z*1.65),m.ink.clone(),true,0.);
+        }
         pivot
     });
     bench.support_patient(surface, [t, plan.head, plan.arms[0], plan.arms[1], plan.legs[0], plan.legs[1]]
@@ -573,6 +571,30 @@ mod tests {
                 for zone in [TreatmentZone::Shoulder,TreatmentZone::Forearm] {
                     assert_eq!(sockets.get(zone).pivot,sockets.arms[0].pivot);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn rounded_builds_fit_the_exported_pad_and_keep_probe_hits() {
+        let surface=super::super::scene::TablePlacement::default().surface();
+        for seed in 0..512 {
+            let a=generate_appearance(seed);
+            let plan=Plan::new(&a);
+            assert!(plan.head.center.x-plan.head.half.x >= -surface.half.x);
+            for leg in plan.legs {
+                assert!(leg.center.x+leg.half.x+0.078<=surface.half.x);
+                assert!((leg.center.y-leg.half.y).abs()<0.0001);
+            }
+            for part in [plan.torso,plan.head] {
+                assert!((part.center.y-part.half.y).abs()<0.0001);
+            }
+            let sockets=plan.sockets(Entity::PLACEHOLDER,[Entity::PLACEHOLDER;2],[Entity::PLACEHOLDER;2],surface,&a);
+            for s in sockets.iter() {
+                let ray=Ray3d::new(s.world_pos+Vec3::Y*0.4,Dir3::NEG_Y);
+                let pt=super::super::plane(ray,s.world_pos.y).unwrap();
+                assert!(pt.distance(s.world_pos)<s.radius);
+                assert!((pt.z-surface.top.z).abs()<surface.half.y);
             }
         }
     }

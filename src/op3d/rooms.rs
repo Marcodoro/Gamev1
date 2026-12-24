@@ -31,6 +31,10 @@ impl Rooms {
         Self { rooms, current: None }
     }
 
+    pub fn mount_op(&self, commands: &mut Commands, assets: &AssetServer) {
+        super::scene::spawn(commands, assets, self.get(Room3d::Op));
+    }
+
     pub fn get(&self, kind: Room3d) -> &Room {
         self.rooms.iter().find(|room| room.kind == kind).unwrap()
     }

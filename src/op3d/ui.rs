@@ -412,7 +412,7 @@ fn extent(window: &Window) -> Vec2 {
 fn panel_rect(kind: Overlay, size: Vec2, rig: &Rig) -> Rect {
     let (w,h) = match kind {
         Overlay::Wide => {
-            // The two cart faces share an opening spanning 84.4% of the 16:9 view.
+            // The fitted widescreen spans the two authored mounts.
             let zoom=if rig.expanded {MONITOR_ZOOM} else {1.};
             let dims=vec2(size.x*0.844,size.y*0.472)*zoom;
             return Rect::from_center_size(size*0.5,dims);

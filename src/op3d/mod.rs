@@ -7,6 +7,8 @@ mod exam;
 mod fx;
 mod garment;
 mod lighting;
+mod layout;
+mod mannequin;
 mod loss;
 mod procedure;
 mod office;
@@ -96,8 +98,8 @@ impl Mode {
 impl Plugin for OpRoomPlugin {
     fn build(&self, app: &mut App) {
         app.world().resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>()
-            .insert_asset("assets/models/OPSaal.glb".into(), std::path::Path::new("models/OPSaal.glb"),
-                &include_bytes!("../../assets/models/OPSaal.glb")[..]);
+            .insert_asset("assets/models/OPSaalEXPUPDATED.glb".into(), std::path::Path::new("models/OPSaalEXPUPDATED.glb"),
+                &include_bytes!("../../assets/models/OPSaalEXPUPDATED.glb")[..]);
         app.sub_app_mut(RenderApp).init_schedule(ReuseFrame)
             .add_systems(Render, reuse_shadow_views.in_set(RenderSystems::PrepareViews))
             .add_systems(ExtractSchedule,
@@ -164,12 +166,12 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
     let lights = lighting::RoomLightRig::spawn(&mut commands);
     commands.insert_resource(lights);
     let patient = patient::Kit::new(&mut meshes, &mut materials);
-    let fx=fx::Kit::new(&mut meshes,&mut materials,&mut images,patient.cube.clone());
+    let fx=fx::Kit::new(&mut meshes,&mut materials,&mut images,&patient);
     tools::furnish(&mut commands, &rooms, fx.rounded.clone(), &mut meshes, &mut materials);
     tools::scalpel(&mut commands,rooms.get(Room3d::Op).root,&fx);
     let work_cube=fx.rounded.clone();
     let hub=clinic_hub::ClinicState::default();
-    clinic_hub::spawn(&mut commands,rooms.get(Room3d::ClinicHub).root,&hub,&fx,&mut meshes,&mut materials);
+    clinic_hub::spawn(&mut commands,rooms.get(Room3d::ClinicHub).root,&hub,&fx,&patient.forms,&mut meshes,&mut materials);
     commands.insert_resource(hub);
     commands.insert_resource(fx);
     commands.insert_resource(patient);
@@ -312,7 +314,7 @@ fn switch(
             if !loader.is_finished() { return; }
             clinic.game = clinic.loading.take().unwrap().join().expect("load clinic");
         }
-        scene::spawn(&mut commands, &assets, rooms.get(Room3d::Op));
+        rooms.mount_op(&mut commands, &assets);
         mode.loaded = true;
         mode.active = true;
         mode.menu = ui::title(&clinic.game);
@@ -822,7 +824,7 @@ fn interact(
         if rig.locked() {
             let point=camera::cursor_ray(&window,lens.0,lens.1)
                 .filter(|_|pointer.is_none())
-                .and_then(|ray|seam::Closure::project(ray,seam_root.single().ok()?));
+                .and_then(|ray|work.case.plan.closure.project(ray,seam_root.single().ok()?));
             if cutting {
                 work.case.plan.access(point,click,mouse.pressed(MouseButton::Left),dt);
                 if work.case.plan.accessed { rig.after_access(); }
@@ -850,9 +852,14 @@ fn interact(
                 } else if patient {
                     work.hint = tool.id.name();
                     let socket = sockets.get(work.case.zone());
-                    let right = Quat::from_rotation_y(table.surface().yaw+socket.yaw) * Vec3::X;
-                    aim = ray.and_then(|r| plane(r, socket.world_pos.y + tool.half.y + fx::FIELD_HEIGHT))
-                        .map(|goal| goal+right*work.case.plan.drift(tool.id));
+                    let frame=Quat::from_rotation_y(table.surface().yaw+socket.yaw);
+                    let surface=socket.world_pos.y+fx::FIELD_HEIGHT;
+                    aim=ray.and_then(|r| {
+                        let p=plane(r,surface)?;
+                        let z=(frame.inverse()*(p-socket.world_pos)).z;
+                        let at=plane(r,surface+geometry::crown(z.clamp(-0.04,0.04)))?;
+                        Some(at+Vec3::Y*tool.half.y+frame*Vec3::X*work.case.plan.drift(tool.id))
+                    });
                 } else {
                     aim = ray.and_then(|r| plane(r, work.bench(room).prep().top.y + physics::LIFT));
                 }
@@ -996,7 +1003,7 @@ fn sync_models(
     for (model, mut pose) in &mut props {
         if model.1 != rig.room { continue; }
         let (p, q) = work.bench(model.1).floor_pose(model.0);
-        let rotation = q * Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+        let rotation = q * Quat::from_rotation_y(layout::PLAN_YAW);
         if pose.translation != p || pose.rotation != rotation {
             pose.translation = p;
             pose.rotation = rotation;
@@ -1032,6 +1039,25 @@ mod tests {
     use super::*;
     use crate::stock::Supply;
     use tools::ToolTier;
+
+    #[test]
+    fn op_tray_rays_match_the_docks_and_rapier_tools() {
+        let mut bench=Bench::new(scene::TablePlacement::default().surface());
+        let drawer=tools::Drawer::default();
+        let eye=layout::PREP.top+layout::PREP_EYE;
+        let ray=|p|Ray3d::new(eye,Dir3::new(p-eye).unwrap());
+        for &id in tools::CATALOG.iter().step_by(2) {
+            let source=drawer.source(id).unwrap();
+            assert!(layout::TRAY.contains(source));
+            assert_eq!(drawer.pick(ray(source),Room3d::Op,&bench),Some(id));
+            bench.spawn(id.quote(&Career::new(false)),id.dock());
+        }
+        for _ in 0..90 { bench.advance(1./120.,None,0.); }
+        for (t,p,_,_) in bench.poses(){
+            assert_eq!(hit_tool(&bench,ray(p),false).map(|t|t.id),Some(t.id));
+            assert!((p.y-t.half.y-layout::TRAY.top.y).abs()<0.004);
+        }
+    }
 
     #[test]
     fn drawer_sources_are_reachable_and_charge_only_on_first_lift() {

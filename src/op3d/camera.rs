@@ -3,13 +3,10 @@ use super::patient::{PatientRoot, PatientSockets, TreatmentZone};
 
 use super::{Mode, OpCamera, Room3d, Workspace, office, scene::TablePlacement, ui};
 
-pub(super) const PREP: Vec3 = Vec3::new(-1.20, 0., 0.80);
-pub(super) const XRAY: Vec3 = Vec3::new(-1.94, 1.72, -1.62);
+use super::layout::{self,PREP};
+#[cfg(test)]
+use super::layout::{XRAY,monitor};
 const GLIDE: f32 = 0.38;
-const MONITOR: Vec3 = Vec3::new(1.6925, 1.1465, -0.124);
-const MONITOR_DISTANCE: f32 = 1.23;
-const MONITOR_FOV: f32 = 28.5;
-const FULL_FOV: f32 = 54.5;
 const CLOSE_DISTANCE: f32 = 0.54;
 const CLOSE_FOV: f32 = 31.;
 const PATIENT_NEAR: f32 = 0.035;
@@ -66,18 +63,14 @@ impl Room3d {
             (Self::ClinicHub, _) => (vec3(5.4,12.8,15.4),Vec3::Y*0.42,30.),
             (Self::Exam, _) => super::exam::view(station),
             (Self::Office, _) => (Vec3::new(0., 1.74, 5.2), Vec3::Y * 1.04, 25.5_f32),
-            (Self::Op, Station::PrepTable) => (PREP + Vec3::new(-0.32, 2.015, 0.802), PREP + vec3(-0.20,0.895,0.012), 38.),
-            (Self::Op, Station::Patient) => (
-                table.point(Vec3::new(0., 2.40, 0.58)),
-                table.point(Vec3::Y * 1.10),
-                FULL_FOV,
-            ),
-            (Self::Op, Station::Diagnostics) => (XRAY + Vec3::Z * 1.38, XRAY, 38.),
-            (Self::Op, Station::Monitor) => (
-                MONITOR + Quat::from_rotation_y(super::scene::CART_YAW) * Vec3::NEG_Z * MONITOR_DISTANCE,
-                MONITOR, MONITOR_FOV,
-            ),
-            (Self::Op, _) => (Vec3::new(0., 2.40, 6.85), Vec3::Y * 1.02, 22.8_f32),
+            (Self::Op, Station::PrepTable) => (PREP.top + layout::PREP_EYE,PREP.top + layout::PREP_TARGET,layout::PREP_FOV),
+            (Self::Op, Station::Patient) => {
+                let (eye,focus,fov)=layout::PATIENT;
+                (table.point(eye),table.point(focus),fov)
+            }
+            (Self::Op, Station::Diagnostics) => layout::FILM_VIEW,
+            (Self::Op, Station::Monitor) => layout::monitor_view(),
+            (Self::Op, _) => layout::OVERVIEW,
         };
         View { eye, focus, half_height: eye.distance(focus) * (degrees.to_radians() * 0.5).tan() }
     }
@@ -126,8 +119,7 @@ pub(super) fn overview(window: Vec2) -> (Transform, Projection) {
     let view = Station::Overview.view(&TablePlacement::default());
     (view.pose(), Projection::Perspective(PerspectiveProjection {
         fov: view.fov(window),
-        // Look past the lamp booms when locked over the pads.
-        near: 0.82,
+        near: PATIENT_NEAR,
         far: 30.,
         ..default()
     }))
@@ -293,12 +285,7 @@ impl Room3d {
             Self::ClinicHub => return None,
             Self::Office => OFFICE.as_slice(),
             Self::Exam => EXAM.as_slice(),
-            Self::Op => table.stations.get_or_init(|| [
-                (Station::PrepTable, Aabb3d::new(PREP + Vec3::Y * 0.55, Vec3::new(0.50, 0.35, 0.45))),
-                (Station::Patient, table.pad_bounds()),
-                (Station::Diagnostics, Aabb3d::new(XRAY, Vec3::new(0.54, 0.41, 0.06))),
-                (Station::Monitor, Aabb3d::new(MONITOR - Vec3::Y*0.28, Vec3::new(0.44, 0.53, 0.47))),
-            ]),
+            Self::Op => table.stations.get_or_init(||layout::station_bounds(table.pad_bounds())),
         };
         stations.iter()
             .filter_map(|(station, bounds)| cast.aabb_intersection_at(bounds).map(|d| (*station, d)))
@@ -319,6 +306,7 @@ pub(super) fn navigate(
     time: Res<Time>,
     scroll: Option<Res<AccumulatedMouseScroll>>,
     sockets: Query<(&PatientRoot, &PatientSockets)>,
+    seam: Query<&GlobalTransform, With<super::fx::SeamRoot>>,
     mut camera: Single<(&Camera, &GlobalTransform, &mut Transform, &mut Projection),
         (With<Camera3d>, With<OpCamera>)>,
 ) {
@@ -387,7 +375,9 @@ pub(super) fn navigate(
         let s=sites.get(work.case.zone());
         let anchor=work.case.plan.closure.site;
         let rotation=Quat::from_rotation_y(table.surface().yaw+s.yaw);
-        let focus=s.world_pos+rotation*anchor.frame().translation+Vec3::Y*super::fx::FIELD_HEIGHT;
+        let focus=seam.single().map_or_else(
+            |_| s.world_pos+rotation*anchor.tangent().translation+Vec3::Y*super::fx::FIELD_HEIGHT,
+            GlobalTransform::translation);
         view=rig.frame_closure(&table,focus,rotation*anchor.profile.eye,anchor.profile.fov);
     } else if rig.station == Station::Patient && (rig.locked() || rig.zoom==CLOSE)
         && let Some((_, sites)) = sockets.iter().find(|(root,_)| root.0 == rig.room)
@@ -414,7 +404,7 @@ pub(super) fn navigate(
     }
     pose.set_if_neq(current);
     let fov = view.fov(super::viewport(window.size()).size());
-    let near = if rig.station == Station::Patient || view.eye.distance(view.focus)<1.12 {
+    let near = if rig.room==Room3d::Op || rig.station == Station::Patient || view.eye.distance(view.focus)<1.12 {
         PATIENT_NEAR
     } else { 0.82 };
     if let Projection::Perspective(p) = projection.bypass_change_detection()
@@ -505,14 +495,37 @@ mod tests {
     }
 
     #[test]
+    fn lens_sweeps_stay_below_boom_and_clear_each_fixture() {
+        let table=TablePlacement::default();
+        for station in [Station::PrepTable,Station::Monitor,Station::Patient,Station::Diagnostics] {
+            let from=Station::Overview.view(&table);
+            let to=station.view(&table);
+            for k in 0..=48 {
+                let v=from.glide(to,GLIDE*k as f32/48.);
+                assert!(v.eye.x>layout::LEFT && v.eye.x<layout::RIGHT && v.eye.z>layout::BACK);
+                assert!(v.eye.y<layout::CEILING && v.eye.y>layout::PAD_TOP);
+                for head in layout::HEADS {
+                    assert!(head.distance(v.eye)>0.22);
+                }
+            }
+        }
+        let eye=Station::Overview.view(&table).eye;
+        for p in [layout::TRAY.top,PREP.top,layout::monitor(),layout::XRAY] {
+            let expected=if p==layout::XRAY {Station::Diagnostics}
+                else if p==layout::monitor(){Station::Monitor}else{Station::PrepTable};
+            assert_eq!(Room3d::Op.pick(Ray3d::new(eye,Dir3::new(p-eye).unwrap()),&table),Some(expected));
+        }
+    }
+
+    #[test]
     fn overview_rays_select_only_work_surfaces() {
         let table = TablePlacement::default();
         let eye = Station::Overview.view(&table).eye;
         let hit = |p| Room3d::Op.pick(Ray3d::new(eye, Dir3::new(p - eye).unwrap()), &table);
-        assert_eq!(hit(PREP + Vec3::Y * 0.84), Some(Station::PrepTable));
+        assert_eq!(hit(PREP.top), Some(Station::PrepTable));
         assert_eq!(hit(Vec3::Y), Some(Station::Patient));
         assert_eq!(hit(XRAY), Some(Station::Diagnostics));
-        assert_eq!(hit(MONITOR), Some(Station::Monitor));
+        assert_eq!(hit(monitor()), Some(Station::Monitor));
         assert_eq!(hit(Vec3::new(0., 2.2, 0.)), None);
     }
 

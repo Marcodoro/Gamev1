@@ -1,4 +1,4 @@
-# Minor Complications · Stage 5C.1 · Minor_Complicationsv0.9.9.1 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
+# Minor Complications · Stage 5D · Minor_Complicationsv0.9.10.0 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
 
 See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVED_TOOLS.md).
 
@@ -19,7 +19,7 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 
 ## Active case and equipment
 
-- Exam requires a matching X-ray or steady probe and the matching clipboard site to send an internal case to OP. Practice uses X-RAY AND VERIFY instead. Only ACCESS SITE opens the internal slot.
+- Exam requires a matching X-ray or steady probe and the matching clipboard site to send an internal case to OP. Practice uses X-RAY AND VERIFY instead. After prep, drag the marker along the work area, release, then trace with the scalpel. Either direction works. Resume over any missed sections. Release again and drag across the line to separate the rims and expose the object.
 - Surface Closure restores the torso Seal protocol from commit 20fdf5e. The night-cart archive is a different design. The restored case uses the current prep, suture, dressing and count flow without extraction.
 - The proper tray has antiseptic swab, forceps, suture kit and sterile dressing.
 - The drawer has budget wipe, loose pliers, budget kit and off-brand pad. The two kits reuse the Strip and Tape inventory slots.
@@ -27,6 +27,16 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - cases.rs REGISTRY draws eligible nonempty templates by tier (55 / 30 / 15), then by weight. Age is rolled first.
 - Heat and shoulder rows have zero weight and no template until complete kits return. Scheduled cases can use min_age Some(60).
 - Rerolls reject the last case, zone and size combination. Object shape, angle, seating, budget and extra fragment vary by seed.
+
+## Stage 5D
+
+- `assets/models/OPSaalEXPUPDATED.glb` is a Y-up export with 243 nodes, 242 meshes, 43,542 triangles, 18 double-sided materials and no texture images. The previous asset remains on disk. Its checked-in index buffers contain 39,050 triangles in 220 meshes. Two duplicate pieces, old screen faces, tiny lamp emitters and the fixed cabinet top are omitted in favor of the fitted parts. `scene.rs` transforms normals, reverses reflected winding and batches by assembly and finish. The retained import totals 30 batches and 21,962 triangles before procedural additions.
+- `layout.rs` defines the room origin, 0.30 m export unit, rotations, walls, work surfaces, caster limits, lamp heads, screens and views. The support surface is 2.25105 × 0.60 m at 0.98466 m, with split foot pads along +X. The split pads are levelled by up to 3.4 mm to share the same collision surface. The front is open for the overview. The ceiling and entry trim complete the shell. The live ECG sits on the cart and the 4:3 film fits the back wall. The tray and drawer share their surfaces with physics and picking.
+- Matte finishes, vertex shading and contact patches temper the metal, floor and fabric. A 23,800 lm key sits below the lamp with two unshadowed fills. The shared 512 shadow map, 35 mm near plane, SMAA Medium, depth prepass and native / 360P / 270P choices remain. FXAA stays off.
+- `mannequin.rs` supplies shared rounded lofts for OP, Exam and the waiting area. Seeded sizes fit the support surface. The breathing pivot, sleeves, normalized garment lift, local opening, surgical drape, surgical towel and site use the same patient frame.
+- Access uses independent 32-sample paths for ink and blade. The guide is optional within the field. Coverage can resume in either direction. A rough or misplaced path affects time, stress and accuracy. Cutting extends along the surface at fixed relief. A separate lateral pull opens the rims before extraction. Sutures follow the resulting curve. Overview releases the pointer and retains progress.
+- Contact on an actual blade stroke or resistance on a gripped object feeds localized matte staining. Nine seeded paths spread on the curved surface and wick into the surgical drape. Surgical towel pressure reduces the surface effect and saturation changes the surgical towel texture. LOSS FX OFF suppresses the effect. Prep alone creates no source. This is a fixed-size surface simulation.
+- Live checks used an isolated 1280×720 window on Intel Iris Xe. Release HUD samples at native resolution ranged from 62–83 FPS in Overview and dipped to 51–59 FPS in some close interactions. The 360P preset sampled 65–82 FPS across the same OP sequence. Choose 360P for more headroom. These are spot checks. The temporary capture code and images were removed.
 
 ## Stage 5C.1
 
@@ -37,7 +47,7 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 ## Stage 5C
 
 - The old loss timer started when Clean advanced into Extract or Seal. That step check alone could spawn drops above an untouched site. Clean now parks the swab and completes only the amber skin wash. Loss requires blade contact or a procedure mistake. Only advancing blade contact can leave the muted rim traces in LOSS FX MILD.
-- The internal template sets AccessMode::ScalpelIncision. Once prepped, trace the mark left to right with the marker, release, then repeat with the automatically selected scalpel. Pause and resume on the existing stroke. Off-axis movement pauses progress. The partial recess follows the blade and the pass completes at 95%. Only then can the object appear and be extracted. Overview cancels pointer capture and preserves both passes.
+- Historical 5C controls, superseded in 5D. The internal template sets AccessMode::ScalpelIncision. Once prepped, trace the mark left to right with the marker, release, then repeat with the automatically selected scalpel. Pause and resume on the existing stroke. Off-axis movement pauses progress. The partial recess follows the blade and the pass completes at 95%. Only then can the object appear and be extracted. Overview cancels pointer capture and preserves both passes.
 - The access and closure cameras share SiteAnchor framing and a 35 mm near plane. geometry.rs builds the curved skin, bound surgical drape opening, folded surgical towel, beveled recess, marker, scalpel and turned props at startup. Baked vertex shading adds contact and depth. Filtered mip levels support the wash, fabric and brushed metal. One shadow key is shared between rooms.
 - clinic_hub.rs holds five ClinicRoomSlot records with kind, tier, bounds, doors and seats. Three queue entries cover the playable registry presentations. Admission transfers one entry to active_patient. On return a signed receipt updates the completed count, advances the day if needed, replaces the vacated seat at the end of the queue and mirrors Career cash and suspicion. The session queue has no separate save file.
 
@@ -48,7 +58,7 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - CaseDef selects ExternalVisible, InternalHidden or Surface plus a SiteProfile. The patient socket supplies region, pivot, local normal and yaw. SiteAnchor places the seat in that frame. Sleeve panels stay separate from LiftDriver and the normalized shirt travel.
 - CaseRecord.unnecessary_scans stores method bits. Matching images locate the site without changing exterior visibility.
 - Visible findings need no film. Redundant imaging adds €12 and 6 suspicion once per method on the signed invoice.
-- lighting.rs sets the OP key to 42,500 and CLOTH at #C6C4BA. Each room uses one shadow key.
+- In Stage 5B.2 lighting.rs set the OP key to 42,500 and CLOTH at #C6C4BA. Each room uses one shadow key.
 - rhythm.rs samples a 384-point ring at 84 Hz. Seeded intervals, respiration, signal noise and shape vary by beat.
 - BPM averages three intervals. Its trend, pressure drift and oxygen flicker share the same beat clock.
 

@@ -562,6 +562,7 @@ enum Finish {
 struct Model<'a, 'w, 's> {
     commands: &'a mut Commands<'w, 's>,
     parent: Entity,
+    forms: super::mannequin::Forms,
     block: Handle<Mesh>,
     ball: Handle<Mesh>,
     shadow: Handle<Mesh>,
@@ -750,16 +751,74 @@ impl Model<'_, '_, '_> {
                 ))
                 .id();
             let shirt = [Clay, Coat, Trim][i];
-            let torso = self.part(shirt, vec3(0., 0.91, 0.), vec3(0.56, 0.72, 0.38));
-            self.interactive(torso, shirt, Target::Seat(i));
-            self.part(Face, vec3(0., 1.47, 0.03), vec3(0.22, 0.27, 0.22));
+            let mut body =
+                |mesh: &Handle<Mesh>, mat: Finish, at: Vec3, size: Vec3, rotation: Quat| {
+                    self.commands
+                        .spawn((
+                            ChildOf(self.parent),
+                            Mesh3d(mesh.clone()),
+                            MeshMaterial3d(self.paints[mat as usize].clone()),
+                            Transform::from_translation(at)
+                                .with_rotation(rotation)
+                                .with_scale(size),
+                        ))
+                        .id()
+                };
+            let vertical = Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)
+                * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+            let across = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+            let torso = body(
+                &self.forms.shirt,
+                shirt,
+                vec3(0., 0.93, 0.),
+                vec3(0.40, 0.21, 0.27),
+                vertical,
+            );
+            body(
+                &self.forms.head,
+                Face,
+                vec3(0., 1.47, 0.03),
+                vec3(0.27, 0.227, 0.222),
+                vertical,
+            );
             for sign in [-1., 1.] {
-                self.part(shirt, vec3(sign * 0.32, 0.96, 0.), vec3(0.16, 0.49, 0.21));
-                self.part(Face, vec3(sign * 0.31, 0.78, 0.2), vec3(0.084, 0.09, 0.24));
-                self.part(Denim, vec3(sign * 0.16, 0.6, 0.27), vec3(0.24, 0.23, 0.61));
-                self.part(Denim, vec3(sign * 0.16, 0.34, 0.5), vec3(0.22, 0.58, 0.24));
-                self.part(Base, vec3(sign * 0.16, 0.10, 0.58), vec3(0.25, 0.17, 0.4));
+                body(
+                    &self.forms.sleeve,
+                    shirt,
+                    vec3(sign * 0.31, 0.96, 0.),
+                    vec3(0.26, 0.107, 0.09),
+                    vertical,
+                );
+                body(
+                    &self.forms.joint,
+                    Face,
+                    vec3(sign * 0.31, 0.78, 0.2),
+                    vec3(0.24, 0.092, 0.085),
+                    across,
+                );
+                body(
+                    &self.forms.joint,
+                    Denim,
+                    vec3(sign * 0.144, 0.629, 0.27),
+                    vec3(0.31, 0.124, 0.131),
+                    across,
+                );
+                body(
+                    &self.forms.joint,
+                    Denim,
+                    vec3(sign * 0.144, 0.34, 0.5),
+                    vec3(0.29, 0.12, 0.11),
+                    vertical,
+                );
+                body(
+                    &self.forms.joint,
+                    Base,
+                    vec3(sign * 0.144, 0.10, 0.58),
+                    vec3(0.205, 0.095, 0.12),
+                    across,
+                );
             }
+            self.interactive(torso, shirt, Target::Seat(i));
             self.parent = original;
         }
     }
@@ -770,6 +829,7 @@ pub(super) fn spawn(
     parent: Entity,
     state: &ClinicState,
     fx: &fx::Kit,
+    forms: &super::mannequin::Forms,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) {
@@ -807,6 +867,7 @@ pub(super) fn spawn(
         shadow: meshes.add(super::geometry::contact_shadow()),
         parent,
         commands,
+        forms: forms.clone(),
         block: fx.rounded.clone(),
         ball: meshes.add(Sphere::new(1.).mesh().uv(16, 12)),
         paints,

@@ -13,16 +13,8 @@ pub(super) struct Surface {
     pub yaw: f32,
 }
 
-pub(super) const PREP: Surface = Surface {
-    top: Vec3::new(-1.218, 0.895, 0.812),
-    half: Vec2::new(0.333, 0.300),
-    yaw: 0.,
-};
-pub(super) const TRAY: Surface = Surface {
-    top: Vec3::new(-1.372, 0.907, 0.864),
-    half: Vec2::new(0.151, 0.210),
-    yaw: 0.,
-};
+pub(super) use super::layout::{PREP,TRAY};
+use super::layout::{self,OBSTACLES};
 pub(super) const LIFT: f32 = 0.105;
 
 impl Surface {
@@ -109,7 +101,7 @@ pub(super) struct FloorProp {
 }
 
 pub(super) const FLOOR_PROPS: &[FloorProp] = &[FloorProp {
-    spawn: Vec3::new(0.25, 0., 0.73),
+    spawn: layout::STOOL,
     radius: 0.327, height: 0.68, mass: 5., drag: 5.8, spin_drag: 4.8,
 }];
 
@@ -140,18 +132,16 @@ struct FloorDrag {
     target: Vec3,
 }
 
-// Half extents of the skirting, foreground boundary, prep legs and cart plinth.
-const OBSTACLES: &[(f32, f32, f32, f32)] = &[
-    (0., -1.78, 3.25, 0.07), (0., 1.56, 3.25, 0.06),
-    (-3.22, 0., 0.06, 1.8), (3.22, 0., 0.06, 1.8),
-    (-1.218, 0.812, 0.31, 0.29), (1.63, -0.07, 0.31, 0.30),
-];
-
-fn pedestal(world: &mut PhysicsWorld, surface: Surface) -> ColliderHandle {
-    let scale = surface.half.x / 1.1255;
-    let at = surface.top * Vec3::new(1.,0.,1.)
-        + Quat::from_rotation_y(surface.yaw) * Vec3::new(-0.14 * scale, 0.22, 0.);
-    fixed(world, at, Vec3::new(0.27 * scale, 0.22, 0.27 * scale), surface.yaw)
+fn pedestal(world: &mut PhysicsWorld, surface: Surface, op: bool) -> ColliderHandle {
+    let (offset, half) = if op {
+        let scale = surface.half.x / layout::PAD_HALF.x;
+        (layout::PLINTH * scale, layout::PLINTH_HALF * scale)
+    } else {
+        let scale = surface.half.x / 1.1255;
+        (Vec3::new(-0.14 * scale, 0., 0.), Vec3::new(0.27 * scale, 0.22, 0.27 * scale))
+    };
+    let at = surface.top.with_y(half.y) + Quat::from_rotation_y(surface.yaw) * offset;
+    fixed(world, at, half, surface.yaw)
 }
 
 pub(super) struct Bench {
@@ -181,12 +171,17 @@ impl Bench {
         let mut world = PhysicsWorld { gravity: -Vec3::Y * 9.81, ..Default::default() };
         world.integration_parameters.dt = DT;
         world.integration_parameters.max_ccd_substeps = 3;
+        if prep_offset==Vec3::ZERO {
+            use layout::{BACK, FRONT, LEFT, RIGHT};
+            let center = Vec3::new((LEFT+RIGHT)*0.5,-0.05,(BACK+FRONT)*0.5);
+            fixed(&mut world,center,Vec3::new((RIGHT-LEFT)*0.5,0.05,(FRONT-BACK)*0.5),0.);
+        }
         install(&mut world, Surface { top: PREP.top + prep_offset, ..PREP });
         let pads = install(&mut world, patient);
         for &(x,z,hx,hz) in obstacles {
             fixed(&mut world, Vec3::new(x,0.12,z), Vec3::new(hx,0.12,hz), 0.);
         }
-        let pedestal = pedestal(&mut world, patient);
+        let pedestal = pedestal(&mut world, patient, prep_offset==Vec3::ZERO);
         let casters = FLOOR_PROPS.iter().map(|prop| prop.install(&mut world)).collect();
         let h = (TRAY.top.y - PREP.top.y) * 0.5;
         fixed(&mut world, TRAY.top + prep_offset - Vec3::Y*h, Vec3::new(TRAY.half.x,h,TRAY.half.y),0.);
@@ -361,7 +356,7 @@ impl Bench {
         }
         self.pads = install(&mut self.world, surface);
         self.world.remove_collider(self.pedestal);
-        self.pedestal = pedestal(&mut self.world, surface);
+        self.pedestal = pedestal(&mut self.world, surface, self.prep_offset==Vec3::ZERO);
         let delta = Quat::from_rotation_y(surface.yaw - self.patient.yaw);
         for item in self.items.iter().filter(|item| item.patient) {
             let body = &mut self.world.bodies[item.body];
@@ -550,7 +545,7 @@ impl Bench {
             let item = &self.items[g.index];
             (item.patient && !self.support.is_empty()).then(|| {
                 let point = target.unwrap_or(self.world.bodies[item.body].translation());
-                self.above_patient(point, item.tool.half, false)
+                if self.prep_offset==Vec3::ZERO && target.is_some() {point.y} else {self.above_patient(point, item.tool.half, false)}
             })
         });
         let prep = self.prep();
@@ -610,7 +605,13 @@ impl Bench {
             let yaw = grip.yaw+wobble;
             next = self.clear_head(next,item.tool.half,yaw);
             let footprint = Mat3::from_rotation_y(yaw-self.patient.yaw).abs()*item.tool.half;
-            next.y = next.y.max(self.above_patient(next,footprint,true)+0.014);
+            if self.prep_offset==Vec3::ZERO && target.is_some() {
+                // In the work field the held instrument follows the curved socket,
+                // independent of adjacent raised parts under the far end of its grip.
+                next.y=aim.y.max(self.patient.top.y+item.tool.half.y);
+            } else {
+                next.y=next.y.max(self.above_patient(next,footprint,true)+0.014);
+            }
         }
         let body = &mut self.world.bodies[item.body];
         body.set_rotation(rotation, true);
@@ -725,12 +726,12 @@ mod tests {
             bench.advance(DT, None, 0.);
             let (p, q) = bench.floor_pose(0);
             assert!(p.y.abs() < 0.001 && (q * Vec3::Y).distance(Vec3::Y) < 0.001);
-            assert!(p.x.abs() + prop.radius <= 3.165
-                && p.z - prop.radius >= -1.715 && p.z + prop.radius <= 1.505,
+            assert!(p.x+prop.radius <= layout::RIGHT+0.01 && p.x-prop.radius>=layout::LEFT-0.01
+                && p.z - prop.radius >= layout::BACK-0.01 && p.z + prop.radius <= layout::FRONT+0.01,
                 "wall overrun at {p:?}, speed {:?}", bench.world.bodies[handle].linvel());
             farthest = farthest.max(p.x);
         }
-        assert!(farthest > 2.8);
+        assert!(farthest > layout::RIGHT-prop.radius-0.035);
         let body = &bench.world.bodies[handle];
         assert!(body.is_sleeping() && body.linvel() == Vec3::ZERO && body.angvel() == Vec3::ZERO);
         bench.reset_floor();

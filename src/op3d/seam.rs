@@ -63,6 +63,10 @@ impl SiteAnchor {
         )
         .with_rotation(Quat::from_rotation_x((6.8 * self.seat.y).atan()) * self.frame().rotation)
     }
+    // Height relative to the tangent at the centre, after rotating about the socket.
+    pub fn height(self, p: Vec2) -> f32 {
+        super::geometry::crown(self.angle.cos() * p.y - self.angle.sin() * p.x)
+    }
     pub fn plane(self, point: Vec2) -> Vec2 {
         Vec2::from_angle(self.angle).rotate(point - self.seat)
     }
@@ -74,69 +78,168 @@ pub(super) enum AccessMode {
     ScalpelIncision,
 }
 
+pub const SAMPLES: usize = 32;
+
+// Fixed samples in site space. Coverage, not drag direction, determines completion.
+// One column lookup serves the marker, blade, contact effects and the paired rims.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Stroke {
+    pub z: [f32; SAMPLES],
+    pub mask: u32,
+}
+impl Stroke {
+    fn index(t: f32) -> usize {
+        (t.clamp(0., 1.) * (SAMPLES - 1) as f32).round() as usize
+    }
+    pub fn contains(&self, t: f32) -> bool {
+        self.mask & (1 << Self::index(t)) != 0
+    }
+    pub fn sample(&self, t: f32) -> f32 {
+        let i = t.clamp(0., 1.) * (SAMPLES - 1) as f32;
+        let a = i as usize;
+        self.z[a].lerp(self.z[(a + 1).min(SAMPLES - 1)], i - a as f32)
+    }
+    fn paint(&mut self, a: Vec2, b: Vec2) {
+        let (a, b) = if a.x > b.x { (b, a) } else { (a, b) };
+        let lo = Self::index(a.x);
+        let hi = Self::index(b.x);
+        for i in lo..=hi {
+            self.mask |= 1 << i;
+            let f = (i as f32 / (SAMPLES - 1) as f32 - a.x) / (b.x - a.x).max(0.00001);
+            self.z[i] = a.y.lerp(b.y, f.clamp(0., 1.));
+        }
+    }
+    fn coverage(&mut self) -> f32 {
+        // Allow a slight miss at either end. Interior gaps still need contact.
+        if self.mask & 2 != 0 && self.mask & 1 == 0 {
+            self.mask |= 1;
+            self.z[0] = self.z[1];
+        }
+        if self.mask & (1 << 30) != 0 && self.mask & (1 << 31) == 0 {
+            self.mask |= 1 << 31;
+            self.z[31] = self.z[30];
+        }
+        self.mask.count_ones() as f32 / SAMPLES as f32
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Incision {
     pub mark: f32,
     pub progress: f32,
+    pub spread: f32,
+    pub ink: Stroke,
+    pub path: Stroke,
     pub tip: Option<Vec2>,
     pub dragging: bool,
     pub hint: bool,
+    previous: Option<Vec2>,
+    pull: f32,
+    base_spread: f32,
+    pub deviation: f32,
 }
 impl Incision {
     pub fn cancel(&mut self) {
         self.dragging = false;
         self.tip = None;
+        self.previous = None;
         self.hint = false;
     }
     pub fn drawing(&self) -> bool {
         self.mark < 1.
     }
+    pub fn spreading(&self) -> bool {
+        self.progress >= 1.
+    }
     pub fn front(&self) -> f32 {
         if self.drawing() {
             self.mark
+        } else if self.spreading() {
+            self.spread
         } else {
             self.progress
         }
     }
-    // Both passes start at the left endpoint or resume anywhere on the existing stroke.
-    // Releasing after marking is mandatory. A jump across the field cannot start a cut.
-    pub fn drag(&mut self, half: f32, point: Option<Vec2>, press: bool, down: bool, dt: f32) {
-        if !down {
-            self.dragging = false;
-        }
-        let Some(p) = point else {
+    pub fn centre(&self, t: f32) -> f32 {
+        self.path.sample(t) * (1. - self.spread * 0.75)
+    }
+    pub fn drag(
+        &mut self,
+        site: SiteAnchor,
+        point: Option<Vec2>,
+        press: bool,
+        down: bool,
+        dt: f32,
+    ) {
+        let Some(mut p) = point.filter(|p| p.is_finite()) else {
             self.cancel();
             return;
         };
-        let u = (0.5 + 0.5 * p.x / half).clamp(0., 1.);
-        if press {
-            self.dragging = p.y.abs() <= 0.009 && p.x >= -half - 0.009 && u <= self.front() + 0.1;
-            self.hint = !self.dragging;
+        let h = site.profile.half.x;
+        let t = (p.x / h * 0.5 + 0.5).clamp(0., 1.);
+        let spreading = self.spreading();
+        if !down {
+            self.dragging = false;
+            self.previous = None;
         }
-        let mut target = p;
-        if self.dragging {
-            let drawing = self.drawing();
-            let pass = if drawing {
-                &mut self.mark
-            } else {
-                &mut self.progress
-            };
-            // Pause outside the guide corridor; resume on the same axis.
-            if p.y.abs() < 0.014 {
-                *pass = pass.max(u.min(*pass + dt.min(0.06) * 2.8));
-            }
-            if *pass >= 0.95 {
-                *pass = 1.;
+        let centre = self.centre(t);
+        if press && down {
+            self.dragging = p.x.abs() < h + 0.011
+                && if spreading {
+                    (p.y - centre).abs() < 0.011 + self.spread * site.profile.half.y
+                } else {
+                    p.y.abs() <= 0.023
+                };
+            self.hint = !self.dragging;
+            self.previous = None;
+            self.pull = p.y;
+            self.base_spread = self.spread;
+        }
+        // Only the physical edge of the field limits the tool. Neither pass
+        // magnets to the guide. Lifting/repressing cannot join distant points.
+        p.x = p.x.clamp(-h, h);
+        let z0 = site.seat.y - site.angle.sin() * p.x;
+        let extent = 0.024 - 0.005 * (p.x / h).powi(4);
+        p.y = p.y.clamp(-extent - z0, extent - z0);
+        if self.dragging && spreading {
+            let distance = (p.y - self.pull).abs();
+            self.spread = self
+                .spread
+                .max((self.base_spread + distance / 0.015).min(1.));
+            if self.spread >= 0.97 {
+                self.spread = 1.;
                 self.dragging = false;
             }
-            target = vec2(half * (2. * *pass - 1.), 0.);
+        } else if self.dragging {
+            let sample = vec2(t, p.y);
+            if let Some(last) = self.previous.replace(sample) {
+                let drawing = self.drawing();
+                let (stroke, pass) = if drawing {
+                    (&mut self.ink, &mut self.mark)
+                } else {
+                    (&mut self.path, &mut self.progress)
+                };
+                stroke.paint(last, sample);
+                *pass = stroke.coverage();
+                if *pass >= 1. {
+                    self.dragging = false;
+                    self.previous = None;
+                    if !drawing {
+                        let mut err = 0.;
+                        for i in 0..SAMPLES {
+                            let z = self.path.z[i];
+                            let slope = (z - self.path.z[i.saturating_sub(1)]).abs();
+                            err += 0.45 * z.abs() + 0.55 * (z - self.ink.z[i]).abs() + slope * 1.35;
+                        }
+                        self.deviation = (err / (SAMPLES as f32 * 0.009)).min(1.);
+                    }
+                }
+            }
         }
         self.tip = Some(if self.dragging || press {
-            target
+            p
         } else {
-            self.tip
-                .unwrap_or(target)
-                .lerp(target, 1. - (-35. * dt).exp())
+            self.tip.unwrap_or(p).lerp(p, 1. - (-35. * dt).exp())
         });
     }
 }
@@ -160,6 +263,7 @@ impl Edge {
 
 pub(super) struct Closure {
     pub site: SiteAnchor,
+    pub path: Stroke,
     closed: u16,
     pub selected: Option<Edge>,
     pub hover: Option<Edge>,
@@ -174,6 +278,7 @@ impl Closure {
     pub fn new(site: SiteAnchor) -> Self {
         Self {
             site,
+            path: Stroke::default(),
             closed: 0,
             selected: None,
             hover: None,
@@ -199,34 +304,39 @@ impl Closure {
     pub fn width(&self) -> f32 {
         self.site.profile.half.y.lerp(0.002, self.draw)
     }
+    pub fn mid(&self, x: f32) -> f32 {
+        self.path.sample(x / self.site.profile.half.x * 0.5 + 0.5) * 0.25
+    }
     pub fn point(&self, e: Edge) -> Vec2 {
         let p = self.site.profile;
         let x = (e.pair as f32 - (p.pairs - 1) as f32 * 0.5) * p.pitch;
         vec2(
             x,
-            self.width() * rim_factor(x / p.half.x) * if e.side { 1. } else { -1. },
+            self.mid(x) + self.width() * rim_factor(x / p.half.x) * if e.side { 1. } else { -1. },
         )
     }
     // The global frame includes the socket pivot, breathing and both yaw offsets.
-    pub fn project(ray: Ray3d, frame: &GlobalTransform) -> Option<Vec2> {
+    pub fn project(&self, ray: Ray3d, frame: &GlobalTransform) -> Option<Vec2> {
         let inverse = frame.affine().inverse();
         let origin = inverse.transform_point3(ray.origin);
         let dir = inverse.transform_vector3(*ray.direction);
         if dir.y >= -0.001 || origin.y < super::fx::THREAD_Y {
             return None;
         }
-        let p = (origin + dir * ((super::fx::THREAD_Y - origin.y) / dir.y)).xz();
+        let mut p = (origin + dir * ((super::fx::THREAD_Y - origin.y) / dir.y)).xz();
+        // One correction for the curved crown, with constant cost per ray.
+        p = (origin + dir * ((self.site.height(p) + super::fx::THREAD_Y - origin.y) / dir.y)).xz();
         p.abs().cmple(vec2(0.085, 0.038)).all().then_some(p)
     }
     pub fn hit(&self, p: Vec2) -> Option<Edge> {
         let spec = self.site.profile;
         let i = (p.x / spec.pitch + (spec.pairs - 1) as f32 * 0.5).round();
-        if !(0.0..spec.pairs as f32).contains(&i) || p.y.abs() < 0.0005 {
+        if !(0.0..spec.pairs as f32).contains(&i) || (p.y - self.mid(p.x)).abs() < 0.0005 {
             return None;
         }
         let edge = Edge {
             pair: i as usize,
-            side: p.y > 0.,
+            side: p.y > self.mid((i - (spec.pairs - 1) as f32 * 0.5) * spec.pitch),
         };
         (p.distance_squared(self.point(edge)) <= (spec.pitch * 0.47).powi(2)).then_some(edge)
     }
@@ -305,10 +415,7 @@ mod tests {
                 let p = c.point(edge);
                 let goal = pose.transform_point(vec3(p.x, super::super::fx::THREAD_Y, p.y));
                 let ray = Ray3d::new(eye, Dir3::new(goal - eye).unwrap());
-                assert_eq!(
-                    Closure::project(ray, &frame).and_then(|pt| c.hit(pt)),
-                    Some(edge)
-                );
+                assert_eq!(c.project(ray, &frame).and_then(|pt| c.hit(pt)), Some(edge));
             }
         }
     }

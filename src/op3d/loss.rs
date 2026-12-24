@@ -1,4 +1,4 @@
-//! The meter is independent of drawing. Only advancing blade contact leaves a trace.
+//! Contact-fed surface transport. No detached particles or time-based emitters.
 use bevy::prelude::*;
 use super::{Workspace,Room3d};
 
@@ -13,17 +13,46 @@ pub(super) struct Loss {
     pub control: f32,
     pub trace_end:f32,
     pub beads:[f32;9],
+    pub wick:[f32;9],
+    snag:Option<usize>,
 }
 
 impl Loss {
     pub fn new(seed:u64)->Self {
         let mut dice=super::patient::Dice(seed^0x4288_af37);
-        Self {value:0.,peak:0.,soak:0.,towels:1,control:0.,trace_end:0.,
+        Self {value:0.,peak:0.,soak:0.,towels:1,control:0.,trace_end:0.,wick:[0.;9],snag:None,
             beads:std::array::from_fn(|_|0.55+(dice.next()%46) as f32*0.01)}
     }
 
     pub fn trace(&mut self,progress:f32) {
         self.trace_end=self.trace_end.max(progress.clamp(0.,1.));
+    }
+
+    // Only resistance on an already gripped object can seed an extra source.
+    pub fn snag(&mut self,side:f32) {
+        self.snag=Some(if side>=0. {1}else{5});
+        self.trace(1.);
+    }
+
+    // Capillary spread from nine seeded contact points. The active blade footprint
+    // determines which sources can feed. Pressure and towel use change their rate.
+    pub fn flow(&mut self,cut:&super::seam::Incision,dt:f32,open:bool){
+        if !open || self.trace_end==0. {return;}
+        for (i,wet) in self.wick.iter_mut().enumerate() {
+            if self.snag!=Some(i) && !cut.path.contains((i as f32+self.beads[i]-0.16)/9.) {continue;}
+            let rate=self.beads[i]*(0.39+cut.deviation*0.52+self.value*0.012);
+            let feed=if self.control>0. {-0.33}else{rate};
+            *wet=(*wet+dt*feed).clamp(0.,1.);
+        }
+    }
+
+    pub fn source(&self,i:usize)->f32 { (i as f32+self.beads[i]-0.16)/9. }
+    // A few longer runs follow the surgical drape weave. Other contacts stay at the lip.
+    pub fn channel(&self,i:usize)->f32 {
+        if i%4==1 { self.beads[i].sqrt() }else{ (self.beads[i]-0.55)*0.56 }
+    }
+    pub fn direction(&self,i:usize)->f32 {
+        if i%4==1 {if i==1 {1.}else{-1.}} else if self.beads[i]<0.71 {-1.}else{1.}
     }
 
     pub fn towel(&mut self) {

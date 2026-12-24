@@ -36,21 +36,21 @@ struct RoomLightingProfile {
 }
 
 // Move the overhead pool with the work surface. Wall bounces stay room-local.
-const OP_KEY_INTENSITY: f32 = 42_500.;
+const OP_KEY_INTENSITY: f32 = 23_800.;
 pub(super) const CLOTH: Color = Color::srgb_u8(198,196,186);
 const PROFILES: &[RoomLightingProfile] = &[
     RoomLightingProfile {
         room: Room3d::Op,
-        ambient_color: COOL, ambient_brightness: 375.,
+        ambient_color: COOL, ambient_brightness: 412.,
         table_focus_offset: Vec3::ZERO, clear_color: Color::srgb_u8(32,40,44),
         key_spot: KeySpot {
-            local_pos: Vec3::new(-0.26,2.38,0.44), look_at: Vec3::new(0.06,0.91,0.03),
+            local_pos: super::layout::KEY, look_at: Vec3::new(0.06,0.91,0.03),
             color: Color::srgb_u8(253,250,242), intensity: OP_KEY_INTENSITY, range: 3.75,
-            inner_angle: 0.42, outer_angle: 0.94, shadows_enabled: true, shadow_bias: 0.002,
+            inner_angle: 0.53, outer_angle: 1.14, shadows_enabled: true, shadow_bias: 0.002,
         },
         fill_lights: &[
-            Fill { local_pos: Vec3::new(-1.32,1.94,1.21), color: COOL, intensity: 17_000., range: 3.45 },
-            Fill { local_pos: Vec3::new(1.31,1.97,-0.87), color: COOL, intensity: 18_500., range: 3.65 },
+            Fill { local_pos: super::layout::FILL[0], color: COOL, intensity: 17_000., range: 3.45 },
+            Fill { local_pos: super::layout::FILL[1], color: COOL, intensity: 18_500., range: 3.65 },
         ],
     },
     RoomLightingProfile {

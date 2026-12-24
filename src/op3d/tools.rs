@@ -229,7 +229,7 @@ pub(super) struct TrayScalpel;
 pub(super) fn scalpel(commands:&mut Commands,parent:Entity,kit:&super::fx::Kit) {
     commands.spawn((ChildOf(parent),TrayScalpel,super::patient::Motion,Visibility::Hidden,
         Mesh3d(kit.blade.clone()),MeshMaterial3d(kit.rail.clone()),
-        Transform::from_translation(physics::TRAY.top+vec3(-0.09,0.008,-0.19))
+        Transform::from_translation(physics::TRAY.top+vec3(-0.09,0.0088,-0.195))
             .with_scale(Vec3::splat(1.9)),bevy::light::NotShadowCaster));
 }
 pub(super) fn dock_scalpel(work:Res<super::Workspace>,mut dock:Single<&mut Visibility,With<TrayScalpel>>) {
@@ -352,21 +352,27 @@ pub(super) fn furnish(
         let d = CABINET_HALF.y * 2.;
         // A solid plinth sits on the floor. The two cheeks leave an open slot above it.
         let height = floor + CABINET_OFFSET.y - 0.08;
-        part(commands,rack,&cube,&dark,top-Vec3::Y*(floor-0.04),vec3(w-0.06,0.08,d-0.05),Quat::IDENTITY);
-        let housing = part(commands,rack,&cube,&cabinet,bay-Vec3::Y*(height*0.5),vec3(w,height,d),Quat::IDENTITY);
+        if kind==Room3d::Exam {
+            part(commands,rack,&cube,&dark,top-Vec3::Y*(floor-0.04),vec3(w-0.06,0.08,d-0.05),Quat::IDENTITY);
+            part(commands,rack,&cube,&cabinet,bay-Vec3::Y*(height*0.5),vec3(w,height,d),Quat::IDENTITY);
+        } else {
+            // The four imported legs meet the underside of the drawer housing.
+            part(commands,rack,&cube,&steel,bay-Vec3::Y*0.008,vec3(w,0.016,d),Quat::IDENTITY);
+            part(commands,rack,&cube,&liner,top-Vec3::Y*(floor-0.22),vec3(w-0.01,0.026,d-0.01),Quat::IDENTITY);
+        }
+        let housing=part(commands,rack,&cube,&cabinet,top-Vec3::Y*0.014,vec3(w+0.012,0.028,d+0.012),Quat::IDENTITY);
         commands.entity(housing).insert(highlight);
-        part(commands,rack,&cube,&cabinet,top-Vec3::Y*0.014,vec3(w+0.012,0.028,d+0.012),Quat::IDENTITY);
         part(commands,rack,&cube,&liner,top+vec3(0.15,-0.087,0.),vec3(w-0.30,0.122,d),Quat::IDENTITY);
         for side in [-1.,1.] {
             let z = DRAWER_OFFSET.z+side*0.252;
             part(commands,rack,&cube,&cabinet,top+vec3(-0.172,-0.088,z),vec3(0.34,0.124,0.03),Quat::IDENTITY);
             part(commands,rack,&cube,&dark,top+vec3(-0.16,-0.101,z-side*0.016),vec3(0.364,0.038,0.012),Quat::IDENTITY);
         }
-        for i in 0..3 {
+        if kind==Room3d::Exam { for i in 0..3 {
             let front = bay+vec3(0.,-height*(i as f32+0.5)/3.,CABINET_HALF.y);
             part(commands,rack,&cube,&liner,front,vec3(w-0.054,height/3.-0.022,0.012),Quat::IDENTITY);
             part(commands,rack,&cube,&steel,front+vec3(0.,0.018,0.018),vec3(0.20,0.024,0.028),Quat::IDENTITY);
-        }
+        }}
         for (center, half) in PREP.rails() {
             part(commands, rack, &cube, &liner, center, half * 2., Quat::IDENTITY);
         }
