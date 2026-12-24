@@ -71,7 +71,7 @@ impl ToolId {
         match self {
             Swab => "ANTISEPTIC SWAB", Wipe => "BUDGET WIPE",
             Forceps => "FORCEPS", Pliers => "LOOSE PLIERS",
-            Strip => "CLOSURE STRIPS", Tape => "WEAK TAPE",
+            Strip => "SUTURE KIT", Tape => "BUDGET KIT",
             Dressing => "STERILE DRESSING", Pad => "OFF-BRAND PAD",
             Diagnostic(id) => id.spec().name,
         }
@@ -221,6 +221,24 @@ fn count(room: Room3d) -> usize {
     if room==Room3d::Exam { exam::TOOLS.len() } else { CATALOG.len() }
 }
 
+#[derive(Component)]
+pub(super) struct TrayScalpel;
+
+// The access instrument is issued with the field. Its dock uses the free rear tray edge,
+// outside the eight inventory bays, without changing their prices or Rapier bodies.
+pub(super) fn scalpel(commands:&mut Commands,parent:Entity,kit:&super::fx::Kit) {
+    commands.spawn((ChildOf(parent),TrayScalpel,super::patient::Motion,Visibility::Hidden,
+        Mesh3d(kit.blade.clone()),MeshMaterial3d(kit.rail.clone()),
+        Transform::from_translation(physics::TRAY.top+vec3(-0.09,0.008,-0.19))
+            .with_scale(Vec3::splat(1.9)),bevy::light::NotShadowCaster));
+}
+pub(super) fn dock_scalpel(work:Res<super::Workspace>,mut dock:Single<&mut Visibility,With<TrayScalpel>>) {
+    let p=&work.case.plan;
+    let visible=!work.case.placebo() && !p.cutting() && p.steps.iter()
+        .any(|s|s.access_mode==super::seam::AccessMode::ScalpelIncision);
+    dock.set_if_neq(if visible {Visibility::Inherited} else {Visibility::Hidden});
+}
+
 // Local to PREP.top. The rear lip must remain inside the cabinet at full travel.
 const CABINET_OFFSET: Vec3 = Vec3::new(0.,-0.150,0.);
 const CABINET_HALF: Vec2 = Vec2::new(0.342,0.304);
@@ -310,7 +328,6 @@ pub(super) fn furnish(
     let teal = matte(TEAL);
     let tape = matte(Color::srgb_u8(178, 153, 113));
     let rust = matte(Color::srgb_u8(139, 90, 67));
-    let stain=matte(super::loss::STAIN);
     let red = matte(Color::srgb_u8(121, 57, 48));
     let amber = matte(AMBER);
 
@@ -407,15 +424,6 @@ pub(super) fn furnish(
                 let detail = part(commands, root, shape, mat, Vec3::from_array(pos) * unit,
                     Vec3::from_array(size) * unit, Quat::from_rotation_y(yaw));
                 commands.entity(detail).insert(bevy::light::NotShadowCaster);
-                // Only the working end changes material, never the shared palette.
-                let tip=match id {
-                    Tape => pos[2]==18.,
-                    Wipe | Strip => pos[1]>0.,
-                    _ => pos[2]< -40.,
-                };
-                if kind==Room3d::Op && tip {
-                    commands.entity(detail).insert((super::patient::Motion,super::loss::WorkingEnd(id,mat.clone(),stain.clone())));
-                }
             };
             match id {
                 Diagnostic(diag) => {

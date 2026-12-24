@@ -14,7 +14,7 @@ const NEXT_WIDTH: f32 = 164.;
 const CONTROL: Color = Color::srgb_u8(40,54,55);
 const INK: Color = Color::srgb_u8(232, 230, 220);
 // Keep the work area wide enough for the chart and cue row.
-fn scale(size: Vec2) -> f32 {
+pub(super) fn scale(size: Vec2) -> f32 {
     (UI_SCALE * (size.x / 1280.).min(size.y / 720.)).clamp(0.9, 3.0)
         .min(size.x / 1144.).min(size.y / 496.).max(0.01)
 }
@@ -72,11 +72,17 @@ impl MenuState {
         use MenuAction::*;
         match self {
             Self::Hidden => &[],
-            Self::Saved => &[Continue, Enter(Room3d::Office), Enter(Room3d::Op), Settings],
-            Self::Main => &[Enter(Room3d::Office), Enter(Room3d::Op), Settings],
+            Self::Saved => &[Continue, Settings],
+            Self::Main => &[Enter(Room3d::ClinicHub), Settings],
             Self::Settings => &[Window, Audio, Gore, Resolution, Fps, Back],
         }
     }
+}
+
+#[test]
+fn play_opens_the_clinic_floor() {
+    assert!(matches!(MenuState::Main.actions().first(),Some(MenuAction::Enter(Room3d::ClinicHub))));
+    assert!(matches!(MenuState::Saved.actions().first(),Some(MenuAction::Continue)));
 }
 
 const INSET: f32 = 24.;
@@ -104,7 +110,7 @@ pub(super) struct MenuRow(usize);
 pub(super) struct Layer { menu: bool }
 
 pub(super) fn menu(
-    mode: Res<super::Mode>, clinic: Res<Clinic>, warm: Res<super::Warmup>, level: Res<super::fx::GoreLevel>,
+    rig: Res<Rig>, mode: Res<super::Mode>, clinic: Res<Clinic>, warm: Res<super::Warmup>, level: Res<super::fx::GoreLevel>,
     mut layers: Query<(&Layer, &mut Node)>,
     mut rows: Query<(&MenuRow, &mut Text, &mut Node), Without<Layer>>,
 ) {
@@ -113,7 +119,7 @@ pub(super) fn menu(
         if layer.menu && open && node.height != px(stack_height(mode.menu)) {
             node.height = px(stack_height(mode.menu));
         }
-        let display = if layer.menu == open { Display::Flex } else { Display::None };
+        let display = if layer.menu == open && (open || rig.room!=Room3d::ClinicHub) { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
     }
     if !open { return; }
@@ -131,6 +137,7 @@ pub(super) fn menu(
         if node.display != Display::Flex { node.display = Display::Flex; }
         let label = match action {
             MenuAction::Continue => "CONTINUE CLINIC",
+            MenuAction::Enter(Room3d::ClinicHub) => "PLAY CLINIC",
             MenuAction::Enter(Room3d::Office) => "OFFICE ROOM",
             MenuAction::Enter(Room3d::Op) => "OP ROOM",
             MenuAction::Enter(Room3d::Exam) => "EXAM ROOM",
@@ -139,7 +146,11 @@ pub(super) fn menu(
             MenuAction::Window => "WINDOW: WINDOWED",
             MenuAction::Audio => if clinic.muted { "AUDIO: OFF" } else { "AUDIO: ON" },
             MenuAction::Gore => if *level == super::fx::GoreLevel::Mild { "LOSS FX: MILD" } else { "LOSS FX: OFF" },
-            MenuAction::Resolution => if clinic.game.prefs.res_360 { "RES: 360P" } else { "RES: 270P" },
+            MenuAction::Resolution => match clinic.game.prefs.resolution {
+                super::SceneResolution::Native => "RES: NATIVE",
+                super::SceneResolution::P360 => "RES: 360P",
+                super::SceneResolution::P270 => "RES: 270P",
+            },
             MenuAction::Fps => if mode.hide_fps { "FPS: OFF" } else { "FPS: ON" },
             MenuAction::Back => "BACK",
         };
@@ -167,7 +178,7 @@ impl Button {
             Self::Overview => rig.zoomed(),
             Self::Office => rig.room != Room3d::Office && !rig.zoomed(),
             Self::Exam => rig.room == Room3d::Op && !rig.zoomed(),
-            Self::Next => done && rig.room != Room3d::Office && rig.locked(),
+            Self::Next => done && !case.exam.submitted && rig.room != Room3d::Office && rig.locked(),
             Self::Shirt | Self::Spot => !done && rig.room==Room3d::Exam && rig.station==Station::Patient
                 && !rig.expanded && (self==Self::Shirt || case.visible() && !case.spotted && !case.exam.submitted),
             Self::Chart => !done && (rig.station==Station::Monitor || rig.room==Room3d::Exam && rig.station==Station::Patient),
@@ -175,15 +186,16 @@ impl Button {
     }
 
     fn rect(self, zoomed: bool) -> Rect {
+        let back = if zoomed { BACK_WIDTH } else { 208. };
         let (left, width) = match self {
-            Self::Back => (MARGIN, BACK_WIDTH),
-            Self::Overview | Self::Office => (MARGIN + BACK_WIDTH + GAP, NAV_WIDTH),
-            Self::Exam => (MARGIN + BACK_WIDTH + GAP * 2. + NAV_WIDTH, NAV_WIDTH),
+            Self::Back => (MARGIN, back),
+            Self::Overview | Self::Office => (MARGIN + back + GAP, NAV_WIDTH),
+            Self::Exam => (MARGIN + back + GAP * 2. + NAV_WIDTH, NAV_WIDTH),
             Self::Shirt => (408.,168.),
             Self::Spot => (584.,184.),
-            Self::Chart => (MARGIN + BACK_WIDTH + GAP * 2. + NAV_WIDTH, NAV_WIDTH),
-            Self::Next if zoomed => (MARGIN + BACK_WIDTH + GAP * 2. + NAV_WIDTH, NEXT_WIDTH),
-            Self::Next => (MARGIN + BACK_WIDTH + GAP * 3. + NAV_WIDTH * 2., NEXT_WIDTH),
+            Self::Chart => (MARGIN + back + GAP * 2. + NAV_WIDTH, NAV_WIDTH),
+            Self::Next if zoomed => (MARGIN + back + GAP * 2. + NAV_WIDTH, NEXT_WIDTH),
+            Self::Next => (MARGIN + back + GAP * 3. + NAV_WIDTH * 2., NEXT_WIDTH),
         };
         Rect::new(left, MARGIN, left + width, MARGIN + HEIGHT)
     }
@@ -207,6 +219,7 @@ pub(super) enum Field {
 pub(super) struct Keycap;
 
 pub(super) fn button_at(window: &Window, rig: &Rig, case:&super::cases::Case) -> Option<Button> {
+    if rig.room==Room3d::ClinicHub {return None;}
     let bounds = viewport(window.size());
     let point = (window.cursor_position()? - bounds.min) / scale(bounds.size());
     [Button::Back, Button::Overview, Button::Office, Button::Exam, Button::Next, Button::Chart,Button::Shirt,Button::Spot].into_iter()
@@ -241,6 +254,7 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
         ImageNode { image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) },
         Node { position_type: PositionType::Absolute, ..default() },
     )).id();
+    super::clinic_hub::hud(commands,backdrop);
     let stack = commands.spawn((
         ChildOf(backdrop), Layer { menu: true },
         Node {
@@ -451,6 +465,7 @@ pub(super) fn panels(window: Single<&Window>, rig: Res<Rig>, work: Res<Workspace
     }
     for (label,mut text) in &mut labels {
         let value = match label.0 {
+            Button::Back => if rig.zoomed() { "CLINIC" } else { "RETURN TO CLINIC" },
             Button::Chart => if rig.expanded { "COMPACT" } else { "EXPANDED" },
             Button::Shirt => if work.case.garment.raising { "REPLACE SHIRT" } else { "LIFT SHIRT" },
             _ => continue,
@@ -477,7 +492,7 @@ pub(super) enum Choice { Ask(usize), Zone(TreatmentZone), Kit(Path), Extra(usize
 
 #[derive(Component, Clone, Copy)]
 pub(super) enum Entry {
-    Patient, Insurance, Answer(usize), KitRisk, Toggle(usize), Bonus(usize), Risk(usize), Total, Exposure, Send,
+    CaseTitle, Guidance, Patient, Insurance, Answer(usize), KitRisk, Toggle(usize), Bonus(usize), Risk(usize), Total, Exposure, Send,
 }
 
 fn at(x: i32, y: i32) -> Node {
@@ -516,9 +531,10 @@ fn spawn_clipboard(commands: &mut Commands, root: Entity, font: &TextFont, small
         commands.spawn((ChildOf(paper),Entry::Answer(i),Text::new(""),small.clone(),TextColor(CHARCOAL),
             Node { width: px(512), ..at(36,y+44) }));
     }
-    commands.spawn((ChildOf(paper),Text::new("FOREIGN OBJECT RETRIEVAL"),font.clone(),TextColor(CHARCOAL),at(24,344)));
-    commands.spawn((ChildOf(paper),Text::new("USE THE MONITOR X-RAY OR PROBE TO FIND THE SITE"),
-        small.clone(),TextColor(CHARCOAL),at(24,376)));
+    commands.spawn((ChildOf(paper),Entry::CaseTitle,Text::new(""),font.clone(),TextColor(CHARCOAL),at(24,344)));
+    commands.spawn((ChildOf(paper),Entry::Guidance,Text::new(""),
+        small.clone(),TextColor(INK),BackgroundColor(CHARCOAL),
+        Node { padding:UiRect::axes(px(8),px(4)), ..at(24,372) }));
     for (i,zone) in exam::ZONES.into_iter().enumerate() {
         let b = button(commands,paper,Choice::Zone(zone),584+i as i32*152,368,144);
         label(commands,b,zone.label());
@@ -550,7 +566,7 @@ fn spawn_clipboard(commands: &mut Commands, root: Entity, font: &TextFont, small
     commands.spawn((ChildOf(send),Entry::Send,Text::new(""),font.clone(),TextColor(INK),FocusPolicy::Pass));
 }
 
-type ClipboardState = (u64, Fees, super::chart::Decisions, [bool;3], i32, bool);
+type ClipboardState = (u64, &'static str, Fees, super::chart::Decisions, [bool;3], i32, bool);
 #[expect(clippy::too_many_arguments, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
 pub(super) fn clipboard(
     mut rig: ResMut<Rig>, mut work: ResMut<Workspace>, mut clinic: ResMut<Clinic>,
@@ -597,6 +613,9 @@ pub(super) fn clipboard(
         }
     }
     let d = draft.decisions;
+    let asked = draft.asked;
+    let blocker = work.case.op_blocker();
+    let draft = &work.case.exam;
     for (choice,state,mut bg,mut node) in &mut choices {
         let display = visible(match choice {
             Choice::Extra(2) => chart.age>=60,
@@ -611,13 +630,14 @@ pub(super) fn clipboard(
             Choice::Extra(i) => [d.extra_scan,d.reha_referral,d.over_60_joint][i],
             Choice::Send | Choice::Treat => true,
         };
-        let fill = if active || *state != Interaction::None { TEAL } else { CONTROL };
+        let blocked = matches!(choice, Choice::Send) && blocker.is_some();
+        let fill = if !blocked && (active || *state != Interaction::None) { TEAL } else { CONTROL };
         bg.set_if_neq(BackgroundColor(fill));
     }
-    let asked = draft.asked;
     if let Some(room) = route {
         if let Err(reason) = work.case.route(room) {
-            work.notice = (reason,3.);
+            // Prerequisites stay visible on the clipboard and clear immediately when corrected.
+            if blocker != Some(reason) { work.notice = (reason,3.); }
         } else if room==Room3d::Op {
             rig.pending = Some(Station::OpDoor);
         } else {
@@ -639,11 +659,18 @@ pub(super) fn clipboard(
         bill
     });
     let risk = c.risk(bill.risk);
-    let key = (work.case.record.seed, fees, d, asked, risk, paid);
+    let guidance = blocker.unwrap_or_else(|| {
+        if work.case.exam.submitted { "CHART SIGNED" }
+        else if work.case.spotted || work.case.exam.located { "VERIFY SITE AND SEND TO OP" }
+        else { work.case.guidance() }
+    });
+    let key = (work.case.record.seed, guidance, fees, d, asked, risk, paid);
     if *previous == Some(key) { return; }
     *previous = Some(key);
     for (entry,mut text) in &mut entries {
         let value = match *entry {
+            Entry::CaseTitle => work.case.def.label.into(),
+            Entry::Guidance => guidance.into(),
             Entry::Patient => format!("{} {}   /   AGE {}   /   #{}",chart.name.0,chart.name.1,chart.age,chart.id),
             Entry::Insurance => format!("INSURANCE  {}    /    VIP  {}",chart.insurance,if chart.vip { "YES" } else { "NO" }),
             Entry::Answer(i) => if asked[i] { chart.answers[i] } else { "Click to ask." }.to_owned(),
@@ -655,7 +682,8 @@ pub(super) fn clipboard(
             Entry::Risk(i) => format!("+{} SUSPICION",fees.extras[i].1),
             Entry::Total => format!("{}  {:+} ",if paid { "NET" } else { "MAX NET" },bill.net()),
             Entry::Exposure => format!("SUSPICION  +{risk}    /    AUDIT AT {}",c.risk_limit()),
-            Entry::Send => if paid { "RETURN TO OP" } else { "SEND TO OP" }.to_owned(),
+            Entry::Send => if blocker.is_some() { "SEND TO OP LOCKED" }
+                else if locked { "RETURN TO OP" } else { "SEND TO OP" }.to_owned(),
         };
         if text.0 != value { text.0 = value; }
     }
@@ -706,6 +734,7 @@ pub(super) fn update(
         if visible {
             let rect = button.rect(rig.zoomed());
             if node.left != px(rect.min.x) { node.left = px(rect.min.x); }
+            if node.width != px(rect.width()) { node.width=px(rect.width()); }
             end = end.max(rect.max.x);
         }
         visibility.set_if_neq(if visible { Visibility::Inherited } else { Visibility::Hidden });
@@ -715,7 +744,13 @@ pub(super) fn update(
     let hover = work.hover_tool.filter(|_| prep && work.notice.1==0.);
     let carrying = rig.locked() && work.bench(rig.room).held().is_some();
     let hint = if work.notice.1 > 0. { work.notice.0 }
-        else { rig.hover.map_or(work.hint, Station::label) };
+        else if rig.room==Room3d::Exam && rig.station==Station::Patient && !carrying && !rig.expanded
+            && !work.case.exam.submitted && !work.case.spotted && !work.case.exam.located { work.case.guidance() }
+        else if rig.station==Station::Overview && rig.room==Room3d::Op && work.case.plan.dressing
+            && work.case.plan.current().kind==super::procedure::Action::Seal { "SELECT PATIENT TO DRESS" }
+        else if rig.station==Station::Overview && rig.hover.is_none() && !work.case.exam.submitted && rig.room!=Room3d::Office {
+            "F6   NEXT CASE"
+        } else { rig.hover.map_or(work.hint, Station::label) };
     for (field, mut text, mut node, mut color, bg, keycap) in &mut fields {
         let value = match *field {
             Field::Station => {
@@ -724,14 +759,16 @@ pub(super) fn update(
                 if node.display!=display { node.display=display; }
                 if !show { continue; }
                 if node.left != px(end + GAP) { node.left = px(end + GAP); }
-                let room = match rig.room { Room3d::Op => "OP", Room3d::Office => "OFFICE", Room3d::Exam => "EXAM" };
-                if !text.0.starts_with(room) || !text.0.ends_with(rig.station.label()) {
+                let room = match rig.room { Room3d::Op => "OP", Room3d::Office => "OFFICE", Room3d::Exam => "EXAM", Room3d::ClinicHub => "CLINIC" };
+                if !rig.zoomed() && rig.room!=Room3d::Op {
+                    if text.0!=room {text.0=room.into();}
+                } else if !text.0.starts_with(room) || !text.0.ends_with(rig.station.label()) {
                     text.0 = format!("{room} // {}", rig.station.label());
                 }
                 continue;
             }
             Field::Turn | Field::Transfer | Field::Zoom | Field::Close | Field::Exit => {
-                let patient = rig.station == Station::Patient;
+                let patient = rig.station == Station::Patient && !(rig.room==Room3d::Op && work.case.plan.focused());
                 let (visible, verb) = match *field {
                     Field::Turn => (carrying, "TURN"),
                     Field::Transfer => (carrying, if prep { "TO PATIENT" }
@@ -804,8 +841,9 @@ pub(super) fn fps(time: Res<Time<Real>>, mode: Res<super::Mode>,
     sample.1 += time.delta_secs();
     if sample.1 >= 0.5 {
         let hz = sample.0 as f32 / sample.1;
-        let value = format!("{hz:.0} FPS / {:.1} MS", 1000. / hz);
-        if label.0.0 != value { label.0.0 = value; }
+        use std::fmt::Write;
+        label.0.0.clear();
+        let _=write!(label.0.0,"{hz:.0} FPS / {:.1} MS",1000./hz);
         *sample = (0, 0.);
     }
 }

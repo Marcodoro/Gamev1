@@ -1,6 +1,6 @@
 //! Rigid surface attachments. Positions are local metres on a socket pivot.
 use bevy::prelude::*;
-use super::{Room3d, Workspace, procedure::{Action, Shape}, patient::{PatientRoot, PatientSockets, TreatmentZone}};
+use super::{Room3d, Workspace,geometry, procedure::{Action, Shape}, patient::{PatientRoot, PatientSockets, TreatmentZone}};
 
 const MAX_MARKS_PER_PATIENT: usize = 12;
 
@@ -46,7 +46,6 @@ const WINDOW_HALF: Vec2 = Vec2::new(0.120,0.060);
 const WINDOW_PADDING: f32 = 0.012;
 const WIDTH: i32 = 160;
 const HEIGHT: i32 = 80;
-const BLUE: u32 = 0x244e66;
 const LIP: u32 = 0x356782;
 type Pixel = [u8;4];
 
@@ -57,23 +56,44 @@ const COLS: usize = 64;
 const ROWS: usize = 20;
 const CELL: f32 = 0.003;
 const AUTO_PERCENT: u32 = 90;
-const SLOT_HALF: Vec2 = Vec2::new(0.034,0.015);
-const SLOT_OFFSET: Vec2 = Vec2::new(0.,0.);
-const RIM_DEPTH: f32 = 0.0035;
+use super::seam::{Edge,SiteAnchor};
+// Align each shape's underside with the recessed bed.
+fn seat_height(shape:Shape,scale:f32)->f32 {
+    let depth=match shape {Shape::Pin=>0.003,Shape::Ring=>0.0025,Shape::Bolt=>0.005,Shape::Shard=>0.0031};
+    0.001+depth*scale
+}
 
 pub(super) struct Wash {
     opacity: [u8;COLS*ROWS],
     hits: u32,
+    eligible:[u64;ROWS],
+    total:u32,
     revision: u32,
 }
 
 impl Default for Wash {
-    fn default() -> Self { Self { opacity:[0;COLS*ROWS], hits:0, revision:0 } }
+    fn default() -> Self { Self { opacity:[0;COLS*ROWS], hits:0, eligible:[u64::MAX;ROWS], total:(COLS*ROWS) as u32, revision:0 } }
 }
 
 impl Wash {
-    pub fn coverage(&self) -> f32 { self.hits as f32/(COLS*ROWS) as f32 }
-    pub fn complete(&self) -> bool { self.hits*100>=AUTO_PERCENT*(COLS*ROWS) as u32 }
+    // Only the opening is exempt. The surface still receives the full swept brush.
+    pub fn exclude(&mut self,site:Option<SiteAnchor>) {
+        for (row,bits) in self.eligible.iter_mut().enumerate() {
+            for col in 0..COLS {
+                let p=vec2(col as f32-31.5,row as f32-9.5)*CELL;
+                let mask=(p.x/0.097).powi(4)+(p.y/0.030).powi(4);
+                if mask>1. || site.is_some_and(|s| {
+                    let local=s.plane(p)/s.profile.half;
+                    local.x.powi(4)+local.y.powi(2)<1.
+                }) {
+                    *bits &= !(1<<col);
+                    self.total-=1;
+                }
+            }
+        }
+    }
+    pub fn coverage(&self) -> f32 { self.hits as f32/self.total as f32 }
+    pub fn complete(&self) -> bool { self.hits*100>=AUTO_PERCENT*self.total }
 
     // A swept disc also covers the distance between two cursor samples.
     pub fn stamp(&mut self, a: Vec2, b: Vec2, radius: f32) {
@@ -89,7 +109,7 @@ impl Wash {
             if dist>=edge*edge {continue;}
             let alpha=((edge-dist.sqrt())*(255./(2.*CELL))).round() as u8;
             if alpha>*pixel {
-                if alpha>=128 && *pixel<128 { self.hits+=1; }
+                if alpha>=128 && *pixel<128 && self.eligible[i/COLS]&(1<<(i%COLS))!=0 { self.hits+=1; }
                 *pixel=alpha;
                 dirty=true;
             }
@@ -139,10 +159,7 @@ struct Field {
     revision: u32,
     seed: u64,
     finish: u8,
-    angle: f32,
-    strips: u16,
-    seat: Vec2,
-    size: usize,
+    dressing:bool,
 }
 
 #[derive(Resource,Default)]
@@ -158,9 +175,8 @@ impl SurfaceStainCanvas {
             let old=self.key.filter(|k| k.seed==case.record.seed).map_or(0,|k| k.finish);
             old.saturating_add((dt*1150.).ceil() as u8)
         } else {0};
-        let key = Some(Field { tone, action:if p.current().kind==Action::Verify && !case.site_known() {Action::Clean} else {p.current().kind}, revision:p.wash.revision,seed:case.record.seed,finish,
-            angle:if p.fragment {-0.5} else {p.object.angle}, strips:p.strips,
-            seat:p.object.origin(p.fragment), size:if p.fragment {0} else {p.object.size} });
+        let key = Some(Field { tone, action:p.current().kind, revision:p.wash.revision,
+            seed:case.record.seed,finish,dressing:p.dressing });
         if self.key!=key {
             self.key=key;
             self.dirty=true;
@@ -168,46 +184,26 @@ impl SurfaceStainCanvas {
     }
 
     fn pixel(&self, wash:&Wash,x:i32,y:i32) -> Pixel {
-        use super::procedure::{STRIPS,slot_center};
-        let Field { tone,action,finish,strips,seat,size,angle,.. } = self.key.unwrap();
+        let Field { tone,action,finish,dressing,.. } = self.key.unwrap();
         let dx = (x-80).abs();
         let dy = (y-40).abs();
-        let point = vec2((x-80) as f32,(y-40) as f32)*0.0015;
-        let edge = (16-x).max(x-143).max(20-y).max(y-59);
-        if edge>0 { return rgb(match edge {1..=2=>0x1d4054,3..=5=>LIP,7=>0x1e4359,_=>BLUE}); }
         match action {
-            Action::Verify|Action::Extract => {
-                let local=Vec2::from_angle(angle).rotate(point-seat-SLOT_OFFSET);
-                let half=SLOT_HALF*[0.75,0.9,1.][size];
-                let d=local.abs()-half;
-                let bevel=d.max_element().max((d.x+d.y+0.006)*std::f32::consts::FRAC_1_SQRT_2);
-                if bevel<0. {
-                    return rgb(if bevel < -RIM_DEPTH {0x685247}
-                        else if local.y<0. || local.x< -half.x+0.004 {0x493c36} else {0x99745c});
-                }
-            }
-            Action::Seal if strips==15 => {
+            Action::Seal if dressing => {
                 if (dx-56).abs()<=1 && y%8<5 || (dy-15).abs()<=1 && x%8<5 && dx<=56 {
                     return rgb(0xc8c6bc);
                 }
                 if dx<55 && dy<14 { return rgb(0x2a695b); }
-            }
-            Action::Seal if dx<60 && dy<=14 => {
-                let i = ((x-20)/30) as usize;
-                debug_assert!(i<STRIPS);
-                let d = ((point.x-slot_center(i).x).abs()/0.0015).round() as i32;
-                if d<=8 {
-                    if strips&(1<<i)!=0 { return rgb(if d>5 {0x2a695b} else {0xc8c6bc}); }
-                    if d>=7 && y%6<4 || dy>=13 && x%6<4 { return rgb(0xc8c6bc); }
-                    return rgb(0x555b56);
-                }
             }
             Action::Count if dx<56 && dy<16 => {
                 return rgb(if dy>12 || dx>50 {0x2a695b} else {0xc8c6bc});
             }
             _ => {}
         }
-        amber(tone,wash.sample(x,y).max(finish))
+        let mut pixel=amber(tone,wash.sample(x,y).max(finish));
+        let n=(x+y*WIDTH) as u32;
+        let grain=((n.wrapping_mul(0x9e3779b9)^n.wrapping_mul(0x8da6b343).rotate_left(11))>>29) as i8-4;
+        for c in &mut pixel[..3] {*c=c.saturating_add_signed(grain);}
+        pixel
     }
 }
 
@@ -217,9 +213,10 @@ pub(super) fn upload(work:Res<Workspace>,mut canvas: ResMut<SurfaceStainCanvas>,
     let Ok(mut layer) = layers.single_mut() else { return };
     let Some(mut image) = images.get_mut(&kit.image) else { return };
     let Some(data) = image.data.as_deref_mut() else { return };
-    for (i,pixel) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+    for (i,pixel) in data.as_chunks_mut::<4>().0.iter_mut().take((WIDTH*HEIGHT) as usize).enumerate() {
         *pixel = canvas.pixel(&work.case.plan.wash,i as i32%WIDTH,i as i32/WIDTH);
     }
+    geometry::mips(data,WIDTH as usize,HEIGHT as usize);
     canvas.dirty = false;
     layer.set_changed();
 }
@@ -234,28 +231,54 @@ pub(super) struct Kit {
     cube: Handle<Mesh>,
     disc: Handle<Mesh>,
     colors: [Handle<StandardMaterial>; MARKS.len()],
-    ring: Handle<Mesh>,
-    rail: Handle<StandardMaterial>,
-    shard: Handle<Mesh>,
+    props:[Handle<Mesh>;4],
+    border:Handle<Mesh>,
+    towel:Handle<Mesh>,
+    cotton:Handle<StandardMaterial>,
+    recess:Handle<Mesh>,
+    marker:Handle<Mesh>,
+    strand:Handle<Mesh>,
+    pub blade:Handle<Mesh>,
+    pub rounded:Handle<Mesh>,
+    trace:Handle<Mesh>,
+    stain:Handle<StandardMaterial>,
+    pub rail: Handle<StandardMaterial>,
+    nylon: Handle<StandardMaterial>,
+    slate: Handle<StandardMaterial>,
+    bevel: Handle<StandardMaterial>,
 }
 
 impl Kit {
     pub fn new(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>, cube: Handle<Mesh>) -> Self {
         let image = super::displays::blank_image((WIDTH as u32,HEIGHT as u32),images);
-        let fabric = materials.add(StandardMaterial { base_color_texture: Some(image.clone()),
-            perceptual_roughness: 0.92, ..default() });
+        geometry::filtered(&mut images.get_mut(&image).unwrap());
+        let weave=geometry::weave(images);
+        let fabric=materials.add(StandardMaterial {base_color_texture:Some(image.clone()),
+            perceptual_roughness:0.76,..default()});
+        let cotton=materials.add(StandardMaterial {base_color:super::lighting::CLOTH,
+            base_color_texture:Some(weave.clone()),perceptual_roughness:0.94,..default()});
+        let blue=materials.add(StandardMaterial {base_color:Color::srgb_u8(48,85,101),
+            base_color_texture:Some(weave),perceptual_roughness:0.91,..default()});
+        let rail=materials.add(StandardMaterial {base_color:Color::srgb_u8(201,211,216),
+            metallic_roughness_texture:Some(geometry::steel(images)),metallic:0.77,perceptual_roughness:0.43,..default()});
+        let stain=materials.add(StandardMaterial {base_color:Color::srgb_u8(112,46,40),
+            perceptual_roughness:0.52,..default()});
         let mut matte = |rgb: u32| materials.add(StandardMaterial {
             base_color: Color::srgb_u8((rgb>>16) as u8,(rgb>>8) as u8,rgb as u8),
             perceptual_roughness: 0.92, ..default()
         });
         Self {
-            image, fabric, window: meshes.add(Rectangle::new(WINDOW_HALF.x*2.,WINDOW_HALF.y*2.)),
-            blue: matte(BLUE), lip: matte(LIP),
-            cube,
-            disc: meshes.add(Cylinder::new(0.5,1.).mesh().resolution(10)),
+            image,fabric,window:meshes.add(geometry::skin()),
+            blue,lip:matte(LIP),cube,rail,cotton,stain,trace:meshes.add(geometry::trace()),
+            border:meshes.add(geometry::drape()),towel:meshes.add(geometry::towel()),
+            marker:meshes.add(geometry::marker()),
+            strand:meshes.add(Cylinder::new(0.5,1.).mesh().resolution(10)),
+            rounded:meshes.add(geometry::rounded()),blade:meshes.add(geometry::blade()),
+            props:[Shape::Pin,Shape::Shard,Shape::Ring,Shape::Bolt].map(|s|meshes.add(geometry::prop(s))),
+            recess:meshes.add(geometry::recess()),
+            disc: meshes.add(Cylinder::new(0.5,1.).mesh().resolution(24)),
             colors: MARKS.map(|spec| matte(spec.color)),
-            ring: meshes.add(Torus::new(0.021,0.025).mesh().major_resolution(16).minor_resolution(4)),
-            rail: matte(0xbac7c8), shard: meshes.add(Cylinder::new(0.5,1.).mesh().resolution(3)),
+            nylon:matte(0x162636),slate:matte(0x49474a),bevel:matte(0x956f5d),
         }
     }
 }
@@ -282,16 +305,14 @@ impl Layer {
             self.marks.remove(self.persistent);
         }
         self.marks.push_back(mark);
+        self.plan=None;
     }
 }
 
 fn drape(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets, plate: Entity) -> Entity {
     let fold = |commands: &mut Commands, parent: Entity, p: Vec3, size: Vec3, mat: &Handle<StandardMaterial>| {
-        let mut panel=commands.spawn((ChildOf(parent),bevy::light::NotShadowCaster,Mesh3d(kit.cube.clone()),MeshMaterial3d(mat.clone()),
+        let panel=commands.spawn((ChildOf(parent),bevy::light::NotShadowCaster,Mesh3d(kit.cube.clone()),MeshMaterial3d(mat.clone()),
             Transform::from_translation(p).with_scale(size)));
-        if mat==&kit.blue && size.y<=0.010 && size.x>0.02 && size.z>0.02 {
-            panel.insert(super::loss::DrapePanel);
-        }
         panel.id()
     };
     let t = sockets.torso;
@@ -361,58 +382,168 @@ fn drape(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets, plate: En
                 vec3(v.x*1.66,1.3*v.y,0.006),&kit.blue);
         }
     }
-    // A fixed-size fenestration never inherits the limb's nonuniform scale.
-    let (w,h) = (WINDOW_HALF.x,WINDOW_HALF.y);
-    for side in [-1.,1.] {
-        fold(commands,plate,vec3(side*(w-0.001),0.,0.),vec3(0.004,0.004,h*2.),&kit.lip);
-        fold(commands,plate,vec3(0.,0.,side*(h-0.001)),vec3(w*2.-0.006,0.004,0.004),&kit.lip);
-        fold(commands,plate,vec3(0.,-0.010,side*(h-0.002)),vec3(w*2.,0.020,0.004),&kit.blue);
+    for (mesh,mat,pose) in [(&kit.window,&kit.fabric,Transform::default()),
+        (&kit.border,&kit.blue,Transform::default()),
+        (&kit.towel,&kit.cotton,Transform::from_xyz(0.,-0.0036,-0.047))] {
+        commands.spawn((ChildOf(plate),Mesh3d(mesh.clone()),MeshMaterial3d(mat.clone()),pose,
+            bevy::light::NotShadowCaster));
     }
-    commands.spawn((ChildOf(plate),Mesh3d(kit.window.clone()),MeshMaterial3d(kit.fabric.clone()),
-        Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
-        bevy::light::NotShadowCaster));
     flap
 }
 
-pub(super) fn object_parts(commands:&mut Commands, kit:&Kit, root:Entity,
-    finding:Option<(Shape,&Handle<StandardMaterial>)>) {
-    let mut piece = |shape, mesh: &Handle<Mesh>, p, size| {
-        if finding.is_some_and(|(wanted,_)| wanted!=shape) { return; }
-        let material=finding.map_or(&kit.rail,|(_,ink)| ink);
-        let mut part=commands.spawn((ChildOf(root),bevy::light::NotShadowCaster,
-            Mesh3d(mesh.clone()),MeshMaterial3d(material.clone()),Transform::from_translation(p).with_scale(size)));
-        if finding.is_none() { part.insert((ObjectPiece(shape),Visibility::Hidden)); }
-    };
-    use Shape::*;
-    piece(Pin,&kit.cube,Vec3::ZERO,vec3(0.045,0.006,0.005));
-    piece(Pin,&kit.disc,vec3(-0.02,0.001,0.),vec3(0.012,0.009,0.012));
-    piece(Shard,&kit.shard,Vec3::ZERO,vec3(0.053,0.009,0.031));
-    // The ring sits inside the recess even at the largest object scale.
-    piece(Ring,&kit.ring,Vec3::ZERO,vec3(0.76,0.96,0.43));
-    piece(Ring,&kit.cube,vec3(0.016,0.001,0.),vec3(0.007,0.006,0.009));
-    piece(Bolt,&kit.cube,Vec3::ZERO,vec3(0.044,0.009,0.010));
-    piece(Bolt,&kit.cube,vec3(-0.017,0.,0.),vec3(0.013,0.014,0.023));
-    for x in [0.,0.008,0.016] {
-        piece(Bolt,&kit.cube,vec3(x,0.,0.),vec3(0.003,0.012,0.014));
+fn object_parts(commands:&mut Commands, kit:&Kit, root:Entity,wanted:Shape) {
+    commands.spawn((ChildOf(root),bevy::light::NotShadowCaster,
+        Mesh3d(kit.props[wanted as usize].clone()),MeshMaterial3d(kit.rail.clone()),Transform::default()));
+}
+
+#[derive(Component)]
+pub(super) struct SeamRoot;
+
+#[derive(Component,Clone,Copy)]
+pub(super) enum Part {
+    Bed,Guide,Ink,Blade,Pen,Bead(usize),Eye(Edge), Thread(usize,usize), Preview, Needle, Handle,
+}
+const LINKS:usize=6;
+pub(super) const THREAD_Y:f32=0.00295;
+
+fn bed(half:f32,width:f32)->Transform {
+    Transform::from_scale(vec3(half,1.,width))
+}
+
+pub(super) fn exam_site(commands:&mut Commands,kit:&Kit,parent:Entity,site:SiteAnchor,
+    object:super::procedure::Object,external:bool) {
+    let h=site.profile.half;
+    commands.spawn((ChildOf(parent),Mesh3d(kit.recess.clone()),MeshMaterial3d(kit.bevel.clone()),
+        bed(h.x,h.y),bevy::light::NotShadowCaster));
+    if external {
+        let root=commands.spawn((ChildOf(parent),Transform::from_xyz(0.,seat_height(object.shape,object.scale()),0.)
+            .with_scale(Vec3::splat(object.scale())),Visibility::Inherited)).id();
+        object_parts(commands,kit,root,object.shape);
     }
 }
 
-pub(super) fn mount(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets, initial: &[SurfaceMark]) {
+fn mount_seam(commands:&mut Commands,kit:&Kit,plate:Entity,site:SiteAnchor) {
+    let root=commands.spawn((ChildOf(plate),SeamRoot,site.tangent(),Visibility::Inherited)).id();
+    let mut add=|part:Part,mat:&Handle<StandardMaterial>| {
+        let mesh=match part {
+            Part::Eye(_)=>&kit.disc, Part::Bead(_)=>&kit.trace, Part::Blade=>&kit.blade,
+            Part::Bed=>&kit.recess,Part::Pen=>&kit.marker,
+            Part::Handle|Part::Thread(..)|Part::Preview|Part::Needle=>&kit.strand,
+            Part::Guide|Part::Ink=>&kit.cube,
+        };
+        commands.spawn((ChildOf(root),part,super::patient::Motion,Visibility::Hidden,Transform::default(),
+            Mesh3d(mesh.clone()),MeshMaterial3d(mat.clone()),bevy::light::NotShadowCaster));
+    };
+    add(Part::Bed,&kit.bevel);
+    add(Part::Guide,&kit.slate);
+    add(Part::Ink,&kit.nylon);
+    add(Part::Blade,&kit.rail);
+    add(Part::Pen,&kit.slate);
+    for i in 0..9 {add(Part::Bead(i),&kit.stain);}
+    for pair in 0..site.profile.pairs {
+        for side in [false,true] {add(Part::Eye(Edge{pair,side}),&kit.nylon);}
+        for i in 0..LINKS { add(Part::Thread(pair,i),&kit.nylon); }
+    }
+    add(Part::Preview,&kit.nylon);
+    add(Part::Needle,&kit.rail);
+    add(Part::Handle,&kit.slate);
+}
+
+fn link(a:Vec3,b:Vec3,r:f32)->Transform {
+    let d=b-a;
+    Transform::from_translation((a+b)*0.5)
+        .with_rotation(Quat::from_rotation_arc(Vec3::Y,d.normalize_or(Vec3::Y)))
+        .with_scale(vec3(r,d.length()+r*0.22,r))
+}
+
+pub(super) fn seam_view(work:Res<Workspace>,kit:Res<Kit>,level:Res<GoreLevel>,
+    mut parts:Query<(&Part,&mut Transform,&mut Visibility,&mut MeshMaterial3d<StandardMaterial>)>) {
+    let case=&work.case;
+    let c=&case.plan.closure;
+    let open=case.slot_open();
+    let closing=case.plan.suturing();
+    let cutting=case.plan.cutting();
+    let cut=&case.plan.incision;
+    let loss=&case.plan.loss;
+    let length=if cutting {cut.progress} else {1.};
+    let w=c.width()*length.sqrt();
+    let angle=c.site.angle;
+    let height=|p:Vec2|geometry::crown(angle.cos()*p.y-angle.sin()*p.x);
+    let h=c.site.profile.half.x;
+    let at=|p:Vec2|vec3(p.x,THREAD_Y,p.y);
+    for (&part,mut pose,mut vis,mut material) in &mut parts {
+        let next=if !open && !cutting {None} else {match part {
+            Part::Bed if length>0.001=>{
+                Some(bed(h*length,w).with_translation(Vec3::X*(length-1.)*h))
+            }
+            Part::Guide if cutting && cut.drawing()=>Some(Transform::from_xyz(cut.mark*h,0.00024,0.)
+                .with_scale(vec3(2.*h*(1.-cut.mark),0.00018,0.00058))),
+            Part::Ink if cutting && cut.mark>0.=>{
+                let len=cut.mark-cut.progress;
+                (len>0.).then(|| Transform::from_xyz((cut.mark+cut.progress-1.)*h,0.00051,0.)
+                    .with_scale(vec3(2.*h*len,0.00025,0.0011)))
+            }
+            Part::Pen if cutting && cut.drawing()=>cut.tip.map(|p|{
+                let tip=vec3(p.x,height(p)+0.0009,p.y);
+                Transform::from_translation(tip).with_rotation(Quat::from_rotation_arc(Vec3::X,vec3(0.032,0.053,0.025).normalize()))
+            }),
+            Part::Blade if cutting && !cut.drawing()=>cut.tip.map(|p|{
+                Transform::from_xyz(p.x,height(p)+if cut.dragging {0.00065}else{0.0038},p.y)
+                    .with_rotation(Quat::from_rotation_y(-0.4)*Quat::from_rotation_z(0.34)*Quat::from_rotation_x(1.05))
+            }),
+            Part::Bead(i) if *level==GoreLevel::Mild && loss.trace_end>0. && !closing=>{
+                let r=loss.beads[i];
+                let u=(i as f32+r-0.16)/9.;
+                let age=(loss.trace_end-u)*12.;
+                if age<=0. {None} else {
+                    let t=2.*u/length-1.;
+                    let x=(2.*u-1.)*h;
+                    let z=super::seam::rim_factor(t)*w*(if i%2==0 {1.} else {-1.});
+                    let size=age.min(1.)*r*r;
+                    Some(Transform::from_xyz(x,0.00269,z)
+                        .with_scale(vec3(size*0.0048,0.00055,size*0.00165)))
+                }
+            }
+            Part::Eye(e) if closing && c.armed && !c.done(e.pair)=>{
+                let active=c.selected.is_some_and(|s|s.pair==e.pair) || c.hover==Some(e);
+                let mat=if active {&kit.rail} else {&kit.nylon};
+                if material.0!=*mat {material.0=mat.clone();}
+                Some(Transform::from_translation(at(c.point(e))).with_scale(vec3(0.0035,0.00087,0.0035)))
+            }
+            Part::Thread(pair,i) if c.done(pair)=>{
+                let p=c.point(Edge{pair,side:true});
+                let arc=|k:usize| {
+                    let t=2.*k as f32/LINKS as f32-1.;
+                    let bow=1.-t*t;
+                    vec3(p.x-bow*0.0018,THREAD_Y+bow*(0.0018+p.y*0.14),p.y*t)
+                };
+                Some(link(arc(i),arc(i+1),0.00165))
+            }
+            Part::Preview if closing=>c.selected.zip(c.tip).map(|(e,p)|
+                link(at(c.point(e)),at(p)+Vec3::Y*0.003,0.001)),
+            Part::Needle if closing=>c.tip.map(|p|link(at(p),at(p)+vec3(0.010,0.009,0.005),0.0014)),
+            Part::Handle if closing=>c.tip.map(|p|link(at(p)+vec3(0.010,0.009,0.005),
+                at(p)+vec3(0.060,0.047,0.030),0.004)),
+            _=>None,
+        }};
+        vis.set_if_neq(if next.is_some(){Visibility::Inherited}else{Visibility::Hidden});
+        if let Some(t)=next {pose.set_if_neq(t);}
+    }
+}
+
+pub(super) fn mount(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets, initial: &[SurfaceMark],case:&super::cases::Case) {
     let owner = sockets.arms[0].pivot;
     let slots = std::array::from_fn(|_| commands.spawn((ChildOf(owner), SurfaceDecalSlot,
         Transform::default(), Visibility::Hidden)).id());
     let plate = commands.spawn((ChildOf(owner), Transform::default(), Visibility::Hidden)).id();
     let flap = drape(commands,kit,sockets,plate);
-    for index in 0..2 {
-        let rim=commands.spawn((ChildOf(plate), Rim(index), Visibility::Hidden, Transform::default())).id();
-        for sign in [-1.,1.] {
-            commands.spawn((ChildOf(rim),Mesh3d(kit.cube.clone()),MeshMaterial3d(kit.colors[1].clone()),
-                Transform::from_xyz(0.,RIM_DEPTH*0.35,sign*SLOT_HALF.y)
-                    .with_rotation(Quat::from_rotation_x(sign*0.4))
-                    .with_scale(vec3(2.*SLOT_HALF.x-0.01,RIM_DEPTH,0.004))));
+    mount_seam(commands,kit,plate,case.plan.closure.site);
+    if case.def.has_object() {
+        let obj=case.plan.object;
+        for index in 0..=usize::from(obj.second) {
+            let root = commands.spawn((ChildOf(plate), Seated(index), Visibility::Hidden,Transform::default())).id();
+            object_parts(commands,kit,root,if index==0 {obj.shape} else {Shape::Shard});
         }
-        let root = commands.spawn((ChildOf(plate), Seated(index), Visibility::Hidden,Transform::default())).id();
-        object_parts(commands,kit,root,None);
     }
     let mut layer = Layer { slots, marks: std::collections::VecDeque::with_capacity(MAX_MARKS_PER_PATIENT),
         persistent: 0, plan: None, plate, flap };
@@ -421,21 +552,16 @@ pub(super) fn mount(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets
     commands.entity(owner).insert(layer);
 }
 
-pub(super) const FIELD_HEIGHT: f32 = 0.015;
+// Above the 15 mm folded sleeve edge, even on a narrow arm.
+pub(super) const FIELD_HEIGHT: f32 = 0.022;
 
 #[derive(Component)]
 pub(super) struct Seated(usize);
-#[derive(Component)]
-pub(super) struct Rim(usize);
-#[derive(Component)]
-pub(super) struct ObjectPiece(Shape);
 
 #[expect(clippy::too_many_arguments, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
 pub(super) fn sync(time:Res<Time>,mut commands: Commands, mut canvas: ResMut<SurfaceStainCanvas>, kit: Res<Kit>, work: Res<Workspace>,
     patients: Query<(&PatientRoot,&PatientSockets)>, mut layers: Query<&mut Layer>,
-    mut objects: Query<(&Seated,&mut Transform,&mut Visibility)>,
-    mut rims: Query<(&Rim,&mut Transform,&mut Visibility),Without<Seated>>,
-    mut pieces: Query<(&ObjectPiece,&ChildOf,&mut Visibility),(Without<Seated>,Without<Rim>)>) {
+    mut objects: Query<(&Seated,&mut Transform,&mut Visibility)>) {
     let Some((_,sockets)) = patients.iter().find(|(root,_)| root.0==Room3d::Op) else { return };
     let Ok(mut layer) = layers.single_mut() else { return };
     let case = &work.case;
@@ -446,36 +572,21 @@ pub(super) fn sync(time:Res<Time>,mut commands: Commands, mut canvas: ResMut<Sur
     canvas.prepare(case,sockets.skin,time.delta_secs());
     for (index,mut pose,mut vis) in &mut objects {
         let second = index.0==1;
-        let present = (plan.current().kind==Action::Extract || plan.current().kind==Action::Verify && case.site_known())
+        let present = case.prop_present()
             && if second { obj.second } else { !plan.fragment };
         vis.set_if_neq(if present { Visibility::Inherited } else { Visibility::Hidden });
         if !present { continue; }
         let moving = second==plan.fragment;
         let pos = if moving { plan.position() } else { obj.fragment() };
-        let scale = if second { 0.53 } else { [0.65,0.86,1.08][obj.size] };
+        let scale = if second { 0.53 } else { obj.scale() };
         let lift = if moving { plan.grip*0.018 } else { 0. };
-        pose.set_if_neq(Transform::from_xyz(pos.x,RIM_DEPTH*0.75+lift,pos.y)
+        let seat=if second {seat_height(Shape::Shard,scale)} else {seat_height(obj.shape,scale)};
+        pose.set_if_neq(Transform::from_xyz(pos.x,seat+lift+geometry::crown(pos.y),pos.y)
             .with_rotation(Quat::from_rotation_y(if second { -0.5 } else { obj.angle }))
             .with_scale(Vec3::splat(scale)));
     }
-    for (index,mut pose,mut vis) in &mut rims {
-        let second=index.0==1;
-        let visible=second==plan.fragment && (plan.current().kind==Action::Extract || plan.current().kind==Action::Verify && case.site_known());
-        vis.set_if_neq(if visible {Visibility::Inherited} else {Visibility::Hidden});
-        if !visible {continue;}
-        let at=obj.origin(second)+SLOT_OFFSET;
-        let scale=if second {0.75} else {[0.75,0.9,1.][obj.size]};
-        pose.set_if_neq(Transform::from_xyz(at.x,0.,at.y)
-            .with_rotation(Quat::from_rotation_y(if second {-0.5} else {obj.angle}))
-            .with_scale(Vec3::splat(scale)));
-    }
     let key = (zone,show);
-    if layer.plan==Some(key) && !layer.is_changed() { return; }
-    for (piece,parent,mut vis) in &mut pieces {
-        let second = objects.get(parent.parent()).is_ok_and(|(index,_,_)| index.0==1);
-        let shape = if second { Shape::Shard } else { obj.shape };
-        vis.set_if_neq(if piece.0==shape { Visibility::Inherited } else { Visibility::Hidden });
-    }
+    if layer.plan==Some(key) { return; }
     let site = sockets.get(zone);
     commands.entity(layer.flap).insert(if show && zone==TreatmentZone::Torso {
         Visibility::Hidden

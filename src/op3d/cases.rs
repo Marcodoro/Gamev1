@@ -4,6 +4,8 @@ use super::{Room3d, Rooms, Workspace, camera::{Rig,Station}, patient::{self,Dice
     scene::TablePlacement, tools::{ToolId, ToolTier}, ui, procedure::{self,OperationStep,ProcedurePlan},
     chart::{Decisions, Fees, Invoice, Path, PatientChart}, exam::{self,Exam,Kind}};
 use TreatmentZone::*;
+use super::seam::{Opening,SiteProfile,STANDARD};
+use CaseVisibility::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Rarity { Common, Uncommon, Rare }
@@ -12,6 +14,8 @@ const POOL: [(Rarity,u32);3] = [(Rarity::Common,55),(Rarity::Uncommon,30),(Rarit
 #[derive(Clone,Copy)]
 pub(super) struct CaseDef {
     pub id: Kind,
+    pub visibility: CaseVisibility,
+    pub site: SiteProfile,
     pub label: &'static str,
     pub target_room: Room3d,
     pub scheduled: bool,
@@ -26,9 +30,14 @@ pub(super) struct CaseDef {
     pub plan_template: &'static [OperationStep],
 }
 
+impl CaseDef {
+    pub fn has_object(&self)->bool { self.visibility!=Surface }
+}
+
 const FOREIGN: CaseDef = CaseDef {
-    id: Kind::Object, label: "FOREIGN OBJECT RETRIEVAL", target_room: Room3d::Op,
-    scheduled: false, min_age: None, rarity: Rarity::Common, weight: 68, zone_pool: &exam::ZONES,
+    id: Kind::Object, label: "EXTERNAL FOREIGN OBJECT",
+    visibility: ExternalVisible, site:SiteProfile {opening:Opening::Sleeve(Vec2::new(0.048,0.023)),..STANDARD}, target_room: Room3d::Op,
+    scheduled: false, min_age: None, rarity: Rarity::Common, weight: 68, zone_pool: &[Forearm],
     severity_range: (1,3), base_payout: 100, time_budget_secs: 110., risk_weight: 1.,
     plan_template: procedure::RETRIEVAL,
 };
@@ -40,12 +49,16 @@ pub(super) const REGISTRY: &[CaseDef] = &[
     CaseDef { id: Kind::Heat, label: "MINOR HEAT SURFACE CARE", target_room: Room3d::Exam,
         weight: 0, severity_range: (1,2), base_payout: 64, time_budget_secs: 75.,
         risk_weight: 0.75, plan_template: &[], ..FOREIGN },
-    CaseDef { rarity: Rarity::Uncommon, weight: 70, severity_range: (3,4), base_payout: 118,
+    CaseDef { visibility:InternalHidden,site:STANDARD,label:"INTERNAL FOREIGN OBJECT",zone_pool:&exam::ZONES,
+        plan_template:procedure::INTERNAL,rarity: Rarity::Uncommon, weight: 70, severity_range: (3,4), base_payout: 118,
         risk_weight: 1.1, ..FOREIGN },
+    CaseDef { id:Kind::Seam,label:"SURFACE CLOSURE",visibility:Surface,site:STANDARD,
+        zone_pool:&[Torso],weight:32,base_payout:85,plan_template:procedure::SURFACE,..FOREIGN },
     CaseDef { id: Kind::Align, label: "SIMPLE SHOULDER RESET", target_room: Room3d::Exam,
         rarity: Rarity::Uncommon, weight: 0, zone_pool: &[Shoulder], severity_range: (2,3),
         base_payout: 78, time_budget_secs: 82., plan_template: &[], ..FOREIGN },
-    CaseDef { rarity: Rarity::Rare, severity_range: (4,5), base_payout: 142,
+    CaseDef { visibility:InternalHidden,site:STANDARD,label:"INTERNAL FOREIGN OBJECT",zone_pool:&exam::ZONES,
+        plan_template:procedure::INTERNAL,rarity: Rarity::Rare, severity_range: (4,5), base_payout: 142,
         time_budget_secs: 92., risk_weight: 1.25, ..FOREIGN },
 ];
 
@@ -107,19 +120,18 @@ pub(super) struct CaseRecord {
     pub suspicion: i32,
     pub purchases: i32,
     pub purchase_risk: i32,
+    pub unnecessary_scans:u8, // One bit per completed imaging method, settled with the invoice.
 }
 
-#[derive(Clone,Copy,PartialEq,Eq)]
-pub(super) enum CaseVisibility { VisibleThroughClothing, VisibleWhenExposed, RequiresImaging }
+#[derive(Clone,Copy,PartialEq,Eq,Debug)]
+pub(super) enum CaseVisibility { ExternalVisible, InternalHidden, Surface }
 pub(super) const XRAY: u8=1;
 pub(super) const PROBE: u8=2;
 pub(super) const EXTRA_SCAN: &str="UNNECESSARY SCAN   +12 €   +6 SUSPICION";
 
 pub(super) struct Case {
     pub garment: super::garment::Garment,
-    pub visibility: CaseVisibility,
     pub spotted: bool,
-    extra_scans: u8,
     pub record: CaseRecord,
     pub def: &'static CaseDef,
     pub exam: Exam,
@@ -133,10 +145,10 @@ pub(super) struct Case {
     pub scan_result: bool,
 }
 
-fn signature(seed: u64) -> (Kind,TreatmentZone,usize) {
+fn signature(seed: u64) -> (Kind,TreatmentZone,usize,Room3d) {
     let chart = PatientChart::new(seed);
     let (def,zone) = select(seed,chart.age);
-    (def.id,zone,procedure::Object::new(seed,chart.severity,def.rarity==Rarity::Rare).size)
+    (def.id,zone,procedure::Object::new(seed,chart.severity,def.rarity==Rarity::Rare).size,def.target_room)
 }
 
 fn next_seed(seed: u64) -> u64 {
@@ -149,10 +161,38 @@ fn distinct_after(seed: u64, mut next: u64, op: bool) -> u64 {
     let build = patient::quirk(seed);
     loop {
         let current = signature(next);
-        if current!=previous && (!op || current.0==Kind::Object)
+        if current!=previous && (!op || current.3==Room3d::Op)
             && patient::quirk(next)!=build && PatientChart::new(next).name!=name { return next; }
         next = next.wrapping_add(1);
     }
+}
+
+// Practice and unsigned Exam cycle between distinct playable presentations.
+pub(super) fn cycle_seed(seed:u64)->u64 {
+    let row=|n|select(n,PatientChart::new(n).age).0;
+    let current=row(seed);
+    // Each distinct playable presentation appears once, irrespective of rarity.
+    let key=|d:&CaseDef|(d.id,d.visibility);
+    let playable=REGISTRY.iter().enumerate().filter(|(i,d)|d.weight>0 && !d.plan_template.is_empty()
+        && !REGISTRY[..*i].iter().any(|r|r.weight>0 && !r.plan_template.is_empty() && key(r)==key(d)));
+    let Some((_,target))=playable.clone().chain(playable).skip_while(|(_,d)|key(d)!=key(current)).nth(1)
+        else {return next_seed(seed)};
+    seed_for(seed.wrapping_add(1),target)
+}
+
+// Keep the seat's presentation in rotation, with a different chart and appearance.
+pub(super) fn refill(seed:u64,target:&CaseDef)->u64 {
+    seed_for(seed.wrapping_add(0x9e3779b97f4a7c15),target)
+}
+
+fn seed_for(mut n:u64,target:&CaseDef)->u64 {
+    // A parked or currently ineligible row must never lock the input loop.
+    for _ in 0..1024 {
+        let def=select(n,PatientChart::new(n).age).0;
+        if def.id==target.id && def.visibility==target.visibility {return n;}
+        n=n.wrapping_add(1);
+    }
+    n
 }
 
 pub(super) fn admission(c: &crate::career::Career) -> u64 {
@@ -164,30 +204,56 @@ impl Case {
     pub fn first(seed: u64) -> Self {
         let chart = PatientChart::new(seed);
         let (def,zone) = select(seed,chart.age);
-        let object = procedure::Object::new(seed,chart.severity,def.rarity==Rarity::Rare);
-        let mut plan=ProcedurePlan::new(def.plan_template,seed,object,def.time_budget_secs,def.risk_weight);
-        let visibility=if Dice(seed^0x5236_bd91).next().is_multiple_of(3) { CaseVisibility::RequiresImaging }
-            else if zone==Torso { CaseVisibility::VisibleWhenExposed } else { CaseVisibility::VisibleThroughClothing };
-        if visibility==CaseVisibility::RequiresImaging { plan.steps[0].allow_skip=false; }
+        let mut object = procedure::Object::new(seed,chart.severity,def.rarity==Rarity::Rare);
+        // Keep both lips within the 60 mm skin window at every generated angle.
+        object.angle*=0.23;
+        object.offset.y*=0.4;
+        if def.visibility==Surface {
+            object.offset=Vec2::ZERO;
+            object.angle=0.;
+            object.second=false;
+        }
+        let mut plan=ProcedurePlan::new(def.plan_template,seed,object,def.time_budget_secs,def.risk_weight,def.site);
+        plan.wash.exclude((def.visibility!=InternalHidden).then_some(plan.closure.site));
+        let mut exam=Exam::new(seed);
+        exam.kind=def.id;
         Self {
-            garment:default(),visibility,spotted:false,extra_scans:0,
+            garment:default(),spotted:false,
             record: CaseRecord {
                 seed, chart, decisions: Decisions::default(), receipt: None, appearance_summary: String::new(),
                 case_kind: def.label, true_kind: def.id, true_zone: zone, diagnosed_kind: def.id, diagnosed_zone: zone,
-                exam_tools_used: Vec::new(), exam_skipped: true, diagnosis_correct: true, reputation: 0, suspicion: 0, purchases: 0, purchase_risk: 0,
+                exam_tools_used: Vec::new(), exam_skipped: true, diagnosis_correct: true, reputation: 0, suspicion: 0, purchases: 0, purchase_risk: 0, unnecessary_scans:0,
             },
-            def, exam: Exam::new(seed), rebuild: true, practice: false,
+            def, exam, rebuild: true, practice: false,
             rhythm: super::rhythm::Rhythm::new(seed,plan.baseline,chart.severity), plan,
             wrong_room: false, wrong_exam: false, scan: zone, scan_result: false,
         }
     }
 
-    pub fn visible(&self) -> bool {
-        match self.visibility {
-            CaseVisibility::VisibleThroughClothing => true,
-            CaseVisibility::VisibleWhenExposed => self.garment.state.exposed(),
-            CaseVisibility::RequiresImaging => false,
+    pub fn guidance(&self)->&'static str {
+        match self.def.visibility {
+            InternalHidden=>"LOCATE SITE WITH X-RAY OR PROBE",
+            Surface if !self.visible()=>"LIFT SHIRT TO INSPECT",
+            _=>"INSPECT AND CONFIRM FINDING",
         }
+    }
+
+    pub fn visible(&self) -> bool {
+        match self.def.visibility {
+            ExternalVisible => true,
+            Surface => self.garment.state.exposed(),
+            InternalHidden => false,
+        }
+    }
+
+    pub fn slot_open(&self)->bool {
+        !self.placebo() && !self.plan.dressing && !self.done() &&
+            self.plan.current().phase!=procedure::Phase::Recovery &&
+            (self.def.visibility!=InternalHidden || self.plan.accessed)
+    }
+
+    pub fn prop_present(&self)->bool {
+        self.slot_open() && self.def.has_object() && !self.plan.extracted
     }
 
     pub fn spot(&mut self) {
@@ -199,20 +265,23 @@ impl Case {
     }
 
     pub fn note_scan(&mut self,zone:TreatmentZone, method:u8) -> bool {
-        if self.done() || zone!=self.zone() {return false;}
-        self.exam.located=true;
-        if !(self.spotted || self.visible()) || self.extra_scans&method!=0 {return false;}
-        self.extra_scans|=method;
+        if self.done() || self.exam.submitted {return false;}
+        if zone==self.zone() {
+            self.exam.located=true;
+            self.exam.zone=zone;
+        }
+        if !(self.spotted || self.visible()) || self.record.unnecessary_scans&method!=0 {return false;}
+        self.record.unnecessary_scans|=method;
         true
     }
 
     pub fn scan_charges(&self,bill:&mut Invoice) {
-        let n=self.extra_scans.count_ones() as i32;
+        let n=self.record.unnecessary_scans.count_ones() as i32;
         bill.payout+=12*n;
         bill.risk+=6*n;
     }
 
-    pub fn site_known(&self) -> bool { self.plan.located || self.visible() || self.spotted }
+    pub fn site_known(&self) -> bool { self.plan.located || self.visible() || self.spotted || self.practice && self.slot_open() }
 
     pub fn practice(&mut self) {
         if self.exam.submitted { return; }
@@ -303,7 +372,14 @@ impl Case {
         }).filter(|_| (self.exam.submitted || self.practice) && !self.placebo())
     }
 
+    pub fn op_blocker(&self) -> Option<&'static str> {
+        if self.exam.submitted || self.def.visibility!=InternalHidden { return None; }
+        if !self.exam.located { return Some("! LOCATE SITE WITH X-RAY OR PROBE"); }
+        (self.exam.zone!=self.zone()).then_some("! SELECT THE IMAGED SITE")
+    }
+
     pub fn route(&mut self, room: Room3d) -> Result<(), &'static str> {
+        if room==Room3d::Op && let Some(reason)=self.op_blocker() { return Err(reason); }
         if self.def.target_room==room { return Ok(()); }
         if self.exam.submitted { return Err("CASE ALREADY SIGNED"); }
         if room==Room3d::Op {
@@ -354,16 +430,16 @@ impl Case {
 #[expect(clippy::too_many_arguments, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
 pub(super) fn prepare(
     mut commands: Commands, mut clinic: ResMut<super::Clinic>, rooms: Res<Rooms>, mut rig: ResMut<Rig>, mut work: ResMut<Workspace>,
-    kit: Res<patient::Kit>, fx: Res<super::fx::Kit>,
+    kit: Res<patient::Kit>, fx: Res<super::fx::Kit>, mut hub: ResMut<super::clinic_hub::ClinicState>,
     table: Res<TablePlacement>, old: Query<Entity, With<PatientRoot>>,
     window: Single<&Window>, mouse: Res<ButtonInput<MouseButton>>,
-    #[cfg(debug_assertions)] keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<KeyCode>>,
 ) {
     if rig.room == Room3d::Office { return; }
     let next = window.focused && mouse.just_pressed(MouseButton::Left)
         && ui::button_at(&window, &rig, &work.case) == Some(ui::Button::Next);
-    #[cfg(debug_assertions)]
-    let next = next || (window.focused && keys.just_pressed(KeyCode::KeyN));
+    let cycle=window.focused && keys.just_pressed(KeyCode::F6) && !work.case.exam.submitted;
+    let next = next || cycle || (cfg!(debug_assertions) && window.focused && !work.case.exam.submitted && keys.just_pressed(KeyCode::KeyN));
     if next {
         let signed = work.case.record.receipt.is_some();
         let previous = work.case.record.seed;
@@ -375,31 +451,39 @@ pub(super) fn prepare(
         }
         let practice = !signed && rig.room==Room3d::Op;
         if practice { seed = distinct_after(previous,seed,true); }
+        if cycle { seed=cycle_seed(previous); }
+        rig.go(Station::Overview,&table);
+        rig.bump=0.;
+        work.bench.drop_floor();
+        work.exam_bench.drop_floor();
         work.return_kit();
         work.bench.clear_patient();
         work.exam_bench.clear_patient();
         work.case = Case::first(seed);
+        if !signed && !practice { hub.replace_unsigned(seed); }
         if practice { work.practice(); }
         work.drawer.close();
-        work.notice.1 = 0.;
+        work.notice = (work.case.def.label,2.);
     }
     if !work.case.rebuild && !table.is_changed() { return; }
     let seed = work.case.record.seed;
     let a = patient::generate_appearance(seed);
     let sockets = patient::spawn_patient_rig(&mut commands, rooms.get(Room3d::Op).root,
         &kit, table.surface(), &a, &mut work.bench, Room3d::Op);
-    super::fx::mount(&mut commands, &fx, &sockets, &a.persistent_marks);
+    super::fx::mount(&mut commands, &fx, &sockets, &a.persistent_marks,&work.case);
     let exam=exam::patient(&mut commands,rooms.get(Room3d::Exam).root,&kit,&a,&mut work.exam_bench);
     let site=exam.get(work.case.zone());
-    let object=work.case.plan.object;
-    let finding=commands.spawn((ChildOf(site.pivot),super::garment::Finding,patient::Motion,Visibility::Hidden,
-        Transform::from_translation(site.local_offset+Vec3::Y*0.008)
-            .with_rotation(Quat::from_rotation_y(site.yaw+object.angle))
-            .with_scale(Vec3::splat([1.2,1.45,1.7][object.size])))).id();
-    super::fx::object_parts(&mut commands,&fx,finding,Some((object.shape,&kit.ink())));
+    let anchor=work.case.plan.closure.site;
+    if work.case.def.visibility!=InternalHidden {
+        let frame=super::garment::opening(&mut commands,&kit,&exam,site,anchor,kit.gown(&a));
+        let finding=commands.spawn((ChildOf(site.pivot),super::garment::Finding,patient::Motion,
+            Visibility::Hidden,frame)).id();
+        super::fx::exam_site(&mut commands,&fx,finding,anchor,work.case.plan.object,
+            work.case.def.has_object());
+    }
     work.case.exam.quirk = a.quirk;
     #[cfg(debug_assertions)]
-    if next && keys.just_pressed(KeyCode::KeyN) {
+    if next && !work.case.exam.submitted && keys.just_pressed(KeyCode::KeyN) {
         println!("{seed} | {} | {} | head {:?}, neck {:.3}, torso {:?}, L {:?}, R {:?}, legs {:?} | {:?}",
             a.quirk, a.appearance_summary, a.head_scale, a.neck_len, a.torso_scale,
             a.left_arm_scale, a.right_arm_scale, a.leg_scale, sockets);
@@ -412,23 +496,172 @@ pub(super) fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn example(v:CaseVisibility)->Case {
+        (0..1000).map(Case::first).find(|c|c.def.visibility==v).unwrap()
+    }
+
+    #[test]
+    fn visibility_imaging_route_and_access_are_independent() {
+        use super::super::garment::GarmentState;
+        use procedure::Action::*;
+        for v in [ExternalVisible,InternalHidden] {
+            let mut c=example(v);
+            let external=v==ExternalVisible;
+            assert_eq!(matches!(c.def.site.opening,Opening::Sleeve(_)),external);
+            for state in [GarmentState::Covered,GarmentState::Lifted(0.9),GarmentState::Removed] {
+                c.garment.state=state;
+                assert_eq!((c.visible(),c.prop_present(),c.slot_open()),(external,external,external));
+            }
+            c.spot();
+            assert_eq!(c.spotted,external);
+            assert_eq!(c.route(Room3d::Op).is_ok(),external);
+            let zone=c.zone();
+            c.exam.vitals.xray(zone);
+            for method in [XRAY,PROBE] {
+                assert_eq!(c.note_scan(zone,method),external);
+                assert!(!c.note_scan(zone,method));
+            }
+            assert_eq!(c.record.unnecessary_scans,if external {XRAY|PROBE} else {0});
+            assert_eq!(c.film().finding,Finding::Affected(c.def.id));
+            assert_eq!((c.visible(),c.prop_present(),c.slot_open()),(external,external,external));
+            assert!(c.route(Room3d::Op).is_ok());
+            c.submit();
+            c.xray(true);
+            assert_eq!(c.plan.current().kind,Clean);
+            assert_eq!(c.prop_present(),external);
+            c.plan.finish();
+            if !external {
+                assert_eq!(c.plan.current().kind,Access);
+                assert!(!c.prop_present() && !c.slot_open());
+                for _ in 0..2 {
+                    for i in 0..=24 {
+                        c.plan.access(Some(vec2((i as f32/12.-1.)*0.038,0.)),i==0,true,0.02);
+                        if c.plan.cutting() {assert!(!c.prop_present());}
+                    }
+                    c.plan.access(None,false,false,0.02);
+                }
+            }
+            assert_eq!(c.plan.current().kind,Extract);
+            assert!(c.prop_present() && c.slot_open());
+            c.plan.finish();
+            assert!(!c.prop_present() && c.slot_open());
+        }
+    }
+
+    #[test]
+    fn prepped_fields_have_no_automatic_emission_or_prop_change() {
+        for v in [ExternalVisible,InternalHidden,Surface] {
+            let mut c=example(v);
+            c.xray(true);
+            let before=(c.slot_open(),c.prop_present());
+            let mut effects=Vec::new();
+            for point in [vec2(-0.09,-0.014),vec2(0.09,-0.014),vec2(0.09,0.014),vec2(-0.09,0.014)] {
+                c.plan.tick(0.02,Some(procedure::Contact{id:ToolId::Swab,point,speed:0.1}),1,&mut effects);
+                if c.plan.wash.complete(){break;}
+            }
+            assert!(c.plan.wash.complete());
+            for i in 0..180 {
+                let held=(i<30).then_some(procedure::Contact{id:ToolId::Swab,point:Vec2::ZERO,speed:0.});
+                c.plan.tick(1./60.,held,1,&mut effects);
+                assert_eq!((c.slot_open(),c.prop_present()),before);
+                assert_eq!((c.plan.loss.value,c.plan.loss.trace_end,c.plan.errors),(0.,0.,0));
+            }
+            assert_eq!(c.plan.cutting(),v==InternalHidden);
+        }
+    }
+
+    #[test]
+    fn access_needs_two_strokes_and_can_pause_resume_and_reset() {
+        let mut c=example(InternalHidden);
+        c.xray(true);
+        c.plan.finish();
+        let point=|u:f32,z|Some(vec2((u*2.-1.)*0.038,z));
+        let dt=1./60.;
+        c.plan.access(point(1.,0.),true,true,dt);
+        assert!(c.plan.incision.hint);
+        for i in 0..=30 {c.plan.access(point(i as f32/30.,0.),i==0,true,dt);}
+        assert_eq!((c.plan.incision.mark,c.plan.incision.progress,c.plan.loss.trace_end),(1.,0.,0.));
+        assert!(!c.slot_open() && !c.prop_present());
+        c.plan.access(None,false,false,dt);
+        for i in 0..=15 {c.plan.access(point(i as f32/30.,0.),i==0,true,dt);}
+        let mid=c.plan.incision.progress;
+        assert!((0.45..0.55).contains(&mid));
+        c.plan.access(point(0.9,0.02),false,true,dt);
+        c.plan.access(point(0.3,0.),false,true,dt);
+        c.plan.access(None,false,false,dt);
+        assert_eq!(mid,c.plan.incision.progress);
+        assert_eq!(mid,c.plan.loss.trace_end);
+        assert!(!c.slot_open() && !c.prop_present() && !c.plan.incision.dragging);
+        let reset=Case::first(c.record.seed);
+        assert_eq!((reset.plan.incision.mark,reset.plan.incision.progress,reset.plan.loss.trace_end),(0.,0.,0.));
+        assert!(!reset.prop_present() && !reset.plan.focused());
+        for i in 15..=30 {
+            let last=c.plan.incision.progress;
+            c.plan.access(point(i as f32/30.,0.),i==15,true,dt);
+            assert!(last<=c.plan.incision.progress);
+            assert_eq!(c.prop_present(),c.plan.incision.progress==1.);
+        }
+        assert!(c.plan.accessed && c.prop_present());
+        assert_eq!(c.plan.current().kind,procedure::Action::Extract);
+    }
+
+    #[test]
+    fn brush_crossing_external_seat_reaches_threshold_without_moving_prop() {
+        let mut tested=0;
+        for mut c in (0..256).map(Case::first).filter(|c|c.def.visibility==ExternalVisible) {
+            c.xray(true);
+            let obj=c.plan.object;
+            let mut effects=vec![];
+            for point in [obj.offset,vec2(-0.09,-0.014),vec2(0.09,-0.014),vec2(0.09,0.014),vec2(-0.09,0.014)] {
+                c.plan.tick(0.02,Some(procedure::Contact{id:ToolId::Swab,point,speed:0.1}),1,&mut effects);
+                assert!(c.prop_present() && c.slot_open());
+                assert_eq!(c.plan.position(),obj.offset);
+                if c.plan.wash.complete(){break;}
+            }
+            assert!(c.plan.wash.coverage()>=0.9);
+            assert_eq!(c.plan.current().kind,procedure::Action::Extract);
+            tested+=1;
+        }
+        assert!(tested>50);
+    }
+
+    #[test]
+    fn case_cycle_loads_registry_templates_and_resets_contact() {
+        let mut c=example(ExternalVisible);
+        for v in [InternalHidden,Surface,ExternalVisible] {
+            c.plan.wash.stamp(Vec2::ZERO,Vec2::ZERO,0.1);
+            let s=&mut c.plan.closure;
+            s.armed=true;
+            let e=super::super::seam::Edge{pair:1,side:false};
+            s.pointer(Some(s.point(e)),true,false,0.1);
+            s.pointer(Some(s.point(e.opposite())),false,true,0.1);
+            assert_eq!(s.count(),1);
+            c=Case::first(cycle_seed(c.record.seed));
+            assert_eq!(c.def.visibility,v);
+            assert_eq!(c.plan.wash.coverage(),0.);
+            let s=&c.plan.closure;
+            assert!(!s.armed && s.selected.is_none() && s.tip.is_none() && s.count()==0);
+            assert!(c.plan.steps.iter().map(|s|s.kind).eq(c.def.plan_template.iter().map(|s|s.kind)));
+            assert_eq!(c.plan.steps.iter().any(|s|s.kind==procedure::Action::Extract),v!=Surface);
+            assert_eq!(c.plan.steps.iter().any(|s|s.kind==procedure::Action::Access),v==InternalHidden);
+        }
+    }
+
     #[test]
     fn visual_confirmation_and_scan_billing() {
-        let mut c=Case::first(123);
-        c.visibility=CaseVisibility::VisibleWhenExposed;
+        let mut c=example(Surface);
         c.spot();
         assert!(!c.spotted);
         c.garment.state=super::super::garment::GarmentState::Lifted(0.7);
         c.spot();
         assert!(c.spotted);
-        c.submit();
-        c.xray(true);
-        assert!(c.exam.vitals.scanned().is_none());
         assert!(c.note_scan(c.zone(),PROBE));
         assert!(!c.note_scan(c.zone(),PROBE));
         assert!(c.note_scan(c.zone(),XRAY));
-        let mut deep=Case::first(45);
-        deep.visibility=CaseVisibility::RequiresImaging;
+        c.submit();
+        c.xray(true);
+        assert!(c.exam.vitals.scanned().is_none());
+        let mut deep=example(InternalHidden);
         deep.spot();
         assert!(!deep.spotted && !deep.note_scan(deep.zone(),XRAY));
     }

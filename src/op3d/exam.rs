@@ -84,10 +84,10 @@ impl DiagToolId {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Kind { Align = 0, Object = 2, Heat = 3 }
+pub(super) enum Kind { Align = 0, Seam = 1, Object = 2, Heat = 3 }
 use Kind::*;
 #[cfg(test)]
-pub(super) const KINDS: [Kind; 3] = [Align, Object, Heat];
+pub(super) const KINDS: [Kind; 4] = [Align, Seam, Object, Heat];
 pub(super) const ZONES: [TreatmentZone; 3] = [Forearm, Shoulder, Torso];
 
 impl TreatmentZone {
@@ -136,7 +136,7 @@ pub(super) struct Vitals {
 
 impl Vitals {
     pub fn scanned(&self) -> Option<TreatmentZone> {
-        self.film_zone.or_else(|| self.last.map(|r| r.zone))
+        self.film_zone.or_else(|| self.last.filter(|r|!matches!(r.flag,"WAIT"|"DRIFT")).map(|r| r.zone))
     }
 
     pub fn xray_site(&self) -> Option<TreatmentZone> { self.film_zone }
@@ -163,7 +163,7 @@ pub(super) struct Exam {
     pub quirk: &'static str,
     pub vitals: Vitals,
     pub located: bool,
-    pub probe_lock: Option<TreatmentZone>,
+    pub probe_sample: Option<TreatmentZone>,
     used: Vec<(DiagToolId, ToolTier)>,
     contact: Option<(DiagToolId, TreatmentZone)>,
     steady: f32,
@@ -179,9 +179,9 @@ pub(super) struct Exam {
 impl Exam {
     pub fn new(seed: u64) -> Self {
         Self {
-            kind: Object, zone: Forearm, submitted: false, quirk: "", vitals: Vitals::default(), located: false, probe_lock: None,
+            kind: Object, zone: Forearm, submitted: false, quirk: "", vitals: Vitals::default(), located: false, probe_sample: None,
             asked: [false;3], decisions: Decisions::default(),
-            used: Vec::new(), contact: None, steady: 0., interval: 0., phase: seed as u32, pass: 0,
+            used: Vec::with_capacity(2), contact: None, steady: 0., interval: 0., phase: seed as u32, pass: 0,
             noise_time: 0., tap_cd: 0., kick: 0., age: 1.,
         }
     }
@@ -198,7 +198,7 @@ impl Exam {
 
     pub fn tick(&mut self, dt: f32, held: Option<(Tool, Vec3, f32)>, sockets: &PatientSockets,
         record: &CaseRecord, loud: bool, effects: &mut Vec<(u16, f32)>) -> &'static str {
-        self.probe_lock=None;
+        self.probe_sample=None;
         self.noise_time = if loud { 3. } else { (self.noise_time - dt).max(0.) };
         self.tap_cd = (self.tap_cd - dt).max(0.);
         self.age += dt;
@@ -246,7 +246,7 @@ impl Exam {
             };
             let r = sample((record.true_kind, record.true_zone), zone, id, noise);
             self.vitals.log(r);
-            if r.flag=="LOCATED" { self.probe_lock=Some(zone); self.located=true; }
+            if matches!(r.flag,"LOCATED"|"NORMAL") { self.probe_sample=Some(zone); }
             if entering && self.tap_cd == 0. {
                 if speed > 0.075 {
                     effects.push((1013, (speed*0.17).clamp(0.08,0.28)));

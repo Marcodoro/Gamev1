@@ -206,6 +206,7 @@ impl Canvas<'_> {
     }
 
     fn exam(&mut self, case: &Case, f: Stamp) {
+        let mut buf=[0;48];
         let chart = &case.exam.vitals;
         let last = chart.last;
         let ink = last.filter(|_| chart.xray_site().is_none()).map_or(TEAL,reading_ink);
@@ -221,18 +222,19 @@ impl Canvas<'_> {
         let film = case.film();
         let finding = match film.finding {
             Finding::Affected(Object) => "OBJECT FOUND",
+            Finding::Affected(Seam) => "OPEN SEAM",
             Finding::Normal => "SITE CLEAR",
             Finding::Resolved(_) => "RESOLVED",
             _ => "NO IMAGE",
         };
-        let result=if film.finding==Finding::NoScan { finding.to_owned() }
-            else {format!("{} / {}",film.zone.label(),finding)};
-        self.ink_label(&result,148,74,if finding=="OBJECT FOUND" { HOT } else { CHALK });
+        let result=if film.finding==Finding::NoScan { finding }
+            else {caption(&mut buf,format_args!("{} / {}",film.zone.label(),finding))};
+        self.ink_label(result,148,74,if finding=="OBJECT FOUND" { HOT } else { CHALK });
         for (i,&zone) in exam::ZONES.iter().enumerate() {
             let y = 84+i as i32*18;
             let selected = case.exam.zone==zone;
-            let label = if selected { format!("> {}",zone.label()) } else { zone.label().into() };
-            self.button(IRect::new(8,y,80,y+16),&label,false);
+            let label = if selected { caption(&mut buf,format_args!("> {}",zone.label())) } else { zone.label() };
+            self.button(IRect::new(8,y,80,y+16),label,false);
             let reading = chart.chart[i].filter(|_|chart.xray_site()!=Some(zone));
             let scanned = film.zone==zone && film.finding!=Finding::NoScan;
             let state = match reading {
@@ -248,7 +250,7 @@ impl Canvas<'_> {
             self.meter(88,y+6,12,strength,bar);
             self.ink_label(word,184,y+5,match state { 0 => [159,171,170,255], 1=>PALE, _=>bar });
         }
-        self.button(super::ui::SCAN,&format!("X-RAY   /   {}",case.exam.zone.label()),false);
+        self.button(super::ui::SCAN,caption(&mut buf,format_args!("X-RAY   /   {}",case.exam.zone.label())),false);
     }
 
     fn cart(&mut self, case: &Case, f: Stamp) {
@@ -332,7 +334,7 @@ impl Canvas<'_> {
                 Finding::Resolved(Align) => "ALIGNED",
                 Finding::Resolved(_) => "CLEAR",
                 Finding::Affected(kind) => match kind {
-                    Align => "OFFSET", Object => "OBJECT", Heat => "HEAT",
+                    Align => "OFFSET", Seam => "SEAM", Object => "OBJECT", Heat => "HEAT",
                 },
             };
             self.label(tag,131,8);
@@ -422,6 +424,7 @@ impl Canvas<'_> {
             }
             match action {
                 Heat => { self.disk((x,y),4,HOT); self.disk((x,y),2,CORE); }
+                Seam => for i in -2..=2 {self.rect(x+i*4,y-2,2,6,HOT);},
                 Object => for x in [x-5,x+5] { self.rect(x,y-7,1,15,HOT); },
                 Align => self.line((x-2,y+1),(x+2,y-3),HOT),
             }
@@ -476,7 +479,10 @@ mod tests {
             rows.insert((v.hr,v.sys,v.dia,v.o2,v.temp));
             clues.insert((case.record.true_kind as usize,case.record.true_zone as usize));
         }
-        assert_eq!(clues.len(),3);
+        let expected: std::collections::BTreeSet<_>=super::super::cases::REGISTRY.iter()
+            .filter(|d| d.weight>0 && !d.plan_template.is_empty())
+            .flat_map(|d|d.zone_pool.iter().map(|z|(d.id as usize,*z as usize))).collect();
+        assert_eq!(clues,expected);
         assert!(rows.len()>500);
     }
 }
@@ -615,7 +621,7 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clin
     for mut sign in &mut signs {
         sign.set_if_neq(if hide_sign { Visibility::Hidden } else { Visibility::Inherited });
     }
-    if rig.room==Room3d::Office { return; }
+    if matches!(rig.room, Room3d::Office|Room3d::ClinicHub) { return; }
     let case = &work.case;
     let p = &case.plan;
     let active = case.active(rig.room);
@@ -686,17 +692,31 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clin
     }
 }
 
+// The live strip and monitor redraw frequently. Keep their short labels on the stack.
+fn caption<'a>(buf:&'a mut [u8;48],args:std::fmt::Arguments<'_>)->&'a str {
+    use std::io::Write;
+    let mut dst=&mut buf[..];
+    if dst.write_fmt(args).is_err() {return "";}
+    let used=48-dst.len();
+    std::str::from_utf8(&buf[..used]).unwrap_or_default()
+}
+
 impl Canvas<'_> {
     fn strip(&mut self,work: &Workspace) {
         use super::{procedure::Action::*,ui::{SITE,AUX,PRIMARY}};
+        let mut buf=[0;48];
         let c = &work.case;
         let p = &c.plan;
         let step = p.current();
         self.rect(0,0,384,48,DARK);
-        let header = format!("{}/{} {:?}",p.index+1,p.steps.len(),step.phase).to_uppercase();
         self.ink_label("STEP",48,4,PALE);
-        self.label(&header,48,15);
-        let fill = if step.kind==Count && p.total_out>0 {
+        self.number((p.index+1) as i32,22,15);
+        self.label("/",26,15);
+        self.number(p.steps.len() as i32,36,15);
+        use super::procedure::Phase;
+        self.label(match step.phase {Phase::Prep=>"PREP",Phase::Core=>"CORE",Phase::Close=>"CLOSE",Phase::Recovery=>"RECOVERY"},62,15);
+        let fill = if p.suturing() { (p.closure.progress()*100.).round() as usize }
+        else if step.kind==Count && p.total_out>0 {
             100*p.total_out.saturating_sub(p.missing)/p.total_out
         } else { (step.progress*100.).round() as usize };
         self.rect(8,29,80,6,DIM);
@@ -706,10 +726,33 @@ impl Canvas<'_> {
             self.ink_label("!",48,37,HOT);
         }
         if step.kind==Verify {
-            self.button(SITE,&format!("SITE   {}   >",c.scan.label()),false);
+            self.button(SITE,caption(&mut buf,format_args!("SITE   {}   >",c.scan.label())),false);
             self.button(PRIMARY,if c.def.scheduled { "CHECK CHART" } else if c.site_known() && c.scan==c.zone() { "CONFIRM SITE" } else { "X-RAY AND VERIFY" },false);
+        } else if step.kind==Access {
+            let cut=&p.incision;
+            self.label(if cut.drawing() {"DRAW ALONG MARK"} else {"DRAG SCALPEL ALONG MARK"},174,10);
+            self.ink_label(if cut.hint {"RESUME AT MARK"} else if cut.drawing() {"LEFT TO RIGHT"}
+                else if cut.progress==0. {"RELEASE / START AT LEFT"} else {"FOLLOW THE LINE"},174,29,PALE);
+            self.label(if cut.drawing() {"MARKER"} else {"SCALPEL"},312,10);
+            self.number((cut.front()*100.).round() as i32,318,29);
+            self.label("%",324,29);
+        } else if p.suturing() {
+            let s=&p.closure;
+            let action=if s.complete() {"CLOSURE SET"} else if !s.armed {"SELECT CLOSURE KIT"}
+                else if s.rejected>0. {"RESET / PICK OPEN PAIR"}
+                else if s.selected.is_some() {"SELECT OPPOSITE EDGE"} else {"CLICK OR DRAG A TO B"};
+            self.label(action,168,10);
+            if p.towel_prompt() {self.button(AUX,if p.loss.soak>=100. {"SWAP SURGICAL TOWEL"} else {"USE SURGICAL TOWEL"},true);}
+            if s.armed {
+                self.label("SUTURES",294,20);
+                self.number(s.count() as i32,330,20);
+                self.label("/",335,20);
+                self.number(s.site.profile.pairs as i32,346,20);
+            } else if let Some(id)=c.quick_tool() {
+                self.button(PRIMARY,id.name(),id.tier()==ToolTier::Cheap);
+            }
         } else if step.kind==Count {
-            self.label(&format!("TOOLS OUT  {}/{}",p.missing,p.total_out),168,12);
+            self.label(caption(&mut buf,format_args!("TOOLS OUT  {}/{}",p.missing,p.total_out)),168,12);
             if let Some(id) = work.bench.outstanding().next() {
                 self.ink_label(id.name(),168,28,PALE);
                 self.button(PRIMARY,"RETURN TOOL",false);
@@ -725,7 +768,7 @@ impl Canvas<'_> {
                 let d = p.object.direction(p.fragment).y;
                 if !p.engaged() { if p.fragment { "GRIP FRAGMENT" } else { "GRIP OBJECT" } }
                 else if d < -0.21 { "PULL SLOWLY UP RIGHT" } else if d>0.21 { "PULL SLOWLY DOWN RIGHT" } else { "PULL SLOWLY RIGHT" }
-            } else { step.instruction };
+            } else if step.kind==Clean && c.prop_present() { "WASH AROUND OBJECT" } else { step.instruction };
             self.label(action,168,10);
             if let Some(id) = c.quick_tool() {
                 self.button(PRIMARY,id.name(),id.tier()==ToolTier::Cheap);
@@ -740,7 +783,7 @@ impl Canvas<'_> {
                         _ => p.warning,
                     },168,29,HOT);
                 } else if p.towel_prompt() {
-                    self.button(AUX,if p.loss.soak>=100. { "! SWAP TOWEL" } else { "! USE TOWEL" },true);
+                    self.button(AUX,if p.loss.soak>=100. { "! SWAP SURGICAL TOWEL" } else { "! USE SURGICAL TOWEL" },true);
                 } else {
                     self.ink_label(if step.kind==Extract && p.engaged() { "GRIPPED" } else { "HOLD TOOL AND DRAG" },168,29,PALE);
                 }

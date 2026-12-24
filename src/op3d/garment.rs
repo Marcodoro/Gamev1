@@ -70,6 +70,38 @@ pub(super) fn mount(commands:&mut Commands, kit:&Kit, sockets:&PatientSockets,
     piece(vec3(half.x-0.017,0.006,0.),vec3(0.028,0.003,2.*half.z),kit.linen());
 }
 
+// Extend the short sleeve with four fitted panels. The opening is a real gap
+// around the seat, independent of the animated torso panel.
+pub(super) fn opening(commands:&mut Commands,kit:&Kit,sockets:&PatientSockets,
+    site:&super::patient::Socket,anchor:super::seam::SiteAnchor,gown:Handle<StandardMaterial>)->Transform {
+    let mut frame=anchor.local(site,0.0001);
+    let super::seam::Opening::Sleeve(half)=anchor.profile.opening else {return frame};
+    let arm=sockets.arms[0].half;
+    let gap=half+Vec2::splat(0.002);
+    // Narrow Exam arms need less lateral clearance than the surgical drape.
+    let limit=(arm.z-gap.y-0.004).max(0.);
+    frame.translation.z=frame.translation.z.clamp(-limit,limit);
+    let centre=frame.translation;
+    let mut panel=|x:f32,z:f32,w:f32,d:f32,trim:bool| {
+        if w<=0. || d<=0. {return;}
+        commands.spawn((ChildOf(site.pivot),Mesh3d(kit.cube.clone()),
+            MeshMaterial3d(if trim {kit.ink()} else {gown.clone()}),bevy::light::NotShadowCaster,
+            Transform::from_xyz(x,arm.y+if trim {0.005} else {0.002},z)
+                .with_scale(vec3(w,if trim {0.002} else {0.004},d))));
+    };
+    for side in [-1.,1.] {
+        let end=if side<0. {-arm.x*0.24} else {arm.x*0.75};
+        let edge=centre.x+gap.x*side;
+        panel((end+edge)*0.5,0.,(end-edge).abs(),2.*arm.z,false);
+        let edge=centre.z+gap.y*side;
+        let outer=side*arm.z;
+        panel(centre.x,(edge+outer)*0.5,2.*gap.x,(outer-edge).abs(),false);
+        panel(centre.x+side*(gap.x+0.001),centre.z,0.003,2.*gap.y,true);
+        panel(centre.x,edge+side*0.001,2.*gap.x,0.003,true);
+    }
+    frame
+}
+
 pub(super) fn animate(time:Res<Time>, rig:Res<Rig>, mut work:ResMut<Workspace>,
     mut shirts:Query<(&Shirt,&mut Transform)>, mut finds:Query<&mut Visibility,With<Finding>>) {
     if rig.room!=Room3d::Exam {return;}

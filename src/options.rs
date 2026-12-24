@@ -2,7 +2,46 @@ use crate::{game::Game, pixel::*, props, table::Task};
 use bevy::math::{Vec2, vec2};
 use std::{fs, path::Path};
 
-pub(crate) const DEFAULT_360P: bool = true;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SceneResolution {
+    #[default]
+    Native,
+    P360,
+    P270,
+}
+
+impl SceneResolution {
+    pub fn next(self) -> Self {
+        match self { Self::Native => Self::P360, Self::P360 => Self::P270, Self::P270 => Self::Native }
+    }
+
+    fn from_setting(value: Option<&str>) -> Self {
+        // Upgrade the old default high preset ("360") to native. Keep explicit low presets.
+        match value {
+            Some("270") => Self::P270,
+            Some("360p") => Self::P360,
+            _ => Self::Native,
+        }
+    }
+
+    fn setting(self) -> &'static str {
+        match self { Self::Native => "native", Self::P360 => "360p", Self::P270 => "270" }
+    }
+}
+
+#[test]
+fn scene_resolution_upgrades_the_old_high_preset_and_round_trips() {
+    use SceneResolution::*;
+    assert_eq!(SceneResolution::from_setting(Some("360")), Native);
+    assert_eq!(SceneResolution::from_setting(Some("270")), P270);
+    assert_eq!(SceneResolution::from_setting(None), Native);
+    let mut preset = Native;
+    for expected in [P360, P270, Native] {
+        preset = preset.next();
+        assert_eq!(preset, expected);
+        assert_eq!(SceneResolution::from_setting(Some(preset.setting())), preset);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Prefs {
@@ -10,7 +49,7 @@ pub struct Prefs {
     pub fullscreen: bool,
     pub guides: bool,
     pub zoom: bool,
-    pub res_360: bool,
+    pub resolution: SceneResolution,
 }
 impl Default for Prefs {
     fn default() -> Self {
@@ -19,7 +58,7 @@ impl Default for Prefs {
             fullscreen: false,
             guides: true,
             zoom: false,
-            res_360: DEFAULT_360P,
+            resolution: SceneResolution::default(),
         }
     }
 }
@@ -48,11 +87,7 @@ impl Prefs {
                 fullscreen: f == "1",
                 guides: g == "1",
                 zoom: z == "1",
-                res_360: match words.next() {
-                    Some("270") => false,
-                    Some("360") => true,
-                    _ => DEFAULT_360P,
-                },
+                resolution: SceneResolution::from_setting(words.next()),
             },
             _ => Self::default(),
         }
@@ -64,7 +99,7 @@ impl Prefs {
                 format!(
                     "SK1 {} {} {} {} {}\n",
                     self.volume, self.fullscreen as u8, self.guides as u8, self.zoom as u8,
-                    if self.res_360 { 360 } else { 270 }
+                    self.resolution.setting()
                 ),
             )
             .is_ok()

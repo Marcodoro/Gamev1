@@ -36,12 +36,12 @@ struct RoomLightingProfile {
 }
 
 // Move the overhead pool with the work surface. Wall bounces stay room-local.
-const OP_KEY_INTENSITY: f32 = 46_000.;
+const OP_KEY_INTENSITY: f32 = 42_500.;
 pub(super) const CLOTH: Color = Color::srgb_u8(198,196,186);
 const PROFILES: &[RoomLightingProfile] = &[
     RoomLightingProfile {
         room: Room3d::Op,
-        ambient_color: COOL, ambient_brightness: 345.,
+        ambient_color: COOL, ambient_brightness: 375.,
         table_focus_offset: Vec3::ZERO, clear_color: Color::srgb_u8(32,40,44),
         key_spot: KeySpot {
             local_pos: Vec3::new(-0.26,2.38,0.44), look_at: Vec3::new(0.06,0.91,0.03),
@@ -51,6 +51,20 @@ const PROFILES: &[RoomLightingProfile] = &[
         fill_lights: &[
             Fill { local_pos: Vec3::new(-1.32,1.94,1.21), color: COOL, intensity: 17_000., range: 3.45 },
             Fill { local_pos: Vec3::new(1.31,1.97,-0.87), color: COOL, intensity: 18_500., range: 3.65 },
+        ],
+    },
+    RoomLightingProfile {
+        room: Room3d::ClinicHub,
+        ambient_color: COOL, ambient_brightness: 410.,
+        table_focus_offset: Vec3::ZERO, clear_color: super::CHARCOAL,
+        key_spot: KeySpot {
+            local_pos: Vec3::new(-3.,9.,3.), look_at: Vec3::ZERO,
+            color: WARM, intensity: 1_940_000., range: 19.,
+            inner_angle: 0.39, outer_angle: 1.02, shadows_enabled: true, shadow_bias: 0.003,
+        },
+        fill_lights: &[
+            Fill { local_pos: Vec3::new(1.,4.,-2.), color: COOL, intensity: 150_000., range: 7.5 },
+            Fill { local_pos: Vec3::new(-2.,3.,3.), color: WARM, intensity: 82_000., range: 6. },
         ],
     },
     RoomLightingProfile {
@@ -141,7 +155,7 @@ mod tests {
     use super::*;
     #[test]
     fn one_key_and_bounded_fills_in_each_room() {
-        for room in [Room3d::Office,Room3d::Exam,Room3d::Op] {
+        for room in [Room3d::Office,Room3d::Exam,Room3d::Op,Room3d::ClinicHub] {
             let p = profile(room);
             assert_eq!(PROFILES.iter().filter(|p| p.room==room).count(),1);
             let k = &p.key_spot;

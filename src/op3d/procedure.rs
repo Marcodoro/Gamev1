@@ -3,16 +3,18 @@
 use bevy::prelude::*;
 use super::{patient::Dice, tools::{ToolId::{self,*}, ToolTier}};
 use super::loss::Loss;
+use super::seam::{AccessMode,Incision};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Phase { Prep, Core, Close, Recovery }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Action { Verify, Clean, Extract, Seal, Count }
+pub(super) enum Action { Verify, Clean, Access, Extract, Seal, Count }
 
 #[derive(Clone, Copy)]
 pub(super) struct OperationStep {
     pub phase: Phase,
     pub kind: Action,
+    pub access_mode: AccessMode,
     pub label: &'static str,
     pub instruction: &'static str,
     pub required_tool: Option<ToolId>,
@@ -31,17 +33,24 @@ use Phase::*;
 const fn step(phase: Phase, kind: Action, label: &'static str, instruction: &'static str,
     tools: Option<(ToolId,Option<ToolId>)>, tolerance: f32, allow_skip: bool) -> OperationStep {
     let (required_tool,alternate) = match tools { Some((id,alt)) => (Some(id),alt), None => (None,None) };
-    OperationStep { phase, kind, label, instruction, required_tool, alternate, tolerance, allow_skip,
+    OperationStep { access_mode:AccessMode::None, phase, kind, label, instruction, required_tool, alternate, tolerance, allow_skip,
         progress: 0., skipped: false, completed: false, mistakes: 0, time_penalty: 0. }
 }
 
-pub(super) const RETRIEVAL: &[OperationStep] = &[
-    step(Prep,Verify,"CHECK AND PREP","X-RAY THE CHART SITE / CHECK KIT",None,0.,true),
-    step(Prep,Clean,"DISINFECT","SWEEP UNTOUCHED AREAS",Some((Swab,Some(Wipe))),0.038,true),
-    step(Core,Extract,"LOCATE AND EXTRACT","GRIP OBJECT / PULL SLOWLY",Some((Forceps,Some(Pliers))),0.035,false),
-    step(Close,Seal,"CLOSE AND DRESS","FILL THE DASHED SLOTS",Some((Strip,Some(Tape))),0.038,false),
-    step(Recovery,Count,"TOOL COUNT","RETURN TOOLS / LET VITALS SETTLE",None,0.,false),
+const CHECK: OperationStep=step(Prep,Verify,"CHECK AND PREP","CHECK SITE AND KIT",None,0.,true);
+const WASH: OperationStep=step(Prep,Clean,"DISINFECT","SWEEP UNTOUCHED AREAS",Some((Swab,Some(Wipe))),0.038,true);
+const OPEN: OperationStep=OperationStep {access_mode:AccessMode::ScalpelIncision,
+    ..step(Core,Access,"ACCESS SITE","DRAW ALONG MARK",None,0.,false)};
+const REMOVE: OperationStep=step(Core,Extract,"LOCATE AND EXTRACT","GRIP OBJECT / PULL SLOWLY",Some((Forceps,Some(Pliers))),0.035,false);
+const SUTURE: OperationStep=step(Close,Seal,"CLOSE AND DRESS","SELECT EDGE A",Some((Strip,Some(Tape))),0.,false);
+const RETURN: OperationStep=step(Recovery,Count,"TOOL COUNT","RETURN TOOLS / LET VITALS SETTLE",None,0.,false);
+
+pub(super) const RETRIEVAL: &[OperationStep] = &[CHECK,WASH,REMOVE,SUTURE,RETURN];
+pub(super) const INTERNAL: &[OperationStep] = &[
+    OperationStep {allow_skip:false,..CHECK},WASH,OPEN,REMOVE,SUTURE,RETURN,
 ];
+pub(super) const SURFACE: &[OperationStep] = &[CHECK,WASH,SUTURE,RETURN];
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Shape { Pin, Shard, Ring, Bolt }
 
@@ -66,6 +75,7 @@ impl Object {
         Self { shape,size,offset,angle,tightness,second: (rare || severity>=4) && rng.next()%100<48 }
     }
 
+    pub fn scale(self)->f32 { [0.85,1.,1.08][self.size] }
     pub fn fragment(self) -> Vec2 {
         vec2(if self.offset.x>=0. { -0.058 } else { 0.058 },-0.009)
     }
@@ -84,13 +94,8 @@ pub(super) struct Contact {
 }
 
 const EXTRACT_DISTANCE: f32 = 0.067;
-pub(super) const STRIPS: usize = 4;
-pub(super) const FIELD_HALF: f32 = 0.09;
-
-// Rendering and swept contact share the same centres in the socket plane.
-pub(super) fn slot_center(i: usize) -> Vec2 {
-    vec2(FIELD_HALF * (2.*(i as f32+0.5)/STRIPS as f32-1.),0.)
-}
+#[cfg(test)]
+const FIELD_HALF: f32 = 0.09;
 const STALL_SECS: f32 = 0.48;
 const PENALTY_SECS: f32 = 3.;
 
@@ -99,9 +104,12 @@ pub(super) struct ProcedurePlan {
     pub index: usize,
     pub object: Object,
     pub fragment: bool,
+    pub accessed: bool,
+    pub incision: Incision,
+    pub extracted: bool,
     pub dressing: bool,
     pub wash: super::fx::Wash,
-    pub strips: u16,
+    pub closure: super::seam::Closure,
     previous: Option<Vec2>,
     pub total_out: usize,
     pub located: bool,
@@ -138,14 +146,16 @@ pub(super) struct ProcedurePlan {
 }
 
 impl ProcedurePlan {
-    pub fn new(template: &[OperationStep], seed: u64, object: Object, budget: f32, risk: f32) -> Self {
+    pub fn new(template: &[OperationStep], seed: u64, object: Object, budget: f32, risk: f32, site:super::seam::SiteProfile) -> Self {
         let mut dice = Dice(seed ^ 0x7d8f_d615);
         let baseline = (64+dice.next()%21) as f32;
         let reserve = (95+dice.next()%6) as f32;
         Self {
-            steps: template.to_vec(), index: 0, object, fragment: false, dressing: false, wash: super::fx::Wash::default(), strips: 0, previous: None, total_out: 0, located: false,
+            steps: template.to_vec(), index: 0, object, fragment: false, accessed:false, incision:Incision::default(), extracted:false, dressing: false, wash: super::fx::Wash::default(),
+            closure: super::seam::Closure::new(super::seam::SiteAnchor::new(site,object)),
+            previous: None, total_out: 0, located: false,
             elapsed: 0., budget: budget + (dice.next()%25) as f32-12., stress: 0., stability: reserve,
-            loss: Loss::new(seed), pulse: baseline, baseline, used: Vec::new(),
+            loss: Loss::new(seed), pulse: baseline, baseline, used: Vec::with_capacity(super::tools::CATALOG.len()),
             missing: 0, flagged: false, warning: "", delay: 0., errors: 0, critical: false,
             grip: 0., next_slip: 0., offset: 0., progress_error: 0., samples: 0., seed, risk, reserve, cooldown: 0.,
             pass: 0, engaged: false, wrong: None, last: None, hold: 0., speed: 0., noise: 0.,
@@ -162,6 +172,25 @@ impl ProcedurePlan {
         step
     }
 
+    pub fn suturing(&self)->bool { self.current().kind==Seal && !self.dressing }
+    pub fn cutting(&self)->bool {self.current().access_mode==AccessMode::ScalpelIncision}
+    pub fn focused(&self)->bool {self.cutting() || self.suturing()}
+    pub fn access(&mut self,point:Option<Vec2>,press:bool,down:bool,dt:f32) {
+        if !self.cutting() || !self.located { return; }
+        let old=self.incision.progress;
+        self.incision.drag(self.closure.site.profile.half.x,point,press,down,dt);
+        self.steps[self.index].progress=(self.incision.mark+self.incision.progress)*0.5;
+        if self.incision.progress>old {self.loss.trace(self.incision.progress);}
+        if self.incision.progress>=1. {self.finish();}
+    }
+    pub fn equip(&mut self,id:ToolId) {
+        let step=self.current();
+        if self.suturing() && [step.required_tool,step.alternate].contains(&Some(id)) {
+            if !self.used.contains(&id) { self.used.push(id); }
+            self.closure.armed=true;
+        }
+    }
+
     pub fn done(&self) -> bool { self.index==self.steps.len() }
     pub fn skip(&mut self) -> bool {
         let step = self.current();
@@ -176,6 +205,8 @@ impl ProcedurePlan {
     pub fn finish(&mut self) {
         let Some(step) = self.steps.get_mut(self.index) else { return };
         if !step.skipped {
+            self.accessed |= step.kind==Access;
+            self.extracted |= step.kind==Extract;
             step.completed = true;
             step.progress = 1.;
             self.stress = (self.stress-6.).max(0.);
@@ -231,7 +262,7 @@ impl ProcedurePlan {
         self.cooldown = STALL_SECS;
         self.noise = 2.4;
         if matches!(step.kind,Extract|Seal) {
-            self.loss.impact(self.speed,self.pressure(),self.pulse);
+            self.loss.impact(self.speed);
         }
         self.reset_grip();
     }
@@ -306,7 +337,7 @@ impl ProcedurePlan {
         let rel = id.reliability();
         let tol = step.tolerance * (1.-self.loss.value*0.003)
             * if step.kind==Extract && self.located { 1.18 } else { 1. };
-        let sweep = step.kind==Clean || step.kind==Seal && !self.dressing;
+        let sweep = step.kind==Clean;
         let start = if step.kind==Extract { self.position() } else { Vec2::ZERO };
         let over_pad = point.x.abs()<=0.092 && point.y.abs()<=0.047;
         if !self.engaged {
@@ -362,19 +393,6 @@ impl ProcedurePlan {
             self.wash.stamp(from,point,radius);
             fraction=self.wash.coverage();
             error=((point.y.abs()-0.026).max(0.)/0.026).min(1.);
-        } else if sweep {
-            let mask = &mut self.strips;
-            let a = self.previous.replace(point).unwrap_or(point);
-            let d = point-a;
-            let reach = tol * 0.92;
-            for i in 0..STRIPS {
-                let centre = slot_center(i);
-                let t = (d.dot(centre-a)/d.length_squared().max(1e-8)).clamp(0.,1.);
-                let delta = (a+t*d-centre).abs();
-                if delta.x<=reach && delta.y<=reach+0.008 { *mask |= 1<<i; }
-            }
-            error = point.y.abs()/0.052;
-            fraction = mask.count_ones() as f32/STRIPS as f32 * 0.5;
         } else {
             error = point.length()/0.095;
             if !over_pad || speed>0.55 { self.engaged = false; return; }
@@ -388,12 +406,6 @@ impl ProcedurePlan {
             self.steps[self.index].progress = 0.5;
             self.reset_grip();
             self.warning = "SECOND FRAGMENT";
-        } else if step.kind==Seal && !self.dressing && fraction>=0.495 {
-            self.dressing = true;
-            self.steps[self.index].progress = 0.5;
-            self.reset_grip();
-            self.warning = "SEAL SET / CHANGE TOOL";
-            self.wrong = Some(id);
         } else if fraction>=0.99 || step.kind==Clean && self.wash.complete() {
             self.wrong = Some(id);
             self.finish();
@@ -413,22 +425,30 @@ impl ProcedurePlan {
         let index = self.index;
         let step = self.current();
         let before = self.errors;
-        if step.kind!=Count { self.contact(dt,held); }
+        if self.suturing() {
+            if self.closure.advance(dt) {
+                self.dressing=true;
+                self.reset_grip();
+                self.warning="SEAL SET / CHANGE TOOL";
+            }
+            self.steps[self.index].progress=self.closure.progress()*0.5;
+        } else if !matches!(step.kind,Count|Access) { self.contact(dt,held); }
         if before!=self.errors { effects.push((1015,0.40)); }
         if index!=self.index { effects.push((1016,0.42)); }
         let recovery = step.phase==Recovery;
         if self.current().kind==Count {
             self.total_out = self.total_out.max(missing).max(self.used.len());
         }
-        let active = self.engaged && self.cooldown<=0. && held.is_some();
+        let active = self.engaged && self.cooldown<=0. && held.is_some()
+            || self.suturing() && self.closure.complete();
         let late = (self.strain()-65.).max(0.);
         let idle = if recovery && missing==0 { 0. } else { (late*0.52).min(50.) };
         let target = idle + if recovery && missing>0 { 12. } else { 0. };
         self.stress += (target-self.stress)*(1.-(-dt*if recovery {0.95} else if active {0.52} else {0.27}).exp());
         self.stress = self.stress.clamp(0.,100.);
-        let open = matches!(step.kind,Extract|Seal);
+        let open = (self.loss.trace_end>0. || self.loss.value>0.) && matches!(step.kind,Access|Extract|Seal);
         self.loss.advance(dt, open,active, recovery,self.stress,self.stability,
-            self.accuracy(),self.pressure(),self.pulse, self.speed);
+            self.accuracy());
         self.critical |= self.loss.value>=85.;
         let target = self.baseline + self.stress*0.63 + self.loss.value*0.58;
         self.pulse += (target-self.pulse)*(1.-(-dt*2.7).exp());
@@ -445,7 +465,7 @@ impl ProcedurePlan {
 mod tests {
     use super::*;
     fn plan(template: &[OperationStep]) -> ProcedurePlan {
-        ProcedurePlan::new(template,81,Object::new(81,5,true),90.,1.)
+        ProcedurePlan::new(template,81,Object::new(81,5,true),90.,1.,super::super::seam::STANDARD)
     }
     fn pass(p: &mut ProcedurePlan, id: ToolId, from: Vec2, to: Vec2) {
         let start = p.index;
@@ -455,6 +475,18 @@ mod tests {
             if p.index!=start { break; }
         }
         p.tick(1./60.,None,0,&mut vec![]);
+    }
+
+    fn stitch(p:&mut ProcedurePlan) {
+        p.equip(Strip);
+        for pair in 0..p.closure.site.profile.pairs {
+            let a=super::super::seam::Edge{pair,side:false};
+            let c=&mut p.closure;
+            c.pointer(Some(c.point(a)),true,false,0.01);
+            c.pointer(Some(c.point(a.opposite())),false,true,0.01);
+        }
+        for _ in 0..9 {p.tick(0.1,None,1,&mut vec![]);}
+        assert!(p.dressing);
     }
 
     #[test]
@@ -495,7 +527,7 @@ mod tests {
             assert!(p.fragment);
         }
         assert_eq!(p.current().kind,Seal);
-        pass(&mut p,Strip,start,-start);
+        stitch(&mut p);
         assert_eq!(p.current().required_tool,Some(Dressing));
         pass(&mut p,Dressing,Vec2::ZERO,Vec2::ZERO);
         assert_eq!(p.current().kind,Count);
@@ -526,18 +558,14 @@ mod tests {
     fn fast_reverse_pass_and_off_centre_dressing_snap() {
         let mut p = plan(RETRIEVAL);
         p.finish();
-        for id in [Swab,Strip] {
-            for x in [0.09,-0.09] {
-                p.tick(0.05,Some(Contact { id,point:vec2(x,0.004),speed:1.5 }),2,&mut vec![]);
-            }
-            if id==Swab {
-                assert!(!p.wash.complete());
-                pass(&mut p,Swab,vec2(-0.09,-0.015),vec2(0.09,-0.015));
-                assert!(p.wash.complete());
-                p.finish();
-            }
+        for x in [0.09,-0.09] {
+            p.tick(0.05,Some(Contact { id:Swab,point:vec2(x,0.004),speed:1.5 }),2,&mut vec![]);
         }
-        assert_eq!(p.strips,15);
+        assert!(!p.wash.complete());
+        pass(&mut p,Swab,vec2(-0.09,-0.015),vec2(0.09,-0.015));
+        assert!(p.wash.complete());
+        p.finish();
+        stitch(&mut p);
         let edge=vec2(0.072,0.027);
         pass(&mut p,Dressing,edge,edge);
         assert_eq!(p.current().kind,Count);

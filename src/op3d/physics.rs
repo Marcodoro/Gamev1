@@ -334,12 +334,6 @@ impl Bench {
         self.patient.top.y + height + half.y + 0.015
     }
 
-    pub fn drape_height(&self, point: Vec3) -> Option<f32> {
-        let local = Quat::from_rotation_y(-self.patient.yaw) * (point-self.patient.top);
-        self.support.iter().filter(|(center,h,_)| (local-*center).xz().abs().cmple(h.xz()).all())
-            .map(|(center,h,_)| self.patient.top.y+center.y+h.y+0.013).max_by(f32::total_cmp)
-    }
-
     pub fn clear_patient(&mut self) {
         self.release();
         if self.items.iter().any(|i| i.patient) { self.restock(); }

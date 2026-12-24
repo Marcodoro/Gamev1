@@ -8,6 +8,7 @@ pub(super) enum Room3d {
     Op,
     Office,
     Exam,
+    ClinicHub,
 }
 
 pub(super) struct Room {
@@ -17,13 +18,13 @@ pub(super) struct Room {
 
 #[derive(Resource)]
 pub(super) struct Rooms {
-    rooms: [Room; 3],
+    rooms: [Room; 4],
     pub current: Option<Room3d>,
 }
 
 impl Rooms {
     pub fn spawn(commands: &mut Commands) -> Self {
-        let rooms = [Room3d::Op, Room3d::Office, Room3d::Exam].map(|kind| {
+        let rooms = [Room3d::Op, Room3d::Office, Room3d::Exam, Room3d::ClinicHub].map(|kind| {
             let root = commands.spawn((Transform::default(), Visibility::Hidden)).id();
             Room { kind, root }
         });

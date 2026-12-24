@@ -63,6 +63,7 @@ impl Station {
 impl Room3d {
     fn view(self, station: Station, table: &TablePlacement) -> View {
         let (eye, focus, degrees) = match (self, station) {
+            (Self::ClinicHub, _) => (vec3(5.4,12.8,15.4),Vec3::Y*0.42,30.),
             (Self::Exam, _) => super::exam::view(station),
             (Self::Office, _) => (Vec3::new(0., 1.74, 5.2), Vec3::Y * 1.04, 25.5_f32),
             (Self::Op, Station::PrepTable) => (PREP + Vec3::new(-0.32, 2.015, 0.802), PREP + vec3(-0.20,0.895,0.012), 38.),
@@ -147,6 +148,7 @@ pub(super) struct Rig {
     anchor: TreatmentZone,
     bias: Vec3,
     close_view: Option<View>,
+    closure: bool,
 }
 
 impl Default for Rig {
@@ -159,7 +161,7 @@ impl Default for Rig {
             elapsed: GLIDE,
             hover: None,
             bump: 0., zoom: 0., expanded: false, goal: 0., anchor: TreatmentZone::Forearm,
-            bias: Vec3::ZERO, close_view: None,
+            bias: Vec3::ZERO, close_view: None, closure:false,
         }
     }
 }
@@ -235,10 +237,33 @@ impl Rig {
         view
     }
 
+    fn frame_closure(&mut self,table:&TablePlacement,focus:Vec3,eye:Vec3,fov:f32)->View {
+        if !self.closure {
+            self.start=self.close_view.unwrap_or_else(||self.start.glide(self.room.view(self.station,table),self.elapsed));
+            self.closure=true;
+            self.elapsed=0.;
+            self.bump=0.;
+        }
+        let target=View{eye:focus+eye,focus,half_height:eye.length()*(0.5*fov.to_radians()).tan()};
+        let view=self.start.glide(target,self.elapsed);
+        self.close_view=Some(view);
+        view
+    }
+
+    pub fn after_access(&mut self) {
+        if let Some(view)=self.close_view.take() { self.start=view; }
+        self.closure=false;
+        self.elapsed=0.;
+        self.bias=Vec3::ZERO;
+        self.goal=CLOSE;
+        self.zoom=CLOSE;
+    }
+
     pub fn go(&mut self, station: Station, table: &TablePlacement) {
         if self.station != station {
             self.start = self.close_view.take().unwrap_or_else(||
                 self.start.glide(self.room.view(self.station, table), self.elapsed));
+            self.closure=false;
             self.zoom = 0.;
             self.goal = 0.;
             self.expanded = false;
@@ -265,6 +290,7 @@ impl Room3d {
         static EXAM: LazyLock<[(Station, Aabb3d); 6]> = LazyLock::new(super::exam::stations);
         let cast = RayCast3d::from_ray(ray, 30.);
         let stations: &[_] = match self {
+            Self::ClinicHub => return None,
             Self::Office => OFFICE.as_slice(),
             Self::Exam => EXAM.as_slice(),
             Self::Op => table.stations.get_or_init(|| [
@@ -306,7 +332,7 @@ pub(super) fn navigate(
         bench.drop_floor();
     }
 
-    if mode.menu == ui::MenuState::Hidden && !mode.is_changed() && window.focused {
+    if rig.room!=Room3d::ClinicHub && mode.menu == ui::MenuState::Hidden && !mode.is_changed() && window.focused {
         #[cfg(debug_assertions)]
         for (key, station) in [
             (KeyCode::Digit1, Station::Overview),
@@ -355,16 +381,27 @@ pub(super) fn navigate(
 
     rig.elapsed = (rig.elapsed + time.delta_secs()).min(GLIDE);
     let mut view = rig.start.glide(rig.room.view(rig.station, &table), rig.elapsed);
-    if rig.station == Station::Patient && rig.locked()
+    let held = bench.held().is_some();
+    if rig.room==Room3d::Op && rig.station==Station::Patient && work.case.plan.focused()
+        && let Some((_,sites))=sockets.iter().find(|(root,_)|root.0==rig.room) {
+        let s=sites.get(work.case.zone());
+        let anchor=work.case.plan.closure.site;
+        let rotation=Quat::from_rotation_y(table.surface().yaw+s.yaw);
+        let focus=s.world_pos+rotation*anchor.frame().translation+Vec3::Y*super::fx::FIELD_HEIGHT;
+        view=rig.frame_closure(&table,focus,rotation*anchor.profile.eye,anchor.profile.fov);
+    } else if rig.station == Station::Patient && (rig.locked() || rig.zoom==CLOSE)
         && let Some((_, sites)) = sockets.iter().find(|(root,_)| root.0 == rig.room)
     {
         let wheel = scroll.filter(|_| window.focused).map_or(0., |s| match s.unit {
             MouseScrollUnit::Line => s.delta.y, MouseScrollUnit::Pixel => s.delta.y / 100.,
         });
         let snap = window.focused && keys.just_pressed(KeyCode::KeyZ);
-        let held = bench.held().is_some();
         let ray = if held || snap || wheel != 0. { cursor_ray(&window, lens, global) } else { None };
-        view = rig.inspect(view, sites, work.case.zone(), ray, wheel, snap, held, time.delta_secs());
+        let full=rig.room.view(Station::Patient,&table);
+        let locked=rig.locked();
+        let target=rig.inspect(full,sites,work.case.zone(),ray,if locked{wheel}else{0.},locked && snap,held,time.delta_secs());
+        view=rig.start.glide(target,rig.elapsed);
+        if !rig.locked(){rig.close_view=Some(view);}
     }
     if rig.room==Room3d::Op && rig.station==Station::Monitor && rig.expanded {
         view.half_height/=super::ui::MONITOR_ZOOM;
@@ -391,6 +428,41 @@ pub(super) fn navigate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closure_cancel_mid_glide_and_complete_return_to_overview() {
+        let table=TablePlacement::default();
+        let mut r=Rig::default();
+        for elapsed in [GLIDE*0.45,GLIDE] {
+            r.go(Station::Patient,&table);
+            let p=super::super::seam::STANDARD;
+            r.frame_closure(&table,Vec3::ZERO,p.eye,p.fov);
+            assert!(r.closure && !r.locked());
+            r.elapsed=elapsed;
+            let v=r.frame_closure(&table,Vec3::ZERO,p.eye,p.fov);
+            assert!(v.eye.distance(v.focus)>PATIENT_NEAR);
+            r.go(Station::Overview,&table);
+            assert_eq!(r.start.eye,v.eye);
+            assert!(!r.closure && !r.zoomed() && r.close_view.is_none());
+        }
+    }
+
+    #[test]
+    fn finishing_access_glides_out_and_clinic_resets_all_focus() {
+        let table=TablePlacement::default();
+        let p=super::super::seam::STANDARD;
+        let mut r=Rig::default();
+        r.go(Station::Patient,&table);
+        r.frame_closure(&table,Vec3::ZERO,p.eye,p.fov);
+        r.elapsed=GLIDE;
+        let end=r.frame_closure(&table,Vec3::ZERO,p.eye,p.fov);
+        r.after_access();
+        assert_eq!(r.start.eye,end.eye);
+        assert!(r.zoomed() && !r.closure && !r.locked() && r.close_view.is_none());
+        r.enter(Room3d::ClinicHub);
+        assert_eq!(r.zoom,FULL);
+        assert!(r.locked() && !r.zoomed() && !r.closure);
+    }
 
     #[test]
     fn zoom_clamps_snaps_and_resets_on_exit() {

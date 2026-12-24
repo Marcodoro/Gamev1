@@ -1,4 +1,5 @@
 mod camera;
+mod clinic_hub;
 mod cases;
 mod chart;
 mod displays;
@@ -14,6 +15,8 @@ mod physics;
 mod rooms;
 mod rhythm;
 mod scene;
+mod seam;
+mod geometry;
 mod tools;
 mod ui;
 
@@ -33,6 +36,7 @@ use bevy::{
 
 use crate::{Clinic, career::Career, game::{Game, Page}, stock::Lot};
 use camera::{Rig, Station};
+use crate::options::SceneResolution;
 use physics::Bench;
 use rooms::{Panel, Room3d, Rooms};
 use tools::{Tool, ToolId};
@@ -116,9 +120,9 @@ impl Plugin for OpRoomPlugin {
             .add_systems(PreUpdate, (switch, fund_build).chain().after(InputSystems))
             .add_systems(Update, (resize, ui::resize, lighting::sync_room_lighting.before(camera::navigate)))
             .add_systems(Update, (camera::navigate,
-                (cases::prepare, interact, sync_models, tools::return_bays, patient::animate, garment::animate, ui::clipboard, ui::accounts, ui::update, ui::panels).chain().run_if(playing),
-                (fx::sync, fx::upload, loss::simulate).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
-                displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
+                (cases::prepare, interact, sync_models, tools::return_bays, patient::animate, garment::animate, ui::clipboard, ui::accounts, ui::update, ui::panels).chain().run_if(playing).run_if(|rig:Res<Rig>|rig.room!=Room3d::ClinicHub),
+                (fx::sync, tools::dock_scalpel, fx::seam_view, fx::upload, loss::hand).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
+                clinic_hub::update, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
         app.add_systems(Update, ui::fps.run_if(playing));
         #[cfg(debug_assertions)]
@@ -129,8 +133,12 @@ impl Plugin for OpRoomPlugin {
 
 fn playing(mode: Res<Mode>) -> bool { mode.playing() }
 
-fn target_size(high: bool) -> UVec2 {
-    if high { UVec2::new(640, 360) } else { UVec2::new(480, 270) }
+fn target_size(resolution: SceneResolution, window: &Window) -> UVec2 {
+    match resolution {
+        SceneResolution::Native => (viewport(window.size()).size() * window.scale_factor()).round().as_uvec2().max(UVec2::ONE),
+        SceneResolution::P360 => UVec2::new(640, 360),
+        SceneResolution::P270 => UVec2::new(480, 270),
+    }
 }
 
 // Fit whole 16:9 units. Drawing and all pointer paths use this same rectangle.
@@ -156,16 +164,21 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
     let lights = lighting::RoomLightRig::spawn(&mut commands);
     commands.insert_resource(lights);
     let patient = patient::Kit::new(&mut meshes, &mut materials);
-    tools::furnish(&mut commands, &rooms, patient.cube.clone(), &mut meshes, &mut materials);
-    commands.insert_resource(fx::Kit::new(&mut meshes, &mut materials, &mut images, patient.cube.clone()));
-    let work_cube = patient.cube.clone();
+    let fx=fx::Kit::new(&mut meshes,&mut materials,&mut images,patient.cube.clone());
+    tools::furnish(&mut commands, &rooms, fx.rounded.clone(), &mut meshes, &mut materials);
+    tools::scalpel(&mut commands,rooms.get(Room3d::Op).root,&fx);
+    let work_cube=fx.rounded.clone();
+    let hub=clinic_hub::ClinicState::default();
+    clinic_hub::spawn(&mut commands,rooms.get(Room3d::ClinicHub).root,&hub,&fx,&mut meshes,&mut materials);
+    commands.insert_resource(hub);
+    commands.insert_resource(fx);
     commands.insert_resource(patient);
-    loss::spawn(&mut commands,rooms.get(Room3d::Op).root,work_cube,&mut meshes,&mut materials);
+    loss::spawn(&mut commands,rooms.get(Room3d::Op).root,work_cube,&mut materials);
     office::spawn(&mut commands, rooms.get(Room3d::Office), &mut meshes, &mut materials, &mut images);
     let vitals = exam::spawn(&mut commands, &assets, rooms.get(Room3d::Exam),
         &mut meshes, &mut materials, &mut images);
     commands.insert_resource(rooms);
-    let target = images.add(canvas(target_size(crate::options::DEFAULT_360P)));
+    let target = images.add(canvas(target_size(SceneResolution::Native, &window)));
     commands.spawn((
         OpCamera,
         Camera3d::default(),
@@ -175,6 +188,8 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
         Camera { order: -1, is_active: false, ..default() },
         RenderTarget::Image(target.clone().into()),
         Msaa::Off,
+        bevy::core_pipeline::prepass::DepthPrepass,
+        bevy::anti_alias::smaa::Smaa { preset: bevy::anti_alias::smaa::SmaaPreset::Medium },
         Tonemapping::None,
         DebandDither::Disabled,
         ShadowFilteringMethod::Hardware2x2,
@@ -194,16 +209,14 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
 }
 
 fn resize(
-    clinic: Res<Clinic>, mut previous: Local<Option<bool>>,
+    clinic: Res<Clinic>, window: Single<&Window>, mut previous: Local<UVec2>,
     target: Single<&RenderTarget, (With<OpCamera>, With<Camera3d>)>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    // The window only changes the presentation rectangle, never the texture dimensions.
-    let high = clinic.game.prefs.res_360;
-    if *previous == Some(high) { return; }
-    *previous = Some(high);
+    let size = target_size(clinic.game.prefs.resolution, &window);
+    if *previous == size { return; }
+    *previous = size;
     let RenderTarget::Image(target) = *target else { return };
-    let size = target_size(high);
     if images.get(&target.handle).is_some_and(|image| image.size() != size) {
         *images.get_mut(&target.handle).unwrap() = canvas(size);
     }
@@ -247,7 +260,7 @@ fn cache_view(
     screens: Query<(), (Changed<displays::Screen>, With<Mesh3d>)>,
     dirty: Query<(), (
         Or<(With<scene::Highlight>, With<tools::Model>, With<tools::DrawerModel>, With<scene::Table>,
-            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>, With<loss::Particle>, With<fx::Seated>, With<tools::ReturnBay>)>,
+            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>, With<loss::Glove>, With<fx::Seated>, With<tools::ReturnBay>)>,
         Or<(Changed<Transform>, Changed<Visibility>, Changed<MeshMaterial3d<StandardMaterial>>, Changed<fx::Layer>)>,
     )>,
     mut resized: MessageReader<WindowResized>,
@@ -282,6 +295,7 @@ fn switch(
     mut work: ResMut<Workspace>,
     mut clinic: ResMut<Clinic>,
     mut rooms: ResMut<Rooms>,
+    mut hub: ResMut<clinic_hub::ClinicState>,
     mut rig: ResMut<Rig>,
     mut cameras: Query<(&mut Camera, Has<OpCamera>), Or<(With<GameCamera>, With<OpCamera>)>>,
     mut roots: Query<&mut Visibility, With<OpRoot>>,
@@ -320,10 +334,16 @@ fn switch(
         mode.active = true;
         *rig = Rig::default();
         work.enter(&clinic.game);
-    } else if back {
+    } else if back || (mode.playing() && rig.room==Room3d::ClinicHub && hub.pending==Some(clinic_hub::Target::Menu)) {
         work.leave_room(rig.room);
-        rig.enter(Room3d::Op);
-        mode.menu = ui::title(&clinic.game);
+        if rig.room==Room3d::ClinicHub {
+            hub.pending=None;
+            rig.enter(Room3d::Op);
+            mode.menu=ui::title(&clinic.game);
+        } else {
+            hub.arrive(&mut work,&mut clinic.game);
+            rig.enter(Room3d::ClinicHub);
+        }
     } else if mode.menu != MenuState::Hidden {
         if !warm.ready { return; }
         let action = if escape && mode.menu == MenuState::Settings {
@@ -333,7 +353,7 @@ fn switch(
         } else { None };
         match action {
             Some(MenuAction::Enter(room)) => {
-                if room==Room3d::Op { work.practice(); }
+                hub.arrive(&mut work,&mut clinic.game);
                 rig.enter(room);
                 mode.menu = MenuState::Hidden;
             }
@@ -343,7 +363,8 @@ fn switch(
                 game.choose(3);
                 if game.page == Page::Report { game.choose(2); }
                 work.enter(game);
-                rig.enter(Room3d::Exam);
+                hub.arrive(&mut work,game);
+                rig.enter(Room3d::ClinicHub);
                 mode.menu = MenuState::Hidden;
             }
             Some(MenuAction::Settings) => mode.menu = MenuState::Settings,
@@ -354,7 +375,7 @@ fn switch(
             Some(setting @ (MenuAction::Window | MenuAction::Resolution)) => {
                 let game = &mut clinic.game;
                 if setting == MenuAction::Resolution {
-                    game.prefs.res_360 = !game.prefs.res_360;
+                    game.prefs.resolution = game.prefs.resolution.next();
                     mode.set_changed();
                 } else {
                     game.prefs.fullscreen = !game.prefs.fullscreen;
@@ -363,12 +384,17 @@ fn switch(
             }
             None => return,
         }
+    } else if mode.active && rig.room==Room3d::ClinicHub {
+        let Some(target)=hub.pending.take() else { return };
+        let Some(room)=hub.visit(target,&mut work) else {return};
+        rig.enter(room);
     } else if mode.active && let Some(action) = rig.pending.take() {
         if matches!(action, Station::Pc | Station::Storage) {
             work.leave_room(rig.room);
             mode.panel = Some(Panel::open(&mut clinic.game, &work, action));
             mode.active = false;
         } else {
+            let action=hub.resolve_door(rig.room,action,&mut work);
             work.through_door(&mut rig, action);
             rooms.show(&mut commands, Some(rig.room));
             return;
@@ -425,6 +451,8 @@ impl Workspace {
     }
 
     fn leave_room(&mut self, room: Room3d) {
+        self.case.plan.closure.cancel();
+        self.case.plan.incision.cancel();
         let bench = self.bench_mut(room);
         bench.release();
         bench.drop_floor();
@@ -658,6 +686,7 @@ fn interact(
     time: Res<Time>,
     sockets: Query<(&patient::PatientRoot, &patient::PatientSockets)>,
     mut legs: Query<&mut Transform, With<exam::Leg>>,
+    seam_root:Query<&GlobalTransform,With<fx::SeamRoot>>,
     lens: Single<(&Camera, &GlobalTransform), (With<Camera3d>, With<OpCamera>)>,
 ) {
     let game = &mut clinic.game;
@@ -678,7 +707,7 @@ fn interact(
     work.cash_flash.1 = if prep { (work.cash_flash.1 - dt).max(0.) } else { 0. };
     if !prep || !rig.locked() {
         work.drawer.close();
-        if !rig.locked() { work.notice.1 = 0.; }
+        if !rig.locked() && work.notice.0!=work.case.def.label { work.notice.1 = 0.; }
     }
     work.drawer.tick(dt);
     let active = work.case.active(room);
@@ -695,6 +724,10 @@ fn interact(
         work.settle(game);
         return;
     }
+    let closing=active && !exam && patient && work.case.plan.suturing();
+    let cutting=active && !exam && patient && work.case.plan.cutting();
+    if !closing || !window.focused || !rig.locked() {work.case.plan.closure.cancel();}
+    if !cutting || !window.focused || !rig.locked() {work.case.plan.incision.cancel();}
     let overlay = exam && patient && rig.expanded;
     if exam && patient && !overlay && rig.locked() && click && window.focused {
         match ui::button_at(&window,&rig,&work.case) {
@@ -756,12 +789,17 @@ fn interact(
                         if work.case.done() { work.settle(game); }
                     }
                 }
+                _ if closing && work.case.plan.closure.armed => {}
                 _ => if let Some(id) = work.case.quick_tool() {
                     match work.take_tool(game,id) {
                         Ok(()) => {
                             let bench = work.bench_mut(room);
                             if !bench.poses().any(|(t,_,_,side)| t.id==id && side) { bench.transfer(); }
                             bench.carry(1.);
+                            if closing {
+                                if let Some((_,pos,_))=bench.in_hand() {bench.release_clear_of(pos);}
+                                work.case.plan.equip(id);
+                            }
                             game.effects.push((1013,0.28));
                         }
                         Err(message) => work.notice = (message,1.4),
@@ -773,6 +811,25 @@ fn interact(
     }
     if !window.focused || !(prep || patient) || overlay {
         work.bench_mut(room).release();
+    } else if closing || cutting {
+        // Use the rendered plane (including breathing) and the displayed camera.
+        // Never feed these clicks through to the bench or prop.
+        work.bench.carry(1.);
+        if let Some((tool,pos,_))=work.bench.in_hand() {
+            work.bench.release_clear_of(pos);
+            work.case.plan.equip(tool.id);
+        }
+        if rig.locked() {
+            let point=camera::cursor_ray(&window,lens.0,lens.1)
+                .filter(|_|pointer.is_none())
+                .and_then(|ray|seam::Closure::project(ray,seam_root.single().ok()?));
+            if cutting {
+                work.case.plan.access(point,click,mouse.pressed(MouseButton::Left),dt);
+                if work.case.plan.accessed { rig.after_access(); }
+            } else {
+                work.case.plan.closure.pointer(point,click,mouse.just_released(MouseButton::Left),dt);
+            }
+        }
     } else if !rig.locked() {
         work.bench_mut(room).carry(rig.progress());
     } else {
@@ -794,7 +851,7 @@ fn interact(
                     work.hint = tool.id.name();
                     let socket = sockets.get(work.case.zone());
                     let right = Quat::from_rotation_y(table.surface().yaw+socket.yaw) * Vec3::X;
-                    aim = ray.and_then(|r| plane(r, socket.world_pos.y + tool.half.y + 0.015))
+                    aim = ray.and_then(|r| plane(r, socket.world_pos.y + tool.half.y + fx::FIELD_HEIGHT))
                         .map(|goal| goal+right*work.case.plan.drift(tool.id));
                 } else {
                     aim = ray.and_then(|r| plane(r, work.bench(room).prep().top.y + physics::LIFT));
@@ -870,7 +927,7 @@ fn interact(
         let hint = case.exam.tick(dt, held, sockets, &case.record,
             impact.is_some() || caster.is_some() || knock.is_some(), &mut game.effects);
         let swing = case.exam.swing();
-        if let Some(zone)=case.exam.probe_lock && case.note_scan(zone,cases::PROBE) {
+        if let Some(zone)=case.exam.probe_sample && case.note_scan(zone,cases::PROBE) {
             work.notice=(cases::EXTRA_SCAN,2.4);
         }
         for mut pose in &mut legs {
@@ -907,11 +964,19 @@ fn interact(
     if patient || plan.elapsed>0. {
         plan.tick(dt.min(0.1),contact,missing,&mut game.effects);
     }
+    if closing && plan.dressing {
+        rig.go(Station::Overview,&table);
+    }
     if plan.errors>0 && plan.warning=="WRONG TOOL / CHECK STEP" {
         work.hint="! WRONG TOOL";
     }
     if work.case.plan.index!=prev {
-        rig.bump = 0.24;
+        if work.case.plan.steps[prev].kind==procedure::Action::Clean {
+            // End the brush stroke even if the pointer stays down across the step change.
+            work.bench_mut(room).release_clear_of(site.world_pos);
+        } else {
+            rig.bump = 0.24;
+        }
         work.notice = ("STEP COMPLETE",0.75);
         work.case.scan_result = false;
     }
@@ -1182,11 +1247,16 @@ mod tests {
 
     #[test]
     fn square_pixels_and_pointer_share_the_centered_viewport() {
-        for high in [false,true] {
-            let size = target_size(high);
-            assert_eq!(size.y, if high { 360 } else { 270 });
+        for preset in [SceneResolution::Native,SceneResolution::P360,SceneResolution::P270] {
             for window in [vec2(1280.,720.), vec2(1920.,1200.), vec2(3440.,1440.), vec2(999.,771.)] {
                 let rect = viewport(window);
+                let win = Window { resolution: bevy::window::WindowResolution::new(window.x as u32,window.y as u32), ..default() };
+                let size=target_size(preset,&win);
+                match preset {
+                    SceneResolution::Native => assert_eq!(size.as_vec2(),rect.size()),
+                    SceneResolution::P360 => assert_eq!(size.y,360),
+                    SceneResolution::P270 => assert_eq!(size.y,270),
+                }
                 let ratio = rect.size() / size.as_vec2();
                 assert_eq!(ratio.x, ratio.y);
                 assert!((rect.center() - window*0.5).length() < 1.);

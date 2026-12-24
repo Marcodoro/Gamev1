@@ -1,62 +1,91 @@
-# Minor Complications · Stage 5B.1 · Minor_Complicationsv0.9.8.2 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
+# Minor Complications · Stage 5C.1 · Minor_Complicationsv0.9.9.1 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
 
 See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVED_TOOLS.md).
 
 ## Play
 
-- Office → Exam → Patient. Click the shirt or LIFT SHIRT, then CONFIRM FINDING when visible. The clipboard takes the selected site.
+- PLAY CLINIC or CONTINUE CLINIC opens a separate cutaway floor. CALL NEXT takes the oldest waiting patient. Clicking a seated patient selects their exact chart. EXAM opens Exam, where OFFICE still reaches the desk and storage. OP opens practice without an admission and resumes signed cases. Locked doors only display a notice.
+- RETURN TO CLINIC (CLINIC in a close view) pauses the active patient. CALL NEXT resumes them. After the report it opens the floor with the invoice result and a refilled seat. MENU returns to the title. A title preview remains in memory. Continue uses the existing Career checkpoint.
+- F6 cycles External → Internal → Surface before signing or in direct OP practice. It clears the kit from the field, resets the case and returns to Overview. NEXT PATIENT is available in practice.
+- External has an open sleeve and a rigid forearm prop. CONFIRM FINDING selects the site. Surface has a chest seam visible after LIFT SHIRT. Internal stays concealed even at full lift.
 - For imaging, open the Exam monitor. Select a site, then X-RAY. The result names the scanned site. Other sites are clear.
 - The ultrasound probe locates the object when steady. The worn probe can drift or fail to catch.
 - Use the clipboard to interview, select the treatment site and kit, then SEND TO OP. Keep billing and age checks intact.
 - Direct OP opens practice with a borrowed kit. PREVIEW has a separate ledger. Clinic invoices post once.
 - Hold the tool on the top strip and drag it to the site, or pick one from the prep table and hold T to transfer.
 - The left handle exposes the cheap drawer. Q/E turn, T carries back. Esc/RMB returns to Overview. Debug N rerolls.
-- SCROLL and Z keep anchored zoom. RES 270P and 360P use square pixels. FPS / ms is on by default in debug and release.
+- SCROLL and Z keep anchored zoom. RES NATIVE follows the physical 16:9 viewport. RES 360P and 270P remain available. FPS / ms is on by default in debug and release.
 - Keep UNLIMITED_CASH enabled in both builds until explicitly disabled by the user. €99,999 refills without replacing saved cash.
 
 ## Active case and equipment
 
-- Foreign Object Retrieval is the only active treatment. Exam retains imaging and referral.
-- The proper tray has antiseptic swab, forceps, closure strips and sterile dressing.
-- The drawer has budget wipe, loose pliers, weak tape and off-brand pad.
+- Exam requires a matching X-ray or steady probe and the matching clipboard site to send an internal case to OP. Practice uses X-RAY AND VERIFY instead. Only ACCESS SITE opens the internal slot.
+- Surface Closure restores the torso Seal protocol from commit 20fdf5e. The night-cart archive is a different design. The restored case uses the current prep, suture, dressing and count flow without extraction.
+- The proper tray has antiseptic swab, forceps, suture kit and sterile dressing.
+- The drawer has budget wipe, loose pliers, budget kit and off-brand pad. The two kits reuse the Strip and Tape inventory slots.
 - Edit tools.rs CATALOG, PROPER, WORN and RELIABILITY for the pairs and seeded catch, speed, stress and drift.
 - cases.rs REGISTRY draws eligible nonempty templates by tier (55 / 30 / 15), then by weight. Age is rolled first.
 - Heat and shoulder rows have zero weight and no template until complete kits return. Scheduled cases can use min_age Some(60).
 - Rerolls reject the last case, zone and size combination. Object shape, angle, seating, budget and extra fragment vary by seed.
 
-## Stage 5B.1
+## Stage 5C.1
+
+- Exam signs the chart on entry to OP. Only the Office shortcut redirects an unsigned admission to Exam. The clipboard and routing share `Case::op_blocker`. SEND TO OP LOCKED shows whether Internal needs imaging or the matching site. F6 also updates the active admission.
+- Native resolution replaces the old 360 default. The shared 3D camera uses SMAA Medium and a depth prepass. The HUD stays separate. Existing 270 settings and new explicit 360P choices persist.
+- Save-isolated pointer runs on Intel Iris Xe at 1280×720 reached the OP overview through the clipboard. Native close-ups sampled 69–71 FPS. Exam briefly sampled 57 FPS.
+
+## Stage 5C
+
+- The old loss timer started when Clean advanced into Extract or Seal. That step check alone could spawn drops above an untouched site. Clean now parks the swab and completes only the amber skin wash. Loss requires blade contact or a procedure mistake. Only advancing blade contact can leave the muted rim traces in LOSS FX MILD.
+- The internal template sets AccessMode::ScalpelIncision. Once prepped, trace the mark left to right with the marker, release, then repeat with the automatically selected scalpel. Pause and resume on the existing stroke. Off-axis movement pauses progress. The partial recess follows the blade and the pass completes at 95%. Only then can the object appear and be extracted. Overview cancels pointer capture and preserves both passes.
+- The access and closure cameras share SiteAnchor framing and a 35 mm near plane. geometry.rs builds the curved skin, bound surgical drape opening, folded surgical towel, beveled recess, marker, scalpel and turned props at startup. Baked vertex shading adds contact and depth. Filtered mip levels support the wash, fabric and brushed metal. One shadow key is shared between rooms.
+- clinic_hub.rs holds five ClinicRoomSlot records with kind, tier, bounds, doors and seats. Three queue entries cover the playable registry presentations. Admission transfers one entry to active_patient. On return a signed receipt updates the completed count, advances the day if needed, replaces the vacated seat at the end of the queue and mirrors Career cash and suspicion. The session queue has no separate save file.
+
+## Stage 5B.2
 
 - garment.rs mounts UpperTop on the breathing torso. Toggle gathers it at the collar over a plain matte liner.
 - Set lift travel, SPEED and PICK_PAD there. Future drivers can feed the same Covered / Lifted(t) / Removed states.
-- cases.rs CaseVisibility allows visible limb findings, torso findings at 0.7 lift, or RequiresImaging.
+- CaseDef selects ExternalVisible, InternalHidden or Surface plus a SiteProfile. The patient socket supplies region, pivot, local normal and yaw. SiteAnchor places the seat in that frame. Sleeve panels stay separate from LiftDriver and the normalized shirt travel.
+- CaseRecord.unnecessary_scans stores method bits. Matching images locate the site without changing exterior visibility.
 - Visible findings need no film. Redundant imaging adds €12 and 6 suspicion once per method on the signed invoice.
-- lighting.rs caps the OP key at 46,000 and CLOTH at #C6C4BA. Each room uses one shadow key.
+- lighting.rs sets the OP key to 42,500 and CLOTH at #C6C4BA. Each room uses one shadow key.
 - rhythm.rs samples a 384-point ring at 84 Hz. Seeded intervals, respiration, signal noise and shape vary by beat.
 - BPM averages three intervals. Its trend, pressure drift and oxygen flicker share the same beat clock.
 
 - The compact top strip shares click bounds with its painted buttons. Only the monitor shows full vitals.
 - OP uses a 384×120 wide face with an independent 384×36 trace. Exam retains the 224×20 trace. Site bars pair NORMAL, ! CHECK and !! URGENT with distinct fills.
-- Step 1 stays idle while reading, choosing a site or checking film. Only skippable prep steps offer SKIP.
-- Step 2 sweeps tools.rs SWAB_RADIUS over a 64×20 coverage mask. fx.rs blends amber onto the cached surface and fills at 90%.
-- Step 3 has a bevel and raised lips. Tune SLOT_HALF, SLOT_OFFSET and RIM_DEPTH in fx.rs. Grip the prop and pull steadily. A second fragment has its own seat.
-- Step 4 uses four snapping strips followed by a broad central pad hold. Completed slots survive a retry.
+- Verify stays idle while reading, choosing a site or checking film. Only skippable prep steps offer SKIP.
+- Sweep both sides with the swab. The 64×20 Wash counts only reachable cells. At 90% it fills the skin layer. The prop and beveled rim use separate opaque meshes.
+- Hold forceps on the prop and pull slowly right. Repeat for a second fragment if present.
+- Closure frames the seat automatically. Select SUTURE KIT or BUDGET KIT. Click either rim dot and its opposite or drag between them. Invalid pairs reset selection. Esc / RMB returns to Overview and retains finished stitches. Select Patient to resume.
+- seam.rs uses direct pair indexing and a bit mask. fx.rs pools six links per pair, the preview and the holder at spawn. The rims draw together as links follow. After the last stitch the view holds for 0.78 s and returns to Overview. Select Patient and hold the dressing over the centre.
 - Tools avoid the head. Releasing across the field sets tools aside at the foot end until they are returned.
-- Step 5 reads outstanding items from the bench. Dashed bays mark tools out, solid bays mark returns.
+- Tool count reads outstanding items from the bench. Dashed bays mark tools out, solid bays mark returns.
 - Return all tools and let vitals settle to open the report. Elapsed recovery time alone never logs a count error.
 - Monitor percentages stop at 100. Overtime still affects scoring. The report labels peak loss and uses elapsed time plus delays.
 - The A+ to F report shows prep, accuracy, time, pay and suspicion. CaseRecord.receipt guards the Career commit.
-- loss.rs pools 48 drops and 40 persistent drape marks. Tool ends keep their stain for this patient, even after return.
-- USE TOWEL helps control loss. SWAP TOWEL replaces saturated cloth. LOSS FX OFF hides the schematic effects.
+- USE SURGICAL TOWEL helps control loss. SWAP SURGICAL TOWEL replaces it at saturation. LOSS FX OFF hides the schematic effects.
 
-## Verification
+## Stage 5C verification
+
+- `cargo test --locked op3d::` covers the wash transition, marker and blade passes, projected anchors, camera reset, patient identity, locked bays, room isolation, invoice and refill. All 62 passed. The full suite retained the two existing stock assertions in src/tests.rs at lines 2004 and 2082.
+- `cargo check --locked` and the release build passed. Classic 2D `--smoke-test` exits with code 1 on this build and on 2b04d9b. The baseline reached Work with film packed and spent €38 against its €14 assertion.
+- A temporary save-isolated Bevy capture run on Iris Xe checked the hub, Exam header, washed external bolt, marker, mid-drag scalpel, post-access prop, 2/5 stitches and the outcome notice. The last 1280×720 debug captures sampled 61–69 FPS in the OP views. These are individual samples. The capture code and images were removed.
+
+## Stage 5B.2 verification
+
+- Temporary save-isolated Bevy captures at 1280×720 covered the external sleeve and wash, lifted internal case, pre- and post-access views, and two of five sutures on the torso and a narrow arm. Release HUD samples on Iris Xe showed 60 FPS. These are spot checks. The permanent --smoke-test still covers classic 2D.
+- Run `cargo test --locked op3d::` for the registry, routing, wash, projected rim hits, gesture validation, progressive width, recovery and camera tests.
+
+## Stage 5B.1 verification
 
 - Debug captures at 1280×720. BIG ARMS covered 95 FPS / 10.5 ms, lifted 88 FPS / 11.4 ms.
-- Pale forearm mid-wash 76 FPS / 13.2 ms. Drape and absorbent cloth after impacts 69 FPS / 14.6 ms.
+- Pale forearm mid-wash 76 FPS / 13.2 ms. Surgical drape and surgical towel after impacts 69 FPS / 14.6 ms.
 - Wide OP monitor 360P 83 FPS / 12.1 ms, expanded 270P 86 FPS / 11.6 ms. Both fill the bezel.
 - One fit recheck on BIG L-ARM. Large ring sits inside the lips and matches Exam. OP 69 FPS / 14.4 ms.
 - These are HUD samples. The FPS system runs in both builds. Release was not benchmarked separately.
 
-## Stage 5C
+## Next steps
 
-- Playtest handling, time pressure and return clarity. Restore parked procedures only with their full kits.
+- Add LiftDriver::DragVertical to the normalized garment state. Connect interactive clinic upgrades to room tiers. Expand the Wartezimmer and KlemmOS in later passes. Restore parked procedures only with their full kits.
 - Review scheduled 60+ joint replacement, colleague dialogue, SFX and balance imports and room .glb swaps separately.
