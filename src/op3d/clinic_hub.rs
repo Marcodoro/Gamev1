@@ -140,6 +140,24 @@ impl ClinicState {
     fn next(&self) -> Option<PatientQueueEntry> {
         self.queue.iter().flatten().min_by_key(|e| e.order).copied()
     }
+    // Only choose among new charts. A seated or active patient's seed never changes.
+    fn refill(&self, seed: u64, def: &cases::CaseDef) -> u64 {
+        let mut next = cases::refill(seed, def);
+        // Keep the presentation in rotation while avoiding lookalikes on adjacent seats.
+        for _ in 0..16 {
+            let build = super::patient::quirk(next);
+            if self
+                .queue
+                .iter()
+                .flatten()
+                .all(|p| super::patient::quirk(p.seed) != build)
+            {
+                break;
+            }
+            next = cases::refill(next, def);
+        }
+        next
+    }
     fn load(work: &mut Workspace, entry: PatientQueueEntry) {
         work.return_kit();
         for bench in [&mut work.bench, &mut work.exam_bench] {
@@ -167,7 +185,7 @@ impl ClinicState {
                 if seat < 2 {
                     let next = cases::cycle_seed(seed);
                     let def = cases::select(next, super::chart::PatientChart::new(next).age).0;
-                    seed = cases::refill(next, def);
+                    seed = self.refill(next, def);
                 }
             }
         }
@@ -183,7 +201,7 @@ impl ClinicState {
             }
             self.remaining = 6.;
             self.queue[entry.seat] = Some(PatientQueueEntry::new(
-                cases::refill(entry.seed, entry.def),
+                self.refill(entry.seed, entry.def),
                 entry.seat,
                 3 + self.cases_completed as u64,
             ));
@@ -322,7 +340,32 @@ pub(super) enum Readout {
 #[derive(Component)]
 pub(super) struct Control(Target);
 #[derive(Component)]
-pub(super) struct Seated(usize);
+pub(super) struct Seated(usize, Option<u64>, Handle<StandardMaterial>);
+
+// Only replace a chair's occupant on admission/refill, never while hovering.
+pub(super) fn occupants(
+    mut commands: Commands,
+    state: Res<ClinicState>,
+    kit: Res<super::patient::Kit>,
+    mut seats: Query<(Entity, &mut Seated)>,
+) {
+    for (root, mut seat) in &mut seats {
+        let seed = state.queue[seat.0].map(|p| p.seed);
+        if seat.1 == seed {
+            continue;
+        }
+        seat.1 = seed;
+        commands.entity(root).despawn_children();
+        if let Some(seed) = seed {
+            let profile = super::patient::generate_appearance(seed);
+            let shirt = super::patient::seated(&mut commands, root, &kit, &profile);
+            let tint = kit.gown(&profile);
+            commands
+                .entity(shirt)
+                .insert((Motion, Tint(Target::Seat(seat.0), tint, seat.2.clone())));
+        }
+    }
+}
 #[derive(Component)]
 pub(super) struct Tint(Target, Handle<StandardMaterial>, Handle<StandardMaterial>);
 
@@ -551,22 +594,17 @@ enum Finish {
     Porcelain,
     Tape,
     Shadow,
-    Face,
-    Denim,
     Glaze,
     Hover,
     Coat,
-    Clay,
 }
 
 struct Model<'a, 'w, 's> {
     commands: &'a mut Commands<'w, 's>,
     parent: Entity,
-    forms: super::mannequin::Forms,
     block: Handle<Mesh>,
-    ball: Handle<Mesh>,
     shadow: Handle<Mesh>,
-    paints: [Handle<StandardMaterial>; 17],
+    paints: [Handle<StandardMaterial>; 14],
 }
 
 use Finish::*;
@@ -574,7 +612,6 @@ use Finish::*;
 impl Model<'_, '_, '_> {
     fn part(&mut self, mat: Finish, pos: Vec3, size: Vec3) -> Entity {
         let mesh = match mat {
-            Face => &self.ball,
             Shadow => &self.shadow,
             _ => &self.block,
         };
@@ -737,89 +774,19 @@ impl Model<'_, '_, '_> {
             let at = vec3(p.x, 0., p.y);
             self.part(Shadow, at, vec3(0.59, 0.02, 0.51));
             self.part(Door, at + Vec3::Y * 0.24, vec3(0.56, 0.48, 0.44));
-            self.part(Pad, at + Vec3::Y * 0.46, vec3(0.92, 0.16, 0.76));
+            self.part(
+                Pad,
+                at + Vec3::Y * (super::patient::BENCH_TOP - 0.08),
+                vec3(0.92, 0.16, 0.76),
+            );
             self.part(Pad, at + vec3(0., 0.84, -0.32), vec3(0.92, 0.76, 0.15));
-            let original = self.parent;
-            self.parent = self
-                .commands
-                .spawn((
-                    ChildOf(original),
-                    Motion,
-                    Seated(i),
-                    Transform::from_translation(at),
-                    Visibility::Inherited,
-                ))
-                .id();
-            let shirt = [Clay, Coat, Trim][i];
-            let mut body =
-                |mesh: &Handle<Mesh>, mat: Finish, at: Vec3, size: Vec3, rotation: Quat| {
-                    self.commands
-                        .spawn((
-                            ChildOf(self.parent),
-                            Mesh3d(mesh.clone()),
-                            MeshMaterial3d(self.paints[mat as usize].clone()),
-                            Transform::from_translation(at)
-                                .with_rotation(rotation)
-                                .with_scale(size),
-                        ))
-                        .id()
-                };
-            let vertical = Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)
-                * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-            let across = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
-            let torso = body(
-                &self.forms.shirt,
-                shirt,
-                vec3(0., 0.93, 0.),
-                vec3(0.40, 0.21, 0.27),
-                vertical,
-            );
-            body(
-                &self.forms.head,
-                Face,
-                vec3(0., 1.47, 0.03),
-                vec3(0.27, 0.227, 0.222),
-                vertical,
-            );
-            for sign in [-1., 1.] {
-                body(
-                    &self.forms.sleeve,
-                    shirt,
-                    vec3(sign * 0.31, 0.96, 0.),
-                    vec3(0.26, 0.107, 0.09),
-                    vertical,
-                );
-                body(
-                    &self.forms.joint,
-                    Face,
-                    vec3(sign * 0.31, 0.78, 0.2),
-                    vec3(0.24, 0.092, 0.085),
-                    across,
-                );
-                body(
-                    &self.forms.joint,
-                    Denim,
-                    vec3(sign * 0.144, 0.629, 0.27),
-                    vec3(0.31, 0.124, 0.131),
-                    across,
-                );
-                body(
-                    &self.forms.joint,
-                    Denim,
-                    vec3(sign * 0.144, 0.34, 0.5),
-                    vec3(0.29, 0.12, 0.11),
-                    vertical,
-                );
-                body(
-                    &self.forms.joint,
-                    Base,
-                    vec3(sign * 0.144, 0.10, 0.58),
-                    vec3(0.205, 0.095, 0.12),
-                    across,
-                );
-            }
-            self.interactive(torso, shirt, Target::Seat(i));
-            self.parent = original;
+            self.commands.spawn((
+                ChildOf(self.parent),
+                Motion,
+                Seated(i, None, self.paints[Hover as usize].clone()),
+                Transform::from_translation(at),
+                Visibility::Inherited,
+            ));
         }
     }
 }
@@ -829,7 +796,6 @@ pub(super) fn spawn(
     parent: Entity,
     state: &ClinicState,
     fx: &fx::Kit,
-    forms: &super::mannequin::Forms,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) {
@@ -845,12 +811,9 @@ pub(super) fn spawn(
         (205, 205, 186),
         (182, 143, 72),
         (48, 56, 52),
-        (178, 146, 115),
-        (57, 70, 83),
         (85, 128, 127),
         (163, 171, 161),
         (143, 155, 158),
-        (139, 87, 64),
     ]
     .map(|(r, g, b)| {
         materials.add(StandardMaterial {
@@ -867,9 +830,7 @@ pub(super) fn spawn(
         shadow: meshes.add(super::geometry::contact_shadow()),
         parent,
         commands,
-        forms: forms.clone(),
         block: fx.rounded.clone(),
-        ball: meshes.add(Sphere::new(1.).mesh().uv(16, 12)),
         paints,
     };
     m.part(Base, vec3(0., -0.29, 0.), vec3(12.32, 0.4, 8.35));
@@ -902,6 +863,27 @@ mod tests {
         let mut hub = ClinicState::default();
         hub.arrive(&mut work, &mut game);
         (game, work, hub)
+    }
+
+    #[test]
+    fn distinct_waiting_builds_retain_their_chart_and_seat() {
+        let (mut game, mut work, _) = clinic();
+        for seed in [9, 31, 81, 144] {
+            let mut hub = ClinicState::default();
+            work.case = cases::Case::first(seed);
+            hub.arrive(&mut work, &mut game);
+            let seats = hub.queue.map(Option::unwrap);
+            assert_eq!(seats[0].seed, seed);
+            for (i, p) in seats.iter().enumerate() {
+                assert_eq!(p.seat, i);
+                assert!(
+                    seats[..i]
+                        .iter()
+                        .all(|q| super::super::patient::quirk(q.seed)
+                            != super::super::patient::quirk(p.seed))
+                );
+            }
+        }
     }
 
     #[test]

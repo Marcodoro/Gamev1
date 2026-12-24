@@ -6,11 +6,128 @@ use super::{AMBER, CHARCOAL, TEAL, Room3d, exam::{self, DiagToolId}, physics};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ToolId {
     Swab, Wipe, Forceps, Pliers, Strip, Tape, Dressing, Pad,
-    Diagnostic(DiagToolId),
+    Diagnostic(DiagToolId), Scalpel,
 }
 use ToolId::*;
 
-pub(super) const CATALOG: [ToolId; 8] = [Swab, Wipe, Forceps, Pliers, Strip, Tape, Dressing, Pad];
+use super::{
+    procedure::Action,
+    style::{self, MeshId, MeshSource},
+};
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Design {
+    Swab,
+    Pack,
+    Forceps,
+    Holder,
+    Roll,
+    Probe,
+    Blade,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ToolDef {
+    id: ToolId,
+    label: &'static str,
+    pub source: MeshSource,
+    design: Design,
+    dock: usize,
+    half: Vec3,
+    pub grip: Vec3,
+    tip: Vec3,
+    pub pitch: f32,
+    pub clearance: f32,
+    action: Option<Action>,
+    pub offset: Vec3,
+}
+impl ToolDef {
+    pub fn docked_half(self) -> Vec3 {
+        // The blade is turned lengthwise along the free tray channel.
+        let h = self.half * DOCK_SCALE;
+        vec3(h.z, h.y, h.x)
+    }
+    fn bounds(&self, at: Vec3) -> Aabb3d {
+        Aabb3d::new(at, self.half + Vec3::splat(0.007))
+    }
+    pub fn allows(&self, step: Action) -> bool {
+        self.action == Some(step)
+    }
+}
+const fn instrument(
+    id: ToolId,
+    label: &'static str,
+    design: Design,
+    dock: usize,
+    half: Vec3,
+    tip: f32,
+    action: Action,
+) -> ToolDef {
+    ToolDef {
+        id,
+        label,
+        design,
+        dock,
+        half,
+        source: MeshSource::Procedural(MeshId::Bevel),
+        offset: Vec3::ZERO,
+        tip: Vec3::new(0., 0., -tip),
+        grip: Vec3::new(0., 0.028, 0.062),
+        pitch: -0.26,
+        clearance: half.y,
+        action: Some(action),
+    }
+}
+const PACK: Vec3 = Vec3::new(0.049, 0.008, 0.075);
+const CLAMP: Vec3 = Vec3::new(0.040, 0.010, 0.086);
+const DEFINITIONS: [ToolDef; 8] = [
+    ToolDef {
+        source: MeshSource::Procedural(MeshId::Hex),
+        ..instrument(
+            Swab,
+            "ANTISEPTIC SWAB",
+            Design::Swab,
+            0,
+            Vec3::new(0.022, 0.012, 0.075),
+            0.054,
+            Action::Clean,
+        )
+    },
+    instrument(Wipe, "BUDGET WIPE", Design::Pack, 4, PACK, 0.0465, Action::Clean),
+    instrument(Forceps, "FORCEPS", Design::Forceps, 1, CLAMP, 0.083, Action::Extract),
+    instrument(Pliers, "LOOSE PLIERS", Design::Forceps, 5, CLAMP, 0.083, Action::Extract),
+    instrument(Strip, "SUTURE KIT", Design::Holder, 2, CLAMP, 0.083, Action::Seal),
+    ToolDef {
+        source: MeshSource::Procedural(MeshId::Loop),
+        ..instrument(
+            Tape,
+            "BUDGET KIT",
+            Design::Roll,
+            6,
+            Vec3::new(0.047, 0.015, 0.047),
+            0.029,
+            Action::Seal,
+        )
+    },
+    instrument(Dressing, "STERILE DRESSING", Design::Pack, 3, PACK, 0.0465, Action::Seal),
+    instrument(Pad, "OFF-BRAND PAD", Design::Pack, 7, PACK, 0.0465, Action::Seal),
+];
+pub const BLADE: ToolDef = ToolDef {
+    source: MeshSource::Procedural(MeshId::Blade),
+    offset: Vec3::new(-0.003, 0.009, -0.087),
+    pitch: 0.34,
+    grip: Vec3::new(0.068, 0., 0.),
+    clearance: 0.00055,
+    ..instrument(Scalpel, "SCALPEL", Design::Blade, 8, Vec3::new(0.046, 0.005, 0.004), 0., Action::Access)
+};
+pub(super) const CATALOG: [ToolId; DEFINITIONS.len()] = {
+    let mut list = [Swab; DEFINITIONS.len()];
+    let mut i = 0;
+    while i < list.len() {
+        list[i] = DEFINITIONS[i].id;
+        i += 1;
+    }
+    list
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ToolTier { Proper, Cheap }
@@ -67,14 +184,26 @@ impl ToolId {
         if matches!(self, Diagnostic(_)) { Room3d::Exam } else { Room3d::Op }
     }
 
-    pub fn name(self) -> &'static str {
+    pub fn def(self) -> ToolDef {
         match self {
-            Swab => "ANTISEPTIC SWAB", Wipe => "BUDGET WIPE",
-            Forceps => "FORCEPS", Pliers => "LOOSE PLIERS",
-            Strip => "SUTURE KIT", Tape => "BUDGET KIT",
-            Dressing => "STERILE DRESSING", Pad => "OFF-BRAND PAD",
-            Diagnostic(id) => id.spec().name,
+            Scalpel => BLADE,
+            Diagnostic(id) => ToolDef {
+                action: None,
+                ..instrument(
+                    self,
+                    id.spec().name,
+                    Design::Probe,
+                    id as usize,
+                    id.spec().half * EXAM_SCALE,
+                    0.050 * EXAM_SCALE,
+                    Action::Verify,
+                )
+            },
+            _ => DEFINITIONS[CATALOG.iter().position(|&id| id == self).unwrap()],
         }
+    }
+    pub fn name(self) -> &'static str {
+        self.def().label
     }
 
     pub fn from_lot(lot: Lot) -> Self {
@@ -97,29 +226,13 @@ impl ToolId {
             if self.tier()==ToolTier::Cheap { WORN } else { PROPER }, |row| row.1)
     }
 
-    fn half(self) -> Vec3 {
-        match self {
-            Diagnostic(id) => id.spec().half * EXAM_SCALE,
-            Forceps | Pliers => Vec3::new(0.040,0.010,0.086),
-            Swab => Vec3::new(0.022,0.012,0.075),
-            Tape => Vec3::new(0.047,0.015,0.047),
-            _ => Vec3::new(0.049,0.008,0.075),
-        }
-    }
-
-    pub fn dock(self) -> usize {
-        match self {
-            Diagnostic(id) => id as usize,
-            _ => {
-                let i = CATALOG.iter().position(|&id| id==self).unwrap();
-                i/2 + (i%2)*4
-            }
-        }
-    }
+    fn half(self)->Vec3{self.def().half}
+    pub fn dock(self)->usize{self.def().dock}
 
     pub fn quote(self, c: &Career) -> Tool {
         let (lot, cost) = match self {
             Diagnostic(id) => (None,id.spec().cost),
+            Scalpel => (None,0),
             Strip => (None,18), Tape => (None,4),
             Forceps => (None,32), Pliers => (None,9),
             Swab | Wipe | Dressing | Pad => {
@@ -145,12 +258,7 @@ const EXAM_SCALE: f32 = 0.72;
 
 impl Tool {
     pub fn tip(self) -> Vec3 {
-        Vec3::NEG_Z * match self.id {
-            Forceps | Pliers => 0.073,
-            Diagnostic(_) => 0.050*EXAM_SCALE,
-            Swab => 0.054,
-            _ => self.half.z * 0.62,
-        }
+        self.id.def().tip
     }
 
     #[cfg(test)]
@@ -224,19 +332,36 @@ fn count(room: Room3d) -> usize {
 #[derive(Component)]
 pub(super) struct TrayScalpel;
 
-// The access instrument is issued with the field. Its dock uses the free rear tray edge,
+const DOCK_SCALE:Vec3=Vec3::new(1.9,2.1,2.35);
+// The access instrument is issued with the field. Its dock uses the clear centre channel,
 // outside the eight inventory bays, without changing their prices or Rapier bodies.
-pub(super) fn scalpel(commands:&mut Commands,parent:Entity,kit:&super::fx::Kit) {
-    commands.spawn((ChildOf(parent),TrayScalpel,super::patient::Motion,Visibility::Hidden,
-        Mesh3d(kit.blade.clone()),MeshMaterial3d(kit.rail.clone()),
-        Transform::from_translation(physics::TRAY.top+vec3(-0.09,0.0088,-0.195))
-            .with_scale(Vec3::splat(1.9)),bevy::light::NotShadowCaster));
+pub(super) fn scalpel(commands: &mut Commands, parent: Entity, kit: &super::fx::Kit) {
+    commands.spawn((
+        ChildOf(parent),
+        TrayScalpel,
+        super::patient::Motion,
+        Visibility::Hidden,
+        Mesh3d(kit.blade.clone()),
+        MeshMaterial3d(kit.rail.clone()),
+        Transform::from_translation(physics::TRAY.top + BLADE.offset)
+            .with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2))
+            .with_scale(DOCK_SCALE),
+        bevy::light::NotShadowCaster,
+    ));
 }
-pub(super) fn dock_scalpel(work:Res<super::Workspace>,mut dock:Single<&mut Visibility,With<TrayScalpel>>) {
-    let p=&work.case.plan;
-    let visible=!work.case.placebo() && !p.cutting() && p.steps.iter()
-        .any(|s|s.access_mode==super::seam::AccessMode::ScalpelIncision);
-    dock.set_if_neq(if visible {Visibility::Inherited} else {Visibility::Hidden});
+pub(super) fn dock_scalpel(
+    mut work: ResMut<super::Workspace>,
+    mut dock: Single<(&mut Visibility, &mut Transform), With<TrayScalpel>>,
+) {
+    let p = &work.case.plan;
+    let visible = !work.case.placebo()
+        && !p.cutting()
+        && p.steps.iter().any(|s| s.access_mode == super::seam::AccessMode::ScalpelIncision);
+    let pose = work.bench.blade(visible);
+    dock.0.set_if_neq(if visible { Visibility::Inherited } else { Visibility::Hidden });
+    if let Some((at, q)) = pose {
+        dock.1.set_if_neq(Transform::from_translation(at).with_rotation(q).with_scale(DOCK_SCALE));
+    }
 }
 
 // Local to PREP.top. The rear lip must remain inside the cabinet at full travel.
@@ -292,37 +417,41 @@ impl Drawer {
             if self.slide==0. { return None; }
             p += self.position()-physics::TRAY.top;
         }
-        Some(p + Vec3::Y*(id.half().y+0.003))
+        Some(p + Vec3::Y*(id.half().y+0.001)+id.def().offset)
     }
 
     pub fn pick(&self, ray: Ray3d, room: Room3d, bench: &physics::Bench) -> Option<ToolId> {
-        (0..count(room)).filter_map(|i| {
-            let id = catalog(room,i);
-            if (bench.has(id) && !bench.stowed(id)) || (id.tier()==ToolTier::Cheap && (!self.open || self.slide < 0.98)) { return None; }
-            let p = self.source(id)?;
-            let bounds = Aabb3d::new(p, id.half()+Vec3::splat(0.007));
-            RayCast3d::from_ray(ray,5.).aabb_intersection_at(&bounds).map(|d| (id,d))
-        }).min_by(|a,b| a.1.total_cmp(&b.1)).map(|(id,_)| id)
+        (0..count(room))
+            .filter_map(|i| {
+                let id = catalog(room, i);
+                if (bench.poses().any(|(t, ..)| t.id == id) && !bench.stowed(id))
+                    || (id.tier() == ToolTier::Cheap && (!self.open || self.slide < 0.98))
+                {
+                    return None;
+                }
+                let p = self.source(id)?;
+                let bounds = id.def().bounds(p);
+                RayCast3d::from_ray(ray, 5.).aabb_intersection_at(&bounds).map(|d| (id, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id)
     }
 }
 
 pub(super) fn furnish(
-    commands: &mut Commands, rooms: &super::Rooms, cube: Handle<Mesh>,
+    commands: &mut Commands, rooms: &super::Rooms, cache:&mut style::MeshCache, kit:&super::fx::Kit,
     meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>,
 ) {
     use physics::{PREP, TRAY};
-    let cylinder = meshes.add(Cylinder::new(0.5, 1.).mesh().resolution(10));
-    let ring = meshes.add(Torus::new(0.265, 0.5).mesh().major_resolution(12).minor_resolution(6));
+    let cylinder=cache.get(MeshId::Hex,meshes);
+    let ring=cache.get(MeshId::Loop,meshes);
     let cabinet = materials.add(StandardMaterial {
         base_color: Color::srgb_u8(115,132,137), perceptual_roughness: 0.78, ..default()
     });
-    let steel = materials.add(StandardMaterial {
-        base_color: Color::srgb_u8(172,181,184), metallic: 0.26, perceptual_roughness: 0.40, ..default()
-    });
-    let mut matte = |base_color| materials.add(StandardMaterial {
-        base_color, perceptual_roughness: 0.96, ..default()
-    });
-    let liner = matte(Color::srgb_u8(54, 68, 71));
+    let cube=kit.rounded.clone();
+    let steel=kit.rail.clone();
+    let mut matte=|color|cache.matte(color,materials);
+    let liner = matte(style::SLATE);
     let dark = matte(CHARCOAL);
     let white = matte(super::lighting::CLOTH);
     let teal = matte(TEAL);
@@ -405,7 +534,7 @@ pub(super) fn furnish(
             let id = catalog(kind, i);
             if kind==Room3d::Op {
                 // Both rows are indexed by dock, including the four drawer return bays.
-                let at = physics::slot(id.dock())+Vec3::Y*0.004;
+                let at = physics::slot(id.dock())+id.def().offset+Vec3::Y*0.004;
                 for filled in [false,true] {
                     let marker = commands.spawn((ReturnBay(id,filled),ChildOf(rack),Visibility::Hidden,
                         Transform::from_translation(at))).id();
@@ -431,50 +560,62 @@ pub(super) fn furnish(
                     Vec3::from_array(size) * unit, Quat::from_rotation_y(yaw));
                 commands.entity(detail).insert(bevy::light::NotShadowCaster);
             };
-            match id {
-                Diagnostic(diag) => {
-                    let accent = if diag.spec().tier == ToolTier::Proper { &teal } else { &amber };
-                    piece(&cube,&white,[0.,0.,12.],[45.,34.,119.],0.);
-                    piece(&cube,&liner,[0.,0.,-50.],[86.,33.,36.],0.);
-                    piece(&cube,accent,[0.,17.,-4.],[37.,3.,46.],0.);
+            let def = id.def();
+            let shape = cache.resolve(def.source, meshes);
+            if let MeshSource::Gltf(_) = def.source {
+                part(commands, root, &shape, &steel, Vec3::ZERO, Vec3::ONE, Quat::IDENTITY);
+                continue;
+            }
+            let proper = id.tier() == ToolTier::Proper;
+            let trim = if proper { &teal } else { &tape };
+            match def.design {
+                Design::Probe => {
+                    piece(&shape, &white, [0., 0., 12.], [45., 34., 119.], 0.);
+                    piece(&shape, &liner, [0., 0., -50.], [86., 33., 36.], 0.);
+                    piece(&shape, if proper { &teal } else { &amber }, [0., 17., -4.], [37., 3., 46.], 0.);
                 }
-                Swab => {
-                    piece(&cube,&steel,[0.,0.,14.],[14.,11.,120.],0.);
-                    piece(&cube,&white,[0.,0.,-51.],[39.,22.,46.],0.);
+                Design::Swab => {
+                    piece(&cube, &steel, [0., 0., 14.], [12., 11., 120.], 0.);
+                    piece(&cube, &teal, [0., 0., 53.], [14., 13., 31.], 0.);
+                    piece(&shape, &white, [0., 0., -51.], [40., 23., 46.], 0.);
                 }
-                Tape => {
-                    piece(&ring,&tape,[0.,0.,0.],[93.,110.,93.],0.);
-                    piece(&cube,&white,[22.,0.,18.],[42.,26.,12.],-0.6);
+                Design::Roll => {
+                    piece(&shape, &tape, [0., 0., 0.], [93., 110., 93.], 0.);
+                    piece(&cube, &white, [22., 0., 18.], [42., 26., 12.], -0.6);
                 }
-                Strip | Dressing | Pad | Wipe => {
-                    let trim = if id.tier()==ToolTier::Cheap { &tape } else { &teal };
-                    piece(&cube,&white,[0.,0.,0.],[94.,14.,146.],0.);
-                    if id==Strip {
-                        for x in [-30.,0.,30.] { piece(&cube,trim,[x,8.,0.],[14.,3.,115.],0.); }
-                    } else if id==Wipe {
-                        piece(&cube,&tape,[0.,8.,0.],[94.,3.,27.],0.);
-                    } else {
-                        piece(&cube,trim,[0.,8.,-45.],[94.,3.,15.],0.);
-                        piece(&cube,trim,[0.,8.,45.],[94.,3.,15.],0.);
+                Design::Pack => {
+                    piece(&shape, &white, [0., 0., 0.], [94., 14., 146.], 0.);
+                    for z in [-44., 44.] {
+                        piece(&shape, trim, [0., 8., z], [94., 3., 15.], 0.);
                     }
                 }
-                Forceps | Pliers => {
-                    let proper = id == Forceps;
+                Design::Holder | Design::Forceps => {
                     let metal = if proper { &steel } else { &rust };
-                    for side in [-1.,1.] {
-                        piece(&cube, metal, [0.,0.,-17.], [13.,14.,74.], side * 0.38);
-                        piece(&cube, metal, [side * 12.,0.,-64.], [14.,13.,42.], -side * 0.14);
+                    let holder = def.design == Design::Holder;
+                    for side in [-1., 1.] {
+                        piece(&shape, metal, [side * 6., 0., -34.], [11., 14., 53.], -side * 0.19);
+                        piece(&shape, metal, [side * 6., 0., -69.], [8., 11., 30.], side * 0.315);
+                        piece(&shape, metal, [side * 12., 0., 14.], [11., 13., 61.], side * 0.32);
                         if proper {
-                            piece(&cube, metal, [side * 17.,0.,26.], [10.,13.,30.], side * 0.2);
-                            piece(&ring, metal, [side * 20.,0.,58.], [38.,48.,55.], side * 0.08);
+                            piece(
+                                &ring,
+                                if holder { &white } else { metal },
+                                [side * 20., 0., 58.],
+                                [38., 52., 53.],
+                                side * 0.08,
+                            );
                         } else {
-                            piece(&cube, &red, [side * 22.,0.,46.], [23.,20.,76.], side * 0.24);
-                            piece(&cube, &tape, [side * 24.,1.,55.], [24.,21.,13.], side * 0.24);
+                            piece(&shape, &red, [side * 22., 0., 46.], [23., 20., 76.], side * 0.24);
+                            piece(&shape, &tape, [side * 24., 1., 55.], [24., 21., 13.], side * 0.24);
                         }
                     }
-                    piece(&cylinder, &liner, [0.,0.,-17.], [29.,18.,29.], 0.);
-                    piece(&cylinder, &white, [0.,9.,-17.], [13.,3.,13.], 0.);
+                    piece(&cylinder, &liner, [0., 0., -11.], [26., 18., 26.], 0.);
+                    piece(&cylinder, &white, [0., 9., -11.], [12., 3., 12.], 0.);
+                    if holder {
+                        piece(&shape, trim, [0., 0., 19.], [32., 8., 11.], 0.);
+                    }
                 }
+                Design::Blade => unreachable!("access tool is issued from its separate dock"),
             }
             let tag = match id {
                 Tape => [31.,14.,0.],
@@ -490,6 +631,25 @@ pub(super) fn furnish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn custom_instrument_uses_its_own_geometry_and_action() {
+        let custom = ToolDef {
+            label: "TEST",
+            half: vec3(0.015, 0.01, 0.032),
+            offset: Vec3::Z * 0.03,
+            action: Some(Action::Seal),
+            ..Swab.def()
+        };
+        let at = physics::slot(custom.dock) + custom.offset;
+        let hit = |x| {
+            RayCast3d::from_ray(Ray3d::new(at + vec3(x, 1., 0.), Dir3::NEG_Y), 2.)
+                .aabb_intersection_at(&custom.bounds(at))
+                .is_some()
+        };
+        assert!(hit(0.) && !hit(0.026));
+        assert!(custom.allows(Action::Seal) && !custom.allows(Action::Clean));
+    }
+
     #[test]
     fn lean_catalog_has_only_four_pairs_and_two_probes() {
         assert_eq!(count(Room3d::Op),8);

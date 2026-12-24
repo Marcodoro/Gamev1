@@ -53,7 +53,7 @@ pub const HEADS: [Vec3; 2] = [
 pub const KEY: Vec3 = Vec3::new(HEADS[0].x, HEADS[0].y - 0.025, HEADS[0].z);
 pub const FILL: [Vec3; 2] = [Vec3::new(-1.30, 1.96, 1.32), Vec3::new(1.23, 2.02, -0.78)];
 pub const OVERVIEW: (Vec3, Vec3, f32) = (Vec3::new(0., 2.05, 4.55), Vec3::new(0., 1.01, 0.), 36.);
-pub const PATIENT: (Vec3, Vec3, f32) = (Vec3::new(0., 1.86, 0.39), Vec3::new(0., 1.105, 0.), 84.);
+pub const PATIENT: (Vec3, Vec3, f32) = (Vec3::new(0.026, 1.944, 0.32), Vec3::new(0.026, 1.105, 0.), 84.);
 pub const PREP_EYE: Vec3 = Vec3::new(-0.28, 1.08, 0.79);
 pub const PREP_TARGET: Vec3 = Vec3::new(-0.20, 0., 0.012);
 

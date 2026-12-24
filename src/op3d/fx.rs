@@ -5,7 +5,7 @@ use super::{Room3d, Workspace,geometry, procedure::{Action, Shape}, patient::{Pa
 const MAX_MARKS_PER_PATIENT: usize = 12;
 
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum GoreLevel { Off, #[default] Mild }
+pub(super) enum GoreLevel { #[default] Off, Mild }
 
 impl GoreLevel {
     pub fn toggle(&mut self) {
@@ -39,6 +39,27 @@ const MARKS: [Spec; 2] = [
 const WIDTH: i32 = 160;
 const HEIGHT: i32 = 80;
 type Pixel = [u8;4];
+// Keep physical wash coordinates independent of the tiny display texture.
+const TEXELS: usize = 128;
+fn field_image(images: &mut Assets<Image>) -> Handle<Image> {
+    super::displays::blank_image((TEXELS as u32, TEXELS as u32), images)
+}
+fn texel(i: usize) -> (usize, usize) {
+    let source = |x: usize, n: i32| (2 * x + 1) * n as usize / (2 * TEXELS);
+    (source(i % TEXELS, WIDTH), source(i / TEXELS, HEIGHT))
+}
+#[test]
+fn live_field_uses_only_the_updated_mip() {
+    let mut images = Assets::default();
+    let h = field_image(&mut images);
+    let im = images.get(&h).unwrap();
+    assert_eq!(im.texture_descriptor.mip_level_count, 1);
+    assert_eq!(im.size(), UVec2::splat(128));
+    for i in 0..TEXELS * TEXELS {
+        let (x, y) = texel(i);
+        assert!(x < WIDTH as usize && y < HEIGHT as usize);
+    }
+}
 
 fn rgb(tint: u32) -> Pixel { [(tint>>16) as u8,(tint>>8) as u8,tint as u8,255] }
 
@@ -48,12 +69,7 @@ const ROWS: usize = 20;
 const CELL: f32 = 0.003;
 const AUTO_PERCENT: u32 = 90;
 use super::seam::{Edge,SiteAnchor};
-// Align each shape's underside with the recessed bed.
-fn seat_height(shape:Shape,scale:f32)->f32 {
-    let depth=match shape {Shape::Pin=>0.003,Shape::Ring=>0.0025,Shape::Bolt=>0.005,Shape::Shard=>0.0031};
-    0.001+depth*scale
-}
-
+#[derive(Clone)]
 pub(super) struct Wash {
     opacity: [u8;COLS*ROWS],
     hits: u32,
@@ -161,6 +177,26 @@ mod contact_tests {
     };
     use super::*;
     #[test]
+    fn release_hits_fabric_once_without_continuous_spawning() {
+        let mut c =
+            (0..1000).map(Case::first).find(|c| c.def.visibility == CaseVisibility::ExternalVisible).unwrap();
+        let p = &mut c.plan;
+        p.loss.release(&p.closure, Vec2::ZERO, false);
+        assert!(p.loss.drops.iter().any(|d| d.radius > 0. && !d.settled));
+        for _ in 0..30 {
+            p.loss.droplets(&p.incision, &p.closure, false, 0.016);
+        }
+        assert!(p.loss.drops.iter().all(|d| d.radius == 0. || d.settled));
+        let mut paint = Transfer::default();
+        assert!(paint.update(&c, true));
+        assert!(paint.fabric.iter().chain(&paint.cotton).any(|&v| v > 128));
+        assert!(!paint.update(&c, true));
+        c.plan.loss.towel();
+        paint.update(&c, true);
+        assert!(paint.fabric.iter().chain(&paint.cotton).any(|&v| v > 128));
+    }
+
+    #[test]
     fn reverse_stroke_drives_contact_and_curved_pairs_without_a_height_pop() {
         let mut case = (0..1000)
             .map(Case::first)
@@ -181,14 +217,14 @@ mod contact_tests {
                 if pass == 0 {
                     assert_eq!(case.plan.loss.trace_end, 0.);
                 }
-                assert!(!case.prop_present());
+                if case.plan.cutting(){assert!(!case.prop_present());}
             }
             case.plan.access(None, false, false, 0.016);
             paint.update(&case, true);
             assert_eq!(paint.map.iter().all(|v| *v == 0), pass == 0);
         }
         let p = &mut case.plan;
-        assert!(p.incision.deviation > 0.2 && p.delay > 0. && p.incision.spreading());
+        assert!(p.incision.deviation > 0.2 && p.delay > 0. && p.incision.complete());
         assert!(p.incision.path.sample(0.5) > 0.006);
         for _ in 0..210 {
             p.tick(0.016, None, 0, &mut Vec::new());
@@ -196,17 +232,9 @@ mod contact_tests {
         paint.update(&case, true);
         assert!(paint.fabric.iter().enumerate().any(|(i, a)| *a > 0 && (i as i32 / WIDTH - 40).abs() > 21));
         let p = &mut case.plan;
-        let mut width = 0.;
-        for j in 0..=15 {
-            p.access(Some(vec2(0., 0.005 - j as f32 * 0.001)), j == 0, true, 0.016);
-            geometry::fit_ribbon(&mut mesh, &p.closure, &p.incision, p.cutting(), false);
-            let vertices = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
-            let rim = Vec3::from(vertices[16 * 11 + 8]);
-            let lower = Vec3::from(vertices[16 * 11 + 2]);
-            assert!((rim.y - p.closure.site.height(rim.xz()) - geometry::RIM_Y).abs() < 0.00001);
-            assert!(rim.z - lower.z >= width - 0.00001);
-            width = rim.z - lower.z;
-        }
+        geometry::fit_ribbon(&mut mesh,&p.closure,&p.incision,false,false);
+        let vertices=mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
+        assert!(vertices.iter().all(|v|v[1]-p.closure.site.height(vec2(v[0],v[2]))<=geometry::RIM_Y+0.00001));
         assert!(p.accessed);
         for pair in 0..p.closure.site.profile.pairs {
             for side in [true, false] {
@@ -229,12 +257,14 @@ struct WetFrame {
     spread: u8,
     soak: u8,
     contact: bool,
+    landed: u32,
     enabled: bool,
 }
 struct Transfer {
     last: Option<WetFrame>,
     map: [u8; (WIDTH * HEIGHT) as usize],
     changed: bool,
+    cotton: [u8; (WIDTH * HEIGHT) as usize],
     fabric: [u8; (WIDTH * HEIGHT) as usize],
 }
 impl Default for Transfer {
@@ -243,6 +273,7 @@ impl Default for Transfer {
             last: None,
             changed: true,
             map: [0; (WIDTH * HEIGHT) as usize],
+            cotton: [0; (WIDTH * HEIGHT) as usize],
             fabric: [0; (WIDTH * HEIGHT) as usize],
         }
     }
@@ -261,11 +292,19 @@ impl Transfer {
         let key = WetFrame {
             seed: case.record.seed,
             contact: loss.trace_end > 0.,
+            landed: loss
+                .drops
+                .iter()
+                .enumerate()
+                .fold(0, |mask, (i, d)| mask | (u32::from(d.settled && d.radius > 0.) << i)),
             wet: loss.wick.map(|v| (v * 16.) as u8),
             spread: (cut.spread * 16.) as u8,
             soak: if loss.trace_end > 0. { loss.soak.ceil() as u8 } else { 0 },
             enabled,
         };
+        if !enabled && self.last.is_some_and(|k| !k.enabled && k.seed == key.seed) {
+            return false;
+        }
         if self.last == Some(key) {
             return false;
         }
@@ -274,10 +313,45 @@ impl Transfer {
         });
         if self.changed {
             self.fabric.fill(0);
+            self.cotton.fill(0);
         }
         self.last = Some(key);
         self.map.fill(0);
         let site = p.closure.site;
+        // Project impact centres through exactly the same UVs as the mesh.
+        // The small beads can be wiped away, but absorbed colour remains.
+        for d in &loss.drops {
+            if !d.settled || d.radius <= 0. {
+                continue;
+            }
+            let at = site.frame().transform_point(d.at).xz();
+            let cotton = at.y < -0.036 && at.x.abs() < 0.087;
+            let (uv, extent) =
+                if cotton { (at + vec2(0., 0.047), vec2(0.174, 0.022)) } else { (at, vec2(0.24, 0.12)) };
+            let dims = vec2(WIDTH as f32, HEIGHT as f32);
+            let xy = (uv / extent + Vec2::splat(0.5)) * dims;
+            let r = dims / extent * d.radius * 2.7;
+            let min = (xy - r).as_ivec2().max(IVec2::ZERO);
+            let max = (xy + r).as_ivec2().min(ivec2(WIDTH - 1, HEIGHT - 1));
+            for y in min.y..=max.y {
+                for x in min.x..=max.x {
+                    let dist = ((vec2(x as f32, y as f32) - xy) / r).length_squared();
+                    let strength = (274. * (1. - dist)) as u8;
+                    let j = (y * WIDTH + x) as usize;
+                    let dest = if cotton {
+                        &mut self.cotton[j]
+                    } else if at.y.abs() >= 0.029 {
+                        &mut self.fabric[j]
+                    } else {
+                        &mut self.map[j]
+                    };
+                    if *dest < strength {
+                        *dest = strength;
+                        self.changed |= at.y.abs() >= 0.029;
+                    }
+                }
+            }
+        }
         for (i, &wet) in key.wet.iter().enumerate() {
             if wet == 0 {
                 continue;
@@ -321,10 +395,16 @@ impl Transfer {
     }
     fn textile(&self, data: &mut [u8], cotton: bool) {
         let key = self.last.unwrap();
-        for (i, texel) in data.chunks_exact_mut(4).take((WIDTH * HEIGHT) as usize).enumerate() {
-            let (x, y) = (i % WIDTH as usize, i / WIDTH as usize);
+        for (n, texel) in data.chunks_exact_mut(4).enumerate() {
+            let (x, y) = self::texel(n);
+            let i = y * WIDTH as usize + x;
             let grain = 245 + ((x % 2 + y % 2) * 3 + (i * 109 % 5)) as u8;
-            texel.copy_from_slice(&[grain, grain, grain, 255]);
+            if cotton {
+                texel.copy_from_slice(&[grain, grain, grain, 255]);
+            } else {
+                let v = (grain - 245) / 3;
+                texel.copy_from_slice(&[48 + v, 70 + v, 79 + v, 255]);
+            }
             if !key.enabled {
                 continue;
             }
@@ -333,16 +413,15 @@ impl Transfer {
                 let uv = vec2(x as f32 / WIDTH as f32 - centre, y as f32 / HEIGHT as f32 - 0.53);
                 let distance = (uv * vec2(2.4, 0.6)).length();
                 let a = (((key.soak as f32 * 0.01).sqrt() * 0.72 - distance) * 425.).clamp(0., 187.) as u8;
-                tint(texel, a, [134, 58, 51]);
+                tint(texel, a.max(self.cotton[i]), [134, 58, 51]);
             } else {
-                tint(texel, self.fabric[i], [255, 17, 13]);
+                tint(texel, self.fabric[i], [141, 49, 42]);
             }
         }
-        geometry::mips(data, WIDTH as usize, HEIGHT as usize);
     }
 }
 
-#[derive(Resource,Default)]
+#[derive(Resource, Default)]
 pub(super) struct SurfaceStainCanvas {
     key: Option<Field>,
     dirty: bool,
@@ -382,7 +461,7 @@ impl SurfaceStainCanvas {
         }
         let mut pixel=amber(tone,wash.sample(x,y).max(finish));
         let n=(x+y*WIDTH) as u32;
-        let grain=((n.wrapping_mul(0x9e3779b9)^n.wrapping_mul(0x8da6b343).rotate_left(11))>>29) as i8-4;
+        let grain=((n.wrapping_mul(0x9e3779b9)^n.wrapping_mul(0x8da6b343).rotate_left(11))>>30) as i8-2;
         for c in &mut pixel[..3] {*c=c.saturating_add_signed(grain);}
         pixel
     }
@@ -407,6 +486,7 @@ pub(super) fn upload(
                 continue;
             }
             if id == 1
+                && !canvas.transfer.changed
                 && previous
                     .zip(canvas.transfer.last)
                     .is_some_and(|(a, b)| a.soak == b.soak && a.enabled == b.enabled)
@@ -426,13 +506,14 @@ pub(super) fn upload(
     }
     let Some(mut image) = images.get_mut(&kit.image) else { return };
     let Some(data) = image.data.as_deref_mut() else { return };
-    for (i, pixel) in data.as_chunks_mut::<4>().0.iter_mut().take((WIDTH * HEIGHT) as usize).enumerate() {
-        *pixel = canvas.pixel(&work.case.plan.wash, i as i32 % WIDTH, i as i32 / WIDTH);
-        if enabled && work.case.plan.loss.trace_end > 0. && !work.case.plan.dressing && !work.case.done() {
+    for (n, pixel) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = texel(n);
+        let i = y * WIDTH as usize + x;
+        *pixel = canvas.pixel(&work.case.plan.wash, x as i32, y as i32);
+        if enabled && !work.case.plan.dressing && !work.case.done() {
             tint(pixel, canvas.transfer.map[i], [111, 43, 37]);
         }
     }
-    geometry::mips(data, WIDTH as usize, HEIGHT as usize);
     canvas.dirty = false;
     layer.set_changed();
 }
@@ -445,11 +526,10 @@ pub(super) struct Kit {
     window: Handle<Mesh>,
     fabric: Handle<StandardMaterial>,
     blue: Handle<StandardMaterial>,
-    forms:super::mannequin::Forms,
     cube: Handle<Mesh>,
     disc: Handle<Mesh>,
     colors: [Handle<StandardMaterial>; MARKS.len()],
-    props:[Handle<Mesh>;4],
+    props:[Handle<Mesh>;super::procedure::PROPS.len()],
     border:Handle<Mesh>,
     towel:Handle<Mesh>,
     cotton:Handle<StandardMaterial>,
@@ -460,6 +540,7 @@ pub(super) struct Kit {
     pub blade:Handle<Mesh>,
     pub rounded:Handle<Mesh>,
     trace:Handle<Mesh>,
+    drop:Handle<Mesh>,
     stain:Handle<StandardMaterial>,
     pub rail: Handle<StandardMaterial>,
     nylon: Handle<StandardMaterial>,
@@ -468,42 +549,39 @@ pub(super) struct Kit {
 }
 
 impl Kit {
-    pub fn new(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>, patient:&super::patient::Kit) -> Self {
-        let image = super::displays::blank_image((WIDTH as u32,HEIGHT as u32),images);
-        geometry::filtered(&mut images.get_mut(&image).unwrap());
+    pub fn new(cache:&mut super::style::MeshCache, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>, patient:&super::patient::Kit) -> Self {
+        use super::style::{self,MeshId};
+        // Bevy reuses an updated GPU image by copying only mip zero.
+        // Never sample stale lower levels of a live mask at table distance.
+        let image = field_image(images);
         let weave=geometry::weave(images);
-        let textiles=std::array::from_fn(|_|{
-            let h=super::displays::blank_image((WIDTH as u32,HEIGHT as u32),images);
-            geometry::filtered(&mut images.get_mut(&h).unwrap());
-            h
-        });
-        let binding=materials.add(StandardMaterial {base_color:Color::srgb_u8(48,85,101),
+        let textiles=std::array::from_fn(|_|field_image(images));
+        let binding=materials.add(StandardMaterial {base_color:Color::srgb_u8(218,218,218),
             base_color_texture:Some(textiles[0].clone()),perceptual_roughness:0.91,..default()});
-        let fabric=materials.add(StandardMaterial {base_color_texture:Some(image.clone()),
-            perceptual_roughness:0.76,..default()});
+        let fabric=materials.add(StandardMaterial {base_color:Color::srgb_u8(222,218,212),base_color_texture:Some(image.clone()),
+            perceptual_roughness:0.84,..default()});
         let cotton=materials.add(StandardMaterial {base_color:super::lighting::CLOTH,
             base_color_texture:Some(textiles[1].clone()),perceptual_roughness:0.94,..default()});
-        let blue=materials.add(StandardMaterial {base_color:Color::srgb_u8(48,85,101),
+        let blue=materials.add(StandardMaterial {base_color:style::DRAPE,
             base_color_texture:Some(weave),perceptual_roughness:0.91,..default()});
-        let rail=materials.add(StandardMaterial {base_color:Color::srgb_u8(201,211,216),
-            metallic_roughness_texture:Some(geometry::steel(images)),metallic:0.77,perceptual_roughness:0.43,..default()});
+        let rail=materials.add(StandardMaterial {metallic_roughness_texture:Some(geometry::steel(images)),..style::metal()});
         let stain=materials.add(StandardMaterial {base_color:Color::srgb_u8(112,46,40),
-            perceptual_roughness:0.52,..default()});
+            perceptual_roughness:0.81,..default()});
         let mut matte = |rgb: u32| materials.add(StandardMaterial {
             base_color: Color::srgb_u8((rgb>>16) as u8,(rgb>>8) as u8,rgb as u8),
-            perceptual_roughness: 0.92, ..default()
+            perceptual_roughness: style::MATTE, ..default()
         });
         Self {
-            image,textiles,binding,fabric,window:meshes.add(geometry::skin()),
-            blue,forms:patient.forms.clone(),cube:patient.cube.clone(),rail,cotton,stain,trace:meshes.add(geometry::trace()),
+            image,textiles,binding,fabric,window:meshes.add(geometry::cover()),
+            blue,cube:patient.cube.clone(),rail,cotton,stain,trace:meshes.add(geometry::trace()),drop:cache.get(MeshId::Drop,meshes),
             border:meshes.add(geometry::drape()),towel:meshes.add(geometry::towel()),
             marker:meshes.add(geometry::marker()),
-            strand:meshes.add(Cylinder::new(0.5,1.).mesh().resolution(10)),
-            rounded:meshes.add(geometry::rounded()),blade:meshes.add(geometry::blade()),
-            props:[Shape::Pin,Shape::Shard,Shape::Ring,Shape::Bolt].map(|s|meshes.add(geometry::prop(s))),
+            strand:cache.get(MeshId::Hex,meshes),
+            rounded:cache.get(MeshId::Bevel,meshes),blade:cache.resolve(super::tools::BLADE.source,meshes),
+            props:super::procedure::PROPS.map(|p|cache.resolve(p.source,meshes)),
             recess:meshes.add(geometry::recess()),
             ribbon:meshes.add(geometry::ribbon(false)),ink:meshes.add(geometry::ribbon(true)),
-            disc: meshes.add(Cylinder::new(0.5,1.).mesh().resolution(24)),
+            disc:cache.get(MeshId::Hex,meshes),
             colors: MARKS.map(|spec| matte(spec.color)),
             nylon:matte(0x162636),slate:matte(0x49474a),bevel:matte(0x956f5d),
         }
@@ -520,6 +598,7 @@ pub(super) struct Layer {
     persistent: usize,
     plan: Option<(TreatmentZone,bool)>,
     plate: Entity,
+    undraped: Entity,
 
 }
 
@@ -535,36 +614,8 @@ impl Layer {
     }
 }
 
-fn drape(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets, plate: Entity) {
-    // The fitted cover and its binding share the rigid sockets. The opaque
-    // work surface replaces the crown at the active socket only.
-    let mut wrap = |parent: Entity, mesh: &Handle<Mesh>, p: Vec3, scale: Vec3| {
-        commands.spawn((
-            ChildOf(parent),
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(kit.blue.clone()),
-            Transform::from_translation(p).with_scale(scale),
-        ));
-    };
-    let t = sockets.torso;
-    wrap(t.pivot, &kit.forms.shirt, Vec3::Y * 0.004, t.half + vec3(0.002, 0.006, 0.012));
-    let leg = sockets.legs[0];
-    let h = leg.half;
-    wrap(
-        leg.pivot,
-        &kit.forms.cover,
-        vec3(0.032, 0.008, h.z + 0.007),
-        vec3(h.x + 0.046, h.y + 0.006, h.z * 2. + 0.027),
-    );
-    for arm in sockets.arms {
-        let v = arm.half;
-        wrap(
-            arm.pivot,
-            &kit.forms.sleeve,
-            vec3(-v.x * 0.15, 0.004, 0.),
-            vec3(v.x * 0.895, v.y + 0.008, v.z + 0.013),
-        );
-    }
+fn drape(commands: &mut Commands, kit: &Kit, sheet: Handle<Mesh>, plate: Entity) {
+    commands.spawn((ChildOf(plate),Mesh3d(sheet),MeshMaterial3d(kit.blue.clone()),Transform::default()));
     for (mesh, mat, pose) in [
         (&kit.window, &kit.fabric, Transform::default()),
         (&kit.border, &kit.binding, Transform::default()),
@@ -575,68 +626,135 @@ fn drape(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets, plate: En
             Mesh3d(mesh.clone()),
             MeshMaterial3d(mat.clone()),
             pose,
+            // These layered surfaces share the baked contact gradient. Sampling
+            // the room shadow map here introduces stair steps in the close view.
+            bevy::light::NotShadowReceiver,
             bevy::light::NotShadowCaster,
         ));
     }
 }
 
-fn object_parts(commands:&mut Commands, kit:&Kit, root:Entity,wanted:Shape) {
-    commands.spawn((ChildOf(root),bevy::light::NotShadowCaster,
-        Mesh3d(kit.props[wanted as usize].clone()),MeshMaterial3d(kit.rail.clone()),Transform::default()));
+fn object_parts(commands: &mut Commands, kit: &Kit, root: Entity, wanted: Shape) {
+    commands.spawn((
+        ChildOf(root),
+        bevy::light::NotShadowCaster,
+        Mesh3d(kit.props[wanted as usize].clone()),
+        MeshMaterial3d(match wanted.def().finish {
+            super::procedure::Finish::Steel => kit.rail.clone(),
+            super::procedure::Finish::Slate => kit.slate.clone(),
+        }),
+        Transform::default(),
+    ));
 }
 
 #[derive(Component)]
 pub(super) struct SeamRoot;
 
-#[derive(Component,Clone,Copy)]
+#[derive(Component, Clone, Copy)]
 pub(super) enum Part {
-    Bed,Guide,Ink,Blade,Pen,Retractor(bool),Bead(usize),Eye(Edge), Thread(usize,usize), Preview, Needle, Handle,
+    Bed,
+    Guide,
+    Ink,
+    Blade,
+    Pen,
+    Retractor(bool),
+    Bead(usize),
+    Drop(usize),
+    Eye(Edge),
+    Thread(usize, usize),
+    Preview,
+    Needle,
+    Handle,
 }
-const LINKS:usize=6;
+const LINKS: usize = 3;
 pub(super) const THREAD_Y:f32=geometry::RIM_Y+0.00029;
 
 fn bed(half:f32,width:f32)->Transform {
     Transform::from_scale(vec3(half,1.,width))
 }
 
-pub(super) fn exam_site(commands:&mut Commands,kit:&Kit,parent:Entity,site:SiteAnchor,
-    object:super::procedure::Object,external:bool) {
-    let h=site.profile.half;
-    commands.spawn((ChildOf(parent),Mesh3d(kit.recess.clone()),MeshMaterial3d(kit.bevel.clone()),
-        bed(h.x,h.y),bevy::light::NotShadowCaster));
+pub(super) fn exam_site(
+    commands: &mut Commands,
+    kit: &Kit,
+    parent: Entity,
+    site: SiteAnchor,
+    object: super::procedure::Object,
+    external: bool,
+) {
+    if !external {
+        let h = site.profile.half;
+        commands.spawn((
+            ChildOf(parent),
+            Mesh3d(kit.recess.clone()),
+            MeshMaterial3d(kit.bevel.clone()),
+            bed(h.x,h.y),
+            bevy::light::NotShadowCaster,
+        ));
+    }
     if external {
-        let root=commands.spawn((ChildOf(parent),Transform::from_xyz(0.,seat_height(object.shape,object.scale()),0.)
-            .with_scale(Vec3::splat(object.scale())),Visibility::Inherited)).id();
-        object_parts(commands,kit,root,object.shape);
+        let root = commands
+            .spawn((
+                ChildOf(parent),
+                object.shape.def().pose(false, object.scale(), 0.),
+                Visibility::Inherited,
+            ))
+            .id();
+        object_parts(commands, kit, root, object.shape);
     }
 }
 
-fn mount_seam(commands:&mut Commands,kit:&Kit,plate:Entity,site:SiteAnchor) {
-    let root=commands.spawn((ChildOf(plate),SeamRoot,site.tangent(),Visibility::Inherited)).id();
-    let mut add=|part:Part,mat:&Handle<StandardMaterial>| {
-        let mesh=match part {
-            Part::Eye(_)=>&kit.disc, Part::Bead(_)=>&kit.trace, Part::Blade=>&kit.blade,
-            Part::Bed=>&kit.ribbon,Part::Pen=>&kit.marker,Part::Retractor(_)=>&kit.strand,
-            Part::Handle|Part::Thread(..)|Part::Preview|Part::Needle=>&kit.strand,
-            Part::Guide=>&kit.cube,Part::Ink=>&kit.ink,
+fn mount_seam(commands: &mut Commands, kit: &Kit, plate: Entity, site: SiteAnchor) {
+    let root = commands.spawn((ChildOf(plate), SeamRoot, site.tangent(), Visibility::Inherited)).id();
+    let mut add = |part: Part, mat: &Handle<StandardMaterial>| {
+        let mesh = match part {
+            Part::Drop(_) => &kit.drop,
+            Part::Eye(_) => &kit.disc,
+            Part::Bead(_) => &kit.trace,
+            Part::Blade => &kit.blade,
+            Part::Bed => &kit.ribbon,
+            Part::Pen => &kit.marker,
+            Part::Retractor(_) => &kit.strand,
+            Part::Handle | Part::Thread(..) | Part::Preview | Part::Needle => &kit.strand,
+            Part::Guide => &kit.cube,
+            Part::Ink => &kit.ink,
         };
-        commands.spawn((ChildOf(root),part,super::patient::Motion,Visibility::Hidden,Transform::default(),
-            Mesh3d(mesh.clone()),MeshMaterial3d(mat.clone()),bevy::light::NotShadowCaster));
+        commands.spawn((
+            ChildOf(root),
+            part,
+            super::patient::Motion,
+            Visibility::Hidden,
+            Transform::default(),
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(mat.clone()),
+            bevy::light::NotShadowReceiver,
+            bevy::light::NotShadowCaster,
+        ));
     };
-    add(Part::Bed,&kit.bevel);
-    add(Part::Guide,&kit.slate);
-    add(Part::Ink,&kit.nylon);
-    add(Part::Blade,&kit.rail);
-    add(Part::Pen,&kit.slate);
-    for side in [true,false]{add(Part::Retractor(side),&kit.rail);}
-    for i in 0..9 {add(Part::Bead(i),&kit.stain);}
-    for pair in 0..site.profile.pairs {
-        for side in [false,true] {add(Part::Eye(Edge{pair,side}),&kit.nylon);}
-        for i in 0..LINKS { add(Part::Thread(pair,i),&kit.nylon); }
+    add(Part::Bed, &kit.bevel);
+    add(Part::Guide, &kit.slate);
+    add(Part::Ink, &kit.nylon);
+    add(Part::Blade, &kit.rail);
+    add(Part::Pen, &kit.slate);
+    for side in [true, false] {
+        add(Part::Retractor(side), &kit.rail);
     }
-    add(Part::Preview,&kit.nylon);
-    add(Part::Needle,&kit.rail);
-    add(Part::Handle,&kit.slate);
+    for i in 0..9 {
+        add(Part::Bead(i), &kit.stain);
+    }
+    for i in 0..super::loss::DROPS {
+        add(Part::Drop(i), &kit.stain);
+    }
+    for pair in 0..site.profile.pairs {
+        for side in [false, true] {
+            add(Part::Eye(Edge { pair, side }), &kit.nylon);
+        }
+        for i in 0..LINKS {
+            add(Part::Thread(pair, i), &kit.nylon);
+        }
+    }
+    add(Part::Preview, &kit.nylon);
+    add(Part::Needle, &kit.rail);
+    add(Part::Handle, &kit.slate);
 }
 
 fn link(a:Vec3,b:Vec3,r:f32)->Transform {
@@ -646,7 +764,7 @@ fn link(a:Vec3,b:Vec3,r:f32)->Transform {
         .with_scale(vec3(r,d.length()+r*0.22,r))
 }
 
-type RibbonKey = (u64, bool, super::seam::Stroke, super::seam::Stroke, f32, f32);
+type RibbonKey = (u64, bool, bool, super::seam::Stroke, super::seam::Stroke, f32, f32);
 pub(super) fn seam_view(
     work: Res<Workspace>,
     kit: Res<Kit>,
@@ -662,19 +780,28 @@ pub(super) fn seam_view(
     let cutting = case.plan.cutting();
     let cut = &case.plan.incision;
     let loss = &case.plan.loss;
-    let key = (case.record.seed, cutting, cut.path, cut.ink, cut.spread, c.width());
-    if (open || cutting) && *last != Some(key) {
-        let bed_changed = last.is_none_or(|old| {
-            old.0 != key.0 || old.1 != key.1 || old.2 != key.2 || old.4 != key.4 || old.5 != key.5
+    let key = (case.record.seed, cutting, open, cut.path, cut.ink, cut.spread, c.width());
+    if *last != Some(key) {
+        let changed = last.is_none_or(|old| {
+            old.0 != key.0
+                || old.1 != key.1
+                || old.2 != key.2
+                || old.3 != key.3
+                || old.5 != key.5
+                || old.6 != key.6
         });
         *last = Some(key);
-        if bed_changed && let Some(mut mesh) = meshes.get_mut(&kit.ribbon) {
-            geometry::fit_ribbon(&mut mesh, c, cut, cutting, false);
+        if changed {
+            if let Some(mut mesh) = meshes.get_mut(&kit.window) {
+                geometry::fit_cover(&mut mesh, c, cut, cutting, open);
+            }
+            if (open || cut.progress > 0.)
+                && let Some(mut mesh) = meshes.get_mut(&kit.ribbon)
+            {
+                geometry::fit_ribbon(&mut mesh, c, cut, cutting, false);
+            }
         }
-        if cutting
-            && !cut.spreading()
-            && let Some(mut mesh) = meshes.get_mut(&kit.ink)
-        {
+        if cutting && let Some(mut mesh) = meshes.get_mut(&kit.ink) {
             geometry::fit_ribbon(&mut mesh, c, cut, true, true);
         }
     }
@@ -686,30 +813,35 @@ pub(super) fn seam_view(
         } else {
             match part {
                 Part::Bed if open || cut.progress > 0. => Some(Transform::IDENTITY),
-                Part::Guide if cutting && cut.drawing() => {
+                Part::Guide if cutting && case.plan.located && cut.drawing() => {
                     Some(Transform::from_xyz(0., 0.00013, 0.).with_scale(vec3(2. * h, 0.00010, 0.00042)))
                 }
-                Part::Ink if cutting && cut.mark > 0. && !cut.spreading() => Some(Transform::IDENTITY),
+                Part::Ink if cutting && cut.mark > 0. => Some(Transform::IDENTITY),
                 Part::Pen if cutting && cut.drawing() => cut.tip.map(|p| {
                     Transform::from_translation(at(p) - Vec3::Y * 0.00043).with_rotation(
                         Quat::from_rotation_arc(Vec3::X, vec3(0.032, 0.053, 0.025).normalize()),
                     )
                 }),
-                Part::Blade if cutting && !cut.drawing() && !cut.spreading() => cut.tip.map(|p| {
+                Part::Blade if cutting && !cut.drawing() => cut.tip.map(|p| {
                     Transform::from_translation(
-                        at(p) + Vec3::Y * if cut.dragging { -0.00052 } else { 0.003 },
+                        at(p) + Vec3::Y * if cut.dragging { -super::tools::BLADE.clearance } else { 0.003 },
                     )
                     .with_rotation(
                         Quat::from_rotation_y(-0.4)
-                            * Quat::from_rotation_z(0.34)
+                            * Quat::from_rotation_z(super::tools::BLADE.pitch)
                             * Quat::from_rotation_x(1.05),
                     )
                 }),
-                Part::Retractor(side) if cutting && cut.spreading() => {
+                Part::Retractor(side)
+                    if cutting && cut.progress > 0. && !cut.dragging && cut.path.contains(0.5) =>
+                {
                     let s = if side { 1. } else { -1. };
-                    let rim =
-                        vec2(0., cut.centre(0.5) + s * 0.00091_f32.lerp(c.site.profile.half.y, cut.spread));
+                    let (mid, width) = c.site.section(cut, c, true, 0.5);
+                    let rim = vec2(0., mid + s * width);
                     Some(link(at(rim), at(rim) + vec3(0.013, 0.021, s * 0.061), 0.0026))
+                }
+                Part::Drop(i) if *level == GoreLevel::Mild && loss.drops[i].radius > 0. => {
+                    Some(loss.drops[i].shape())
                 }
                 Part::Bead(i) if *level == GoreLevel::Mild && loss.trace_end > 0. && !closing => {
                     let r = loss.beads[i];
@@ -719,13 +851,8 @@ pub(super) fn seam_view(
                         None
                     } else {
                         let x = (2. * u - 1.) * h;
-                        let width = if cutting {
-                            0.00091_f32.lerp(c.site.profile.half.y, cut.spread)
-                        } else {
-                            c.width()
-                        };
-                        let mid = if cutting { cut.centre(u) } else { c.mid(x) };
-                        let z = mid + super::seam::rim_factor(x / h) * width * loss.direction(i);
+                        let (mid, width) = c.site.section(cut, c, cutting, u);
+                        let z = mid + width * loss.direction(i);
                         let scale = size.sqrt() * r;
                         Some(
                             Transform::from_translation(at(vec2(x, z)) - Vec3::Y * 0.00036)
@@ -753,7 +880,7 @@ pub(super) fn seam_view(
                         at(vec2(p.x - bow * 0.0018, mid + (p.y - mid) * t))
                             + Vec3::Y * bow * (0.0018 + c.width() * 0.14)
                     };
-                    Some(link(arc(i), arc(i + 1), 0.00165))
+                    Some(link(arc(i), arc(i + 1), c.site.profile.thread))
                 }
                 Part::Preview if closing => {
                     c.selected.zip(c.tip).map(|(e, p)| link(at(c.point(e)), at(p) + Vec3::Y * 0.003, 0.001))
@@ -774,63 +901,123 @@ pub(super) fn seam_view(
     }
 }
 
-pub(super) fn mount(commands: &mut Commands, kit: &Kit, sockets: &PatientSockets, initial: &[SurfaceMark],case:&super::cases::Case) {
-    let owner = sockets.arms[0].pivot;
-    let slots = std::array::from_fn(|_| commands.spawn((ChildOf(owner), SurfaceDecalSlot,
-        Transform::default(), Visibility::Hidden)).id());
+pub(super) fn mount(
+    commands: &mut Commands,
+    kit: &Kit,
+    sockets: &PatientSockets,
+    initial: &[SurfaceMark],
+    case: &super::cases::Case,
+    sheet: Handle<Mesh>,
+    frame: Transform,
+) {
+    let owner = sockets.get(case.zone()).pivot;
+    let slots = std::array::from_fn(|_| {
+        commands.spawn((ChildOf(owner), SurfaceDecalSlot, Transform::default(), Visibility::Hidden)).id()
+    });
     let plate = commands.spawn((ChildOf(owner), Transform::default(), Visibility::Hidden)).id();
-    drape(commands,kit,sockets,plate);
-    mount_seam(commands,kit,plate,case.plan.closure.site);
+    let undraped = commands.spawn((ChildOf(owner), frame, Visibility::Hidden)).id();
+    if !case.plan.closure.site.profile.reveal.progressive() && !case.placebo() {
+        exam_site(commands, kit, undraped, case.plan.closure.site, case.plan.object, case.def.has_object());
+    }
+    drape(commands, kit, sheet, plate);
+    mount_seam(commands, kit, plate, case.plan.closure.site);
     if case.def.has_object() {
-        let obj=case.plan.object;
+        let obj = case.plan.object;
         for index in 0..=usize::from(obj.second) {
-            let root = commands.spawn((ChildOf(plate), Seated(index), Visibility::Hidden,Transform::default())).id();
-            object_parts(commands,kit,root,if index==0 {obj.shape} else {Shape::Shard});
+            let root = commands
+                .spawn((
+                    ChildOf(plate),
+                    Seated(index),
+                    Visibility::Hidden,
+                    seated_pose(&case.plan, index == 1),
+                ))
+                .id();
+            object_parts(commands, kit, root, if index == 0 { obj.shape } else { Shape::Shard });
         }
     }
-    let mut layer = Layer { slots, marks: std::collections::VecDeque::with_capacity(MAX_MARKS_PER_PATIENT),
-        persistent: 0, plan: None, plate };
-    for mark in initial.iter().take(MAX_MARKS_PER_PATIENT) { layer.push(*mark); }
+    let mut layer = Layer {
+        slots,
+        marks: std::collections::VecDeque::with_capacity(MAX_MARKS_PER_PATIENT),
+        persistent: 0,
+        plan: None,
+        plate,
+        undraped,
+    };
+    for mark in initial.iter().take(MAX_MARKS_PER_PATIENT) {
+        layer.push(*mark);
+    }
     layer.persistent = layer.marks.len();
     commands.entity(owner).insert(layer);
 }
 
-// Above the 15 mm folded sleeve edge, even on a narrow arm.
-pub(super) const FIELD_HEIGHT: f32 = 0.022;
+// Minimum separation from the fitted cover includes the recessed floor.
+pub(super) const FIELD_HEIGHT: f32 = 0.026;
+pub(super) fn field_frame(site: &super::patient::Socket) -> Transform {
+    Transform::from_translation(site.world_pos + Vec3::Y * FIELD_HEIGHT).with_rotation(site.frame)
+}
+
+pub(super) fn seated_pose(plan: &super::procedure::ProcedurePlan, second: bool) -> Transform {
+    let obj = plan.object;
+    let moving = second == plan.fragment;
+    let prop = obj.prop(second);
+    let pos = if moving {
+        plan.position() - Vec2::from_angle(-obj.angle).rotate(prop.seat.xz())
+    } else {
+        obj.origin(second)
+    };
+    let scale = obj.piece_scale(second);
+    let c = &plan.closure.site;
+    let angle = if second && !c.profile.reveal.progressive() { -0.5 } else { obj.angle };
+    let frame = Transform::from_xyz(pos.x, geometry::facet(pos.y, c.radius), pos.y)
+        .with_rotation(Quat::from_rotation_y(angle));
+    frame * prop.pose(c.profile.reveal.progressive(), scale, if moving { plan.grip } else { 0. })
+}
 
 #[derive(Component)]
 pub(super) struct Seated(usize);
 
 #[expect(clippy::too_many_arguments, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
-pub(super) fn sync(time:Res<Time>,mut commands: Commands, mut canvas: ResMut<SurfaceStainCanvas>, kit: Res<Kit>, work: Res<Workspace>,
-    patients: Query<(&PatientRoot,&PatientSockets)>, mut layers: Query<&mut Layer>,
-    mut objects: Query<(&Seated,&mut Transform,&mut Visibility)>) {
-    let Some((_,sockets)) = patients.iter().find(|(root,_)| root.0==Room3d::Op) else { return };
+pub(super) fn sync(
+    time: Res<Time>,
+    mut commands: Commands,
+    mut canvas: ResMut<SurfaceStainCanvas>,
+    kit: Res<Kit>,
+    work: Res<Workspace>,
+    patients: Query<(&PatientRoot, &PatientSockets)>,
+    mut layers: Query<&mut Layer>,
+    mut objects: Query<(&Seated, &mut Transform, &mut Visibility)>,
+) {
+    let Some((_, sockets)) = patients.iter().find(|(root, _)| root.0 == Room3d::Op) else { return };
     let Ok(mut layer) = layers.single_mut() else { return };
     let case = &work.case;
     let zone = case.zone();
     let plan = &case.plan;
     let obj = plan.object;
-    let show = !case.placebo() && case.def.target_room==Room3d::Op;
-    canvas.prepare(case,sockets.skin,time.delta_secs());
-    for (index,mut pose,mut vis) in &mut objects {
-        let second = index.0==1;
-        let present = case.prop_present()
-            && if second { obj.second } else { !plan.fragment };
+    let show = !case.placebo() && case.def.target_room == Room3d::Op && plan.current().kind != Action::Verify;
+    canvas.prepare(case, sockets.skin, time.delta_secs());
+    for (index, mut pose, mut vis) in &mut objects {
+        if let Some(mut sample) = work.bench.sample(index.0) {
+            // Keep the original entity and mesh, including across room swaps.
+            let field = field_frame(sockets.get(zone));
+            let inv = field.rotation.inverse();
+            sample.translation = inv * (sample.translation - field.translation);
+            sample.rotation = inv * sample.rotation;
+            pose.set_if_neq(sample);
+            vis.set_if_neq(Visibility::Inherited);
+            continue;
+        }
+        let second = index.0 == 1;
+        let present = case.exposed() && if second { obj.second } else { !plan.fragment };
         vis.set_if_neq(if present { Visibility::Inherited } else { Visibility::Hidden });
-        if !present { continue; }
-        let moving = second==plan.fragment;
-        let pos = if moving { plan.position() } else { obj.fragment() };
-        let scale = if second { 0.53 } else { obj.scale() };
-        let lift = if moving { plan.grip*0.018 } else { 0. };
-        let seat=if second {seat_height(Shape::Shard,scale)} else {seat_height(obj.shape,scale)};
-        pose.set_if_neq(Transform::from_xyz(pos.x,seat+lift+geometry::crown(pos.y),pos.y)
-            .with_rotation(Quat::from_rotation_y(if second { -0.5 } else { obj.angle }))
-            .with_scale(Vec3::splat(scale)));
+        if !present {
+            continue;
+        }
+        pose.set_if_neq(seated_pose(plan, second));
     }
-    let key = (zone,show);
+    let key = (zone, show);
     if layer.plan==Some(key) { return; }
     let site = sockets.get(zone);
+    commands.entity(layer.undraped).insert(if show { Visibility::Hidden } else { Visibility::Inherited });
     commands.entity(layer.plate).insert((ChildOf(site.pivot),
         Transform::from_translation(site.local_offset + Vec3::Y*FIELD_HEIGHT).with_rotation(Quat::from_rotation_y(site.yaw)),
         if show { Visibility::Inherited } else { Visibility::Hidden }));

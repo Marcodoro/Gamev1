@@ -1,4 +1,6 @@
+mod style;
 mod camera;
+mod collection;
 mod clinic_hub;
 mod cases;
 mod chart;
@@ -45,7 +47,7 @@ use tools::{Tool, ToolId};
 
 const TEAL: Color = Color::srgb_u8(0x2a, 0x69, 0x5b);
 const AMBER: Color = Color::srgb_u8(0xc9, 0x8b, 0x32);
-const CHARCOAL: Color = Color::srgb_u8(0x0e, 0x13, 0x14);
+use style::CHARCOAL;
 
 pub struct OpRoomPlugin;
 
@@ -123,8 +125,8 @@ impl Plugin for OpRoomPlugin {
             .add_systems(Update, (resize, ui::resize, lighting::sync_room_lighting.before(camera::navigate)))
             .add_systems(Update, (camera::navigate,
                 (cases::prepare, interact, sync_models, tools::return_bays, patient::animate, garment::animate, ui::clipboard, ui::accounts, ui::update, ui::panels).chain().run_if(playing).run_if(|rig:Res<Rig>|rig.room!=Room3d::ClinicHub),
-                (fx::sync, tools::dock_scalpel, fx::seam_view, fx::upload, loss::hand).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
-                clinic_hub::update, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
+                (fx::sync, collection::sync, tools::dock_scalpel, fx::seam_view, fx::upload, loss::hand).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
+                lighting::field_shadows, clinic_hub::occupants, patient::blink.run_if(playing), clinic_hub::update, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
         app.add_systems(Update, ui::fps.run_if(playing));
         #[cfg(debug_assertions)]
@@ -135,20 +137,22 @@ impl Plugin for OpRoomPlugin {
 
 fn playing(mode: Res<Mode>) -> bool { mode.playing() }
 
+const LOW_RES_HEIGHT: u32 = 360;
+
 fn target_size(resolution: SceneResolution, window: &Window) -> UVec2 {
-    match resolution {
-        SceneResolution::Native => (viewport(window.size()).size() * window.scale_factor()).round().as_uvec2().max(UVec2::ONE),
-        SceneResolution::P360 => UVec2::new(640, 360),
-        SceneResolution::P270 => UVec2::new(480, 270),
-    }
+    let physical = window.physical_size().max(UVec2::ONE);
+    let height = match resolution {
+        SceneResolution::Native => return physical,
+        SceneResolution::P360 => LOW_RES_HEIGHT,
+        SceneResolution::P270 => 270,
+    };
+    let width = (physical.x as f32 * height as f32 / physical.y as f32).round();
+    UVec2::new(width.max(1.) as u32, height)
 }
 
-// Fit whole 16:9 units. Drawing and all pointer paths use this same rectangle.
+// The native UI and nearest-sampled canvas share the entire logical window.
 fn viewport(window: Vec2) -> Rect {
-    let unit = (window.x / 16.).min(window.y / 9.).floor().max(1.);
-    let size = vec2(16., 9.) * unit;
-    let origin = ((window - size) * 0.5).floor();
-    Rect::from_corners(origin, origin + size)
+    Rect::from_corners(Vec2::ZERO, window.max(Vec2::ONE))
 }
 
 fn canvas(size: UVec2) -> Image {
@@ -165,13 +169,15 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
     let rooms = Rooms::spawn(&mut commands);
     let lights = lighting::RoomLightRig::spawn(&mut commands);
     commands.insert_resource(lights);
-    let patient = patient::Kit::new(&mut meshes, &mut materials);
-    let fx=fx::Kit::new(&mut meshes,&mut materials,&mut images,&patient);
-    tools::furnish(&mut commands, &rooms, fx.rounded.clone(), &mut meshes, &mut materials);
+    let mut cache=style::MeshCache::new(&assets);
+    let patient = patient::Kit::new(&mut cache,&mut meshes, &mut materials);
+    let fx=fx::Kit::new(&mut cache,&mut meshes,&mut materials,&mut images,&patient);
+    tools::furnish(&mut commands, &rooms, &mut cache, &fx, &mut meshes, &mut materials);
+    collection::spawn(&mut commands,rooms.get(Room3d::Op).root,&fx);
     tools::scalpel(&mut commands,rooms.get(Room3d::Op).root,&fx);
     let work_cube=fx.rounded.clone();
     let hub=clinic_hub::ClinicState::default();
-    clinic_hub::spawn(&mut commands,rooms.get(Room3d::ClinicHub).root,&hub,&fx,&patient.forms,&mut meshes,&mut materials);
+    clinic_hub::spawn(&mut commands,rooms.get(Room3d::ClinicHub).root,&hub,&fx,&mut meshes,&mut materials);
     commands.insert_resource(hub);
     commands.insert_resource(fx);
     commands.insert_resource(patient);
@@ -180,7 +186,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
     let vitals = exam::spawn(&mut commands, &assets, rooms.get(Room3d::Exam),
         &mut meshes, &mut materials, &mut images);
     commands.insert_resource(rooms);
-    let target = images.add(canvas(target_size(SceneResolution::Native, &window)));
+    let target = images.add(canvas(target_size(SceneResolution::default(), &window)));
     commands.spawn((
         OpCamera,
         Camera3d::default(),
@@ -191,7 +197,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
         RenderTarget::Image(target.clone().into()),
         Msaa::Off,
         bevy::core_pipeline::prepass::DepthPrepass,
-        bevy::anti_alias::smaa::Smaa { preset: bevy::anti_alias::smaa::SmaaPreset::Medium },
+        RenderLayers::layer(0),
         Tonemapping::None,
         DebandDither::Disabled,
         ShadowFilteringMethod::Hardware2x2,
@@ -304,6 +310,13 @@ fn switch(
 ) {
     use ui::{MenuAction, MenuState};
     if clinic.smoke { return; }
+    if mode.active() && window.focused && keys.just_pressed(KeyCode::F9) {
+        // Also invalidate a sleeping title screen when replacing the target.
+        mode.set_changed();
+        let pref = &mut clinic.game.prefs.resolution;
+        *pref =
+            if *pref == SceneResolution::Native { SceneResolution::P360 } else { SceneResolution::Native };
+    }
     let toggle = cfg!(debug_assertions) && keys.just_pressed(KeyCode::F7);
     let click = mouse.just_pressed(MouseButton::Left);
     let escape = keys.just_pressed(KeyCode::Escape);
@@ -852,13 +865,13 @@ fn interact(
                 } else if patient {
                     work.hint = tool.id.name();
                     let socket = sockets.get(work.case.zone());
-                    let frame=Quat::from_rotation_y(table.surface().yaw+socket.yaw);
+                    let frame=socket.frame;
                     let surface=socket.world_pos.y+fx::FIELD_HEIGHT;
                     aim=ray.and_then(|r| {
                         let p=plane(r,surface)?;
                         let z=(frame.inverse()*(p-socket.world_pos)).z;
-                        let at=plane(r,surface+geometry::crown(z.clamp(-0.04,0.04)))?;
-                        Some(at+Vec3::Y*tool.half.y+frame*Vec3::X*work.case.plan.drift(tool.id))
+                        let at=plane(r,surface+geometry::facet(z.clamp(-0.04,0.04),socket.half.z))?;
+                        Some(at+Vec3::Y*tool.id.def().clearance+frame*Vec3::X*work.case.plan.drift(tool.id))
                     });
                 } else {
                     aim = ray.and_then(|r| plane(r, work.bench(room).prep().top.y + physics::LIFT));
@@ -903,6 +916,11 @@ fn interact(
                             }
                         }
                     }
+                } else if prep && let Some(dish)=bench.dish()
+                    && let Some(at)=plane(ray,dish.y+0.009)
+                    && (at-dish).xz().abs().cmple(vec2(0.094,0.054)).all() {
+                    work.hint="NUDGE COLLECTION DISH";
+                    if click {work.bench.nudge((dish-at).xz());}
                 } else if exam && patient && work.case.garment.hit(ray) {
                     if click { work.case.garment.toggle(); }
                 } else if prep {
@@ -963,19 +981,27 @@ fn interact(
     let site = sockets.get(work.case.zone());
     let contact = held.and_then(|(tool,pos,speed)| {
         if aim?.xz().distance(pos.xz())>0.065 { return None; }
-        let local = Quat::from_rotation_y(-table.surface().yaw-site.yaw)*(pos-site.world_pos);
+        let local = site.frame.inverse()*(pos-site.world_pos);
         (local.y.abs()<0.125).then_some(procedure::Contact { id:tool.id,point:local.xz(),speed })
     });
     let plan = &mut work.case.plan;
     let prev = plan.index;
-    if patient || plan.elapsed>0. {
-        plan.tick(dt.min(0.1),contact,missing,&mut game.effects);
+    let piece = plan.fragment;
+    let held_piece =
+        (room == Room3d::Op && plan.current().kind == procedure::Action::Extract && plan.engaged())
+            .then(|| fx::seated_pose(plan, piece));
+    if patient || plan.elapsed > 0. {
+        plan.tick(dt.min(0.1), contact, missing, &mut game.effects);
     }
     if closing && plan.dressing {
-        rig.go(Station::Overview,&table);
+        rig.go(Station::Overview, &table);
     }
-    if plan.errors>0 && plan.warning=="WRONG TOOL / CHECK STEP" {
-        work.hint="! WRONG TOOL";
+    let released = held_piece.filter(|_| plan.extracted || plan.fragment != piece);
+    if plan.errors > 0 && plan.warning == "WRONG TOOL / CHECK STEP" {
+        work.hint = "! WRONG TOOL";
+    }
+    if let Some(local) = released {
+        work.bench.collect(usize::from(piece), fx::field_frame(site) * local);
     }
     if work.case.plan.index!=prev {
         if work.case.plan.steps[prev].kind==procedure::Action::Clean {
@@ -996,6 +1022,7 @@ fn interact(
 #[expect(clippy::type_complexity, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
 fn sync_models(
     work: Res<Workspace>, rig: Res<Rig>,
+    seam_root:Query<&GlobalTransform,With<fx::SeamRoot>>,
     mut models: Query<(&tools::Model, &mut Visibility, &mut Transform)>,
     mut drawers: Query<(&tools::DrawerModel, &mut Transform), (Without<tools::Model>,Without<scene::PropModel>)>,
     mut props: Query<(&scene::PropModel, &mut Transform), Without<tools::Model>>,
@@ -1014,8 +1041,16 @@ fn sync_models(
         let bench = work.bench(rig.room);
         if let Some((tool, mut p, mut q, patient)) = bench.poses().find(|(t, ..)| t.id == model.0) {
             if patient && rig.locked() && bench.held() == Some(tool.id) {
-                let tip = p + q*tool.tip();
-                q *= Quat::from_rotation_x(-0.26-0.28*rig.zoom);
+                let mut tip = p + q*tool.tip();
+                let plan=&work.case.plan;
+                if plan.current().kind==procedure::Action::Extract && plan.engaged()
+                    && tool.id.def().allows(procedure::Action::Extract)
+                    && let Ok(root)=seam_root.single() {
+                    let seat=fx::seated_pose(plan,plan.fragment);
+                    let local=plan.closure.site.frame().compute_affine().inverse().transform_point3(seat.translation);
+                    tip=root.transform_point(local);
+                }
+                q *= Quat::from_rotation_x(tool.id.def().pitch-0.28*rig.zoom);
                 p = tip - q*tool.tip();
             }
             pose.set_if_neq(Transform::from_translation(p).with_rotation(q));
@@ -1272,9 +1307,9 @@ mod tests {
     }
 
     #[test]
-    fn square_pixels_and_pointer_share_the_centered_viewport() {
+    fn canvas_and_pointer_share_the_full_aspect_correct_viewport() {
         for preset in [SceneResolution::Native,SceneResolution::P360,SceneResolution::P270] {
-            for window in [vec2(1280.,720.), vec2(1920.,1200.), vec2(3440.,1440.), vec2(999.,771.)] {
+            for window in [vec2(2560.,1440.), vec2(1920.,1200.), vec2(3440.,1440.), vec2(999.,771.)] {
                 let rect = viewport(window);
                 let win = Window { resolution: bevy::window::WindowResolution::new(window.x as u32,window.y as u32), ..default() };
                 let size=target_size(preset,&win);
@@ -1283,8 +1318,14 @@ mod tests {
                     SceneResolution::P360 => assert_eq!(size.y,360),
                     SceneResolution::P270 => assert_eq!(size.y,270),
                 }
-                let ratio = rect.size() / size.as_vec2();
-                assert_eq!(ratio.x, ratio.y);
+                assert!((rect.width() / rect.height() * size.y as f32 - size.x as f32).abs() <= 0.501);
+                for uv in [Vec2::ZERO, vec2(0.13,0.87), Vec2::splat(0.5), vec2(0.999,0.995)] {
+                    for dpi in [1., 1.5, 2.] {
+                        let p = camera::pointer_pixel(window / dpi, uv * window / dpi, size.as_vec2()).unwrap();
+                        assert!(p.distance(uv * size.as_vec2()) < 0.001);
+                    }
+                }
+                assert!(camera::pointer_pixel(window, -Vec2::X, size.as_vec2()).is_none());
                 assert!((rect.center() - window*0.5).length() < 1.);
                 assert!(rect.max.cmple(window).all());
             }

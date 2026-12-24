@@ -11,19 +11,30 @@ use CaseVisibility::*;
 pub(super) enum Rarity { Common, Uncommon, Rare }
 const POOL: [(Rarity,u32);3] = [(Rarity::Common,55),(Rarity::Uncommon,30),(Rarity::Rare,15)];
 
-#[derive(Clone,Copy)]
+#[derive(Clone, Copy)]
+pub struct SiteDef {
+    pub regions: &'static [TreatmentZone],
+    pub profile: SiteProfile,
+}
+const HIDDEN: &[SiteDef] = &[SiteDef { regions: &exam::ZONES, profile: super::seam::INTERNAL }];
+#[derive(Clone, Copy, Default)]
+pub struct Modifiers {
+    pub require_prep: bool,
+}
+#[derive(Clone, Copy)]
 pub(super) struct CaseDef {
     pub id: Kind,
     pub visibility: CaseVisibility,
-    pub site: SiteProfile,
+    pub sites: &'static [SiteDef],
+    pub props: &'static [procedure::Shape],
+    pub modifiers: Modifiers,
     pub label: &'static str,
     pub target_room: Room3d,
     pub scheduled: bool,
     pub min_age: Option<u8>,
     pub rarity: Rarity,
     pub weight: u32,
-    pub zone_pool: &'static [TreatmentZone],
-    pub severity_range: (i32,i32),
+    pub severity_range: (i32, i32),
     pub base_payout: i32,
     pub time_budget_secs: f32,
     pub risk_weight: f32,
@@ -31,14 +42,64 @@ pub(super) struct CaseDef {
 }
 
 impl CaseDef {
-    pub fn has_object(&self)->bool { self.visibility!=Surface }
+    pub fn has_object(&self) -> bool {
+        !self.props.is_empty()
+    }
+    pub fn site(&self) -> SiteDef {
+        self.sites[0]
+    }
+    fn plan(&self, seed: u64, mut object: procedure::Object) -> ProcedurePlan {
+        let profile = self.site().profile;
+        object.angle += profile.reveal.axis();
+        if profile.reveal.progressive() && object.second {
+            object.fragment_seat = Some(
+                object.offset + Vec2::from_angle(-object.angle).rotate(vec2(profile.half.x * 0.815, 0.)),
+            );
+        }
+        let mut plan = ProcedurePlan::new(
+            self.plan_template,
+            seed,
+            object,
+            self.time_budget_secs,
+            self.risk_weight,
+            profile,
+        );
+        plan.wash.exclude((!profile.reveal.progressive()).then_some(plan.closure.site));
+        if self.modifiers.require_prep {
+            for step in &mut plan.steps {
+                if step.phase == procedure::Phase::Prep {
+                    step.allow_skip = false;
+                }
+            }
+        }
+        plan
+    }
 }
 
 const FOREIGN: CaseDef = CaseDef {
-    id: Kind::Object, label: "EXTERNAL FOREIGN OBJECT",
-    visibility: ExternalVisible, site:SiteProfile {opening:Opening::Sleeve(Vec2::new(0.048,0.023)),..STANDARD}, target_room: Room3d::Op,
-    scheduled: false, min_age: None, rarity: Rarity::Common, weight: 68, zone_pool: &[Forearm],
-    severity_range: (1,3), base_payout: 100, time_budget_secs: 110., risk_weight: 1.,
+    id: Kind::Object,
+    label: "EXTERNAL FOREIGN OBJECT",
+    props: &[
+        procedure::Shape::Pin,
+        procedure::Shape::Shard,
+        procedure::Shape::Ring,
+        procedure::Shape::Bolt,
+    ],
+    visibility: ExternalVisible,
+    sites: &[SiteDef {
+        regions: &[Forearm],
+        profile: SiteProfile { opening: Opening::Sleeve(Vec2::new(0.048, 0.023)), ..STANDARD },
+    }],
+    target_room: Room3d::Op,
+    scheduled: false,
+    min_age: None,
+    rarity: Rarity::Common,
+    weight: 68,
+    modifiers: Modifiers { require_prep: false },
+    severity_range: (1, 3),
+    base_payout: 100,
+    time_budget_secs: 110.,
+    risk_weight: 1.,
     plan_template: procedure::RETRIEVAL,
 };
 
@@ -46,20 +107,68 @@ const FOREIGN: CaseDef = CaseDef {
 // Only playable templates enter the lottery. Draw a tier before weighting eligible rows.
 pub(super) const REGISTRY: &[CaseDef] = &[
     FOREIGN,
-    CaseDef { id: Kind::Heat, label: "MINOR HEAT SURFACE CARE", target_room: Room3d::Exam,
-        weight: 0, severity_range: (1,2), base_payout: 64, time_budget_secs: 75.,
-        risk_weight: 0.75, plan_template: &[], ..FOREIGN },
-    CaseDef { visibility:InternalHidden,site:STANDARD,label:"INTERNAL FOREIGN OBJECT",zone_pool:&exam::ZONES,
-        plan_template:procedure::INTERNAL,rarity: Rarity::Uncommon, weight: 70, severity_range: (3,4), base_payout: 118,
-        risk_weight: 1.1, ..FOREIGN },
-    CaseDef { id:Kind::Seam,label:"SURFACE CLOSURE",visibility:Surface,site:STANDARD,
-        zone_pool:&[Torso],weight:32,base_payout:85,plan_template:procedure::SURFACE,..FOREIGN },
-    CaseDef { id: Kind::Align, label: "SIMPLE SHOULDER RESET", target_room: Room3d::Exam,
-        rarity: Rarity::Uncommon, weight: 0, zone_pool: &[Shoulder], severity_range: (2,3),
-        base_payout: 78, time_budget_secs: 82., plan_template: &[], ..FOREIGN },
-    CaseDef { visibility:InternalHidden,site:STANDARD,label:"INTERNAL FOREIGN OBJECT",zone_pool:&exam::ZONES,
-        plan_template:procedure::INTERNAL,rarity: Rarity::Rare, severity_range: (4,5), base_payout: 142,
-        time_budget_secs: 92., risk_weight: 1.25, ..FOREIGN },
+    CaseDef {
+        id: Kind::Heat,
+        props: &[],
+        label: "MINOR HEAT SURFACE CARE",
+        target_room: Room3d::Exam,
+        weight: 0,
+        severity_range: (1, 2),
+        base_payout: 64,
+        time_budget_secs: 75.,
+        risk_weight: 0.75,
+        plan_template: &[],
+        ..FOREIGN
+    },
+    CaseDef {
+        visibility: InternalHidden,
+        sites: HIDDEN,
+        label: "INTERNAL FOREIGN OBJECT",
+        plan_template: procedure::INTERNAL,
+        rarity: Rarity::Uncommon,
+        weight: 70,
+        severity_range: (3, 4),
+        base_payout: 118,
+        risk_weight: 1.1,
+        ..FOREIGN
+    },
+    CaseDef {
+        id: Kind::Seam,
+        label: "SURFACE CLOSURE",
+        visibility: Surface,
+        props: &[],
+        sites: &[SiteDef { regions: &[Torso], profile: STANDARD }],
+        weight: 32,
+        base_payout: 85,
+        plan_template: procedure::SURFACE,
+        ..FOREIGN
+    },
+    CaseDef {
+        id: Kind::Align,
+        props: &[],
+        label: "SIMPLE SHOULDER RESET",
+        target_room: Room3d::Exam,
+        rarity: Rarity::Uncommon,
+        weight: 0,
+        sites: &[SiteDef { regions: &[Shoulder], profile: STANDARD }],
+        severity_range: (2, 3),
+        base_payout: 78,
+        time_budget_secs: 82.,
+        plan_template: &[],
+        ..FOREIGN
+    },
+    CaseDef {
+        visibility: InternalHidden,
+        sites: HIDDEN,
+        label: "INTERNAL FOREIGN OBJECT",
+        plan_template: procedure::INTERNAL,
+        rarity: Rarity::Rare,
+        severity_range: (4, 5),
+        base_payout: 142,
+        time_budget_secs: 92.,
+        risk_weight: 1.25,
+        ..FOREIGN
+    },
 ];
 
 fn draw<'a>(rows: &'a [CaseDef], age: i32, rng: &mut Dice) -> Option<&'a CaseDef> {
@@ -85,7 +194,7 @@ fn draw<'a>(rows: &'a [CaseDef], age: i32, rng: &mut Dice) -> Option<&'a CaseDef
 pub(super) fn select(seed: u64, age: i32) -> (&'static CaseDef,TreatmentZone) {
     let mut dice = Dice(seed ^ 0x7d39_8ecc_2375_6d10);
     let def = draw(REGISTRY,age,&mut dice).expect("registry needs an all-age case");
-    (def,def.zone_pool[dice.next() as usize%def.zone_pool.len()])
+    (def,def.site().regions[dice.next() as usize%def.site().regions.len()])
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -148,7 +257,7 @@ pub(super) struct Case {
 fn signature(seed: u64) -> (Kind,TreatmentZone,usize,Room3d) {
     let chart = PatientChart::new(seed);
     let (def,zone) = select(seed,chart.age);
-    (def.id,zone,procedure::Object::new(seed,chart.severity,def.rarity==Rarity::Rare).size,def.target_room)
+    (def.id,zone,procedure::Object::new(seed,chart.severity,def.rarity==Rarity::Rare,def.props).size,def.target_room)
 }
 
 fn next_seed(seed: u64) -> u64 {
@@ -204,17 +313,16 @@ impl Case {
     pub fn first(seed: u64) -> Self {
         let chart = PatientChart::new(seed);
         let (def,zone) = select(seed,chart.age);
-        let mut object = procedure::Object::new(seed,chart.severity,def.rarity==Rarity::Rare);
+        let mut object = procedure::Object::new(seed,chart.severity,def.rarity==Rarity::Rare,def.props);
         // Keep both lips within the 60 mm skin window at every generated angle.
         object.angle*=0.23;
         object.offset.y*=0.4;
-        if def.visibility==Surface {
+        if !def.has_object() {
             object.offset=Vec2::ZERO;
             object.angle=0.;
             object.second=false;
         }
-        let mut plan=ProcedurePlan::new(def.plan_template,seed,object,def.time_budget_secs,def.risk_weight,def.site);
-        plan.wash.exclude((def.visibility!=InternalHidden).then_some(plan.closure.site));
+        let plan=def.plan(seed,object);
         let mut exam=Exam::new(seed);
         exam.kind=def.id;
         Self {
@@ -246,13 +354,22 @@ impl Case {
         }
     }
 
-    pub fn slot_open(&self)->bool {
-        !self.placebo() && !self.plan.dressing && !self.done() &&
-            self.plan.current().phase!=procedure::Phase::Recovery &&
-            (self.def.visibility!=InternalHidden || self.plan.accessed)
+    // The logical grip gate is independent of visibility. The panels provide occlusion.
+    pub fn exposed(&self) -> bool {
+        self.def.has_object()
+            && !self.plan.extracted
+            && !self.placebo()
+            && (self.slot_open() || self.plan.cutting() && self.plan.incision.progress > 0.)
+    }
+    pub fn slot_open(&self) -> bool {
+        !self.placebo()
+            && !self.plan.dressing
+            && !self.done()
+            && self.plan.current().phase != procedure::Phase::Recovery
+            && (!self.plan.closure.site.profile.reveal.progressive() || self.plan.accessed)
     }
 
-    pub fn prop_present(&self)->bool {
+    pub fn prop_present(&self) -> bool {
         self.slot_open() && self.def.has_object() && !self.plan.extracted
     }
 
@@ -431,7 +548,7 @@ impl Case {
 pub(super) fn prepare(
     mut commands: Commands, mut clinic: ResMut<super::Clinic>, rooms: Res<Rooms>, mut rig: ResMut<Rig>, mut work: ResMut<Workspace>,
     kit: Res<patient::Kit>, fx: Res<super::fx::Kit>, mut hub: ResMut<super::clinic_hub::ClinicState>,
-    table: Res<TablePlacement>, old: Query<Entity, With<PatientRoot>>,
+    mut meshes: ResMut<Assets<Mesh>>, table: Res<TablePlacement>, old: Query<Entity, With<PatientRoot>>,
     window: Single<&Window>, mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
 ) {
@@ -468,18 +585,51 @@ pub(super) fn prepare(
     if !work.case.rebuild && !table.is_changed() { return; }
     let seed = work.case.record.seed;
     let a = patient::generate_appearance(seed);
-    let sockets = patient::spawn_patient_rig(&mut commands, rooms.get(Room3d::Op).root,
-        &kit, table.surface(), &a, &mut work.bench, Room3d::Op);
-    super::fx::mount(&mut commands, &fx, &sockets, &a.persistent_marks,&work.case);
-    let exam=exam::patient(&mut commands,rooms.get(Room3d::Exam).root,&kit,&a,&mut work.exam_bench);
-    let site=exam.get(work.case.zone());
-    let anchor=work.case.plan.closure.site;
-    if work.case.def.visibility!=InternalHidden {
-        let frame=super::garment::opening(&mut commands,&kit,&exam,site,anchor,kit.gown(&a));
-        let finding=commands.spawn((ChildOf(site.pivot),super::garment::Finding,patient::Motion,
-            Visibility::Hidden,frame)).id();
-        super::fx::exam_site(&mut commands,&fx,finding,anchor,work.case.plan.object,
-            work.case.def.has_object());
+    let object = work.case.plan.object;
+    work.bench.prepare_pan(object);
+    for id in super::tools::CATALOG {
+        if id.tier() == super::tools::ToolTier::Proper {
+            let tool = id.quote(work.career(&clinic.game));
+            work.bench.stock(tool);
+        }
+    }
+    let sockets = patient::spawn_patient_rig(
+        &mut commands,
+        rooms.get(Room3d::Op).root,
+        &kit,
+        table.surface(),
+        &a,
+        &mut work.bench,
+        Room3d::Op,
+    );
+    work.case.plan.closure.site.radius = sockets.get(work.case.zone()).half.z;
+    let socket = sockets.get(work.case.zone());
+    let sheet = meshes.add(super::geometry::surgical_drape(&sockets, socket));
+    let frame = super::garment::opening(
+        &mut commands,
+        &kit,
+        &sockets,
+        socket,
+        work.case.plan.closure.site,
+        kit.gown(&a),
+    );
+    super::fx::mount(&mut commands, &fx, &sockets, &a.persistent_marks, &work.case, sheet, frame);
+    let exam = exam::patient(&mut commands, rooms.get(Room3d::Exam).root, &kit, &a, &mut work.exam_bench);
+    let site = exam.get(work.case.zone());
+    let anchor = work.case.plan.closure.site;
+    if !anchor.profile.reveal.progressive() {
+        let frame = super::garment::opening(&mut commands, &kit, &exam, site, anchor, kit.gown(&a));
+        let finding = commands
+            .spawn((ChildOf(site.pivot), super::garment::Finding, patient::Motion, Visibility::Hidden, frame))
+            .id();
+        super::fx::exam_site(
+            &mut commands,
+            &fx,
+            finding,
+            anchor,
+            work.case.plan.object,
+            work.case.def.has_object(),
+        );
     }
     work.case.exam.quirk = a.quirk;
     #[cfg(debug_assertions)]
@@ -507,7 +657,7 @@ mod tests {
         for v in [ExternalVisible,InternalHidden] {
             let mut c=example(v);
             let external=v==ExternalVisible;
-            assert_eq!(matches!(c.def.site.opening,Opening::Sleeve(_)),external);
+            assert_eq!(matches!(c.def.site().profile.opening,Opening::Sleeve(_)),external);
             for state in [GarmentState::Covered,GarmentState::Lifted(0.9),GarmentState::Removed] {
                 c.garment.state=state;
                 assert_eq!((c.visible(),c.prop_present(),c.slot_open()),(external,external,external));
@@ -540,9 +690,7 @@ mod tests {
                     }
                     c.plan.access(None,false,false,0.02);
                 }
-                assert!(c.plan.incision.spreading() && !c.prop_present());
-                c.plan.access(Some(Vec2::ZERO),true,true,0.02);
-                c.plan.access(Some(vec2(0.,0.018)),false,true,0.02);
+                assert!(c.plan.incision.complete() && c.prop_present());
             }
             assert_eq!(c.plan.current().kind,Extract);
             assert!(c.prop_present() && c.slot_open());
@@ -574,7 +722,7 @@ mod tests {
     }
 
     #[test]
-    fn access_needs_two_strokes_and_lateral_spread_and_can_pause_resume_and_reset() {
+    fn access_spreads_during_the_second_stroke_and_can_pause_resume_and_reset() {
         let mut c=example(InternalHidden);
         c.xray(true);
         c.plan.finish();
@@ -594,7 +742,7 @@ mod tests {
         c.plan.access(None,false,false,dt);
         assert_eq!(mid,c.plan.incision.progress);
         assert_eq!(mid,c.plan.loss.trace_end);
-        assert!(!c.slot_open() && !c.prop_present() && !c.plan.incision.dragging);
+        assert!(c.exposed() && !c.slot_open() && !c.prop_present() && !c.plan.incision.dragging);
         let reset=Case::first(c.record.seed);
         assert_eq!((reset.plan.incision.mark,reset.plan.incision.progress,reset.plan.loss.trace_end),(0.,0.,0.));
         assert!(!reset.prop_present() && !reset.plan.focused());
@@ -602,16 +750,54 @@ mod tests {
             let last=c.plan.incision.progress;
             c.plan.access(point(i as f32/30.,0.),i==15,true,dt);
             assert!(last<=c.plan.incision.progress);
-            assert!(!c.prop_present());
+            assert_eq!(c.prop_present(),c.plan.incision.progress>=0.95);
         }
-        assert!(c.plan.incision.spreading());
-        c.plan.access(None,false,false,dt);
-        c.plan.access(point(0.5,0.),true,true,dt);
-        c.plan.access(point(0.5,0.005),false,true,dt);
-        assert!(c.plan.incision.spread>0. && !c.prop_present());
-        c.plan.access(point(0.5,0.018),false,true,dt);
+        assert!(c.plan.incision.complete() && c.plan.incision.spread==1.);
         assert!(c.plan.accessed && c.prop_present());
         assert_eq!(c.plan.current().kind,procedure::Action::Extract);
+    }
+
+    #[test]
+    fn shoulder_variant_uses_site_prop_and_prep_data() {
+        use super::super::{
+            procedure::{Object, Shape},
+            seam::{ClosureSpec, INTERNAL, RevealSpec},
+        };
+        const VARIANT: CaseDef = CaseDef {
+            sites: &[SiteDef {
+                regions: &[Shoulder],
+                profile: SiteProfile {
+                    closure: ClosureSpec { pairs: 3, pitch: 0.012, ..INTERNAL.closure },
+                    reveal: RevealSpec::ProgressiveSlit { axis: 0.12, unlock: 0.95 },
+                    ..INTERNAL
+                },
+            }],
+            props: &[Shape::Ring],
+            modifiers: Modifiers { require_prep: true },
+            visibility: InternalHidden,
+            plan_template: procedure::INTERNAL,
+            ..FOREIGN
+        };
+        let mut c = Case::first(81);
+        c.def = &VARIANT;
+        c.record.true_zone = c.def.site().regions[0];
+        let object = Object { offset: Vec2::ZERO, angle: 0., ..Object::new(81, 1, false, c.def.props) };
+        c.plan = c.def.plan(81, object);
+        assert_eq!((c.zone(), c.plan.object.shape), (Shoulder, Shape::Ring));
+        assert_eq!(c.plan.closure.site.profile.pairs, 3);
+        assert_eq!(c.plan.closure.site.angle, 0.12);
+        c.scan = c.zone();
+        c.xray(true);
+        assert!(!c.plan.skip());
+        c.plan.finish();
+        let at = |u: f32| Some(vec2((u - 0.5) * 0.076, 0.));
+        for _ in 0..2 {
+            for j in 0..=32 {
+                c.plan.access(at(j as f32 / 32.), j == 0, true, 0.016);
+            }
+            c.plan.access(None, false, false, 0.016);
+        }
+        assert!(c.prop_present() && c.exposed());
     }
 
     #[test]
@@ -632,6 +818,90 @@ mod tests {
             tested+=1;
         }
         assert!(tested>50);
+    }
+
+    #[test]
+    fn f6_during_access_replaces_the_rig_and_releases_tools_and_zoom() {
+        use super::super::{Clinic, Game, clinic_hub::ClinicState, fx, style::MeshCache};
+        let mut app = App::new();
+        let mut meshes = Assets::default();
+        let mut mats = Assets::default();
+        let mut cache = MeshCache::default();
+        let models = patient::Kit::new(&mut cache, &mut meshes, &mut mats);
+        let field = fx::Kit::new(&mut cache, &mut meshes, &mut mats, &mut Assets::default(), &models);
+        let mut game = Game::new(None);
+        let mut work = Workspace { case: example(InternalHidden), ..default() };
+        work.practice();
+        let original = work.case.record.seed;
+        let mut rig = Rig::default();
+        rig.go(Station::Patient, &TablePlacement::default());
+        rig.zoom = 1.;
+        let rooms = Rooms::spawn(&mut app.world_mut().commands());
+        app.world_mut().spawn(Window { focused: true, ..default() });
+        work.take_tool(&mut game, ToolId::Forceps).unwrap();
+        app.insert_resource(work)
+            .insert_resource(rooms)
+            .insert_resource(rig)
+            .insert_resource(Clinic {
+                game,
+                image: default(),
+                muted: true,
+                frames: 0,
+                loading: None,
+                reveal: 1.,
+                previous: crate::game::Page::Start,
+                sweep: 0.,
+                hover: None,
+                hover_delay: 0.,
+                smoke: false,
+            })
+            .insert_resource(models)
+            .insert_resource(field)
+            .insert_resource(meshes)
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<TablePlacement>()
+            .init_resource::<ClinicState>()
+            .init_resource::<Time>()
+            .init_resource::<fx::GoreLevel>()
+            .init_resource::<fx::SurfaceStainCanvas>()
+            .add_systems(Update, (prepare, fx::sync, fx::seam_view).chain());
+        app.update();
+        let world = app.world_mut();
+        let mut props = world.query_filtered::<(Entity, &Visibility, &Transform), With<fx::Seated>>();
+        let (id, visible, pose) = props.iter(world).next().unwrap();
+        assert_eq!(*visible, Visibility::Hidden);
+        let seat = *pose;
+        {
+            let mut work = world.resource_mut::<Workspace>();
+            let c = &mut work.case;
+            c.scan = c.zone();
+            c.xray(true);
+            c.plan.finish();
+            for end in [0.038, 0.] {
+                c.plan.access(Some(vec2(-0.038, 0.)), true, true, 0.016);
+                c.plan.access(Some(vec2(end, 0.)), false, true, 0.016);
+                c.plan.access(None, false, false, 0.016);
+            }
+            assert!(c.exposed() && !c.prop_present());
+        }
+        app.update();
+        let world = app.world_mut();
+        let (_, visible, pose) = props.get(world, id).unwrap();
+        assert_eq!((*visible, *pose), (Visibility::Inherited, seat));
+        world.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F6);
+        app.update();
+        let world = app.world_mut();
+        assert!(props.iter(world).next().is_none());
+        assert_eq!(world.query::<&PatientRoot>().iter(world).count(), 2);
+        let work = world.resource::<Workspace>();
+        let c = &work.case;
+        assert_eq!(c.record.seed, cycle_seed(original));
+        assert_eq!(c.record.appearance_summary, patient::generate_appearance(c.record.seed).appearance_summary);
+        assert!(work.bench.held().is_none() && c.def.visibility == Surface);
+        assert_eq!((c.plan.incision.path.mask, c.plan.incision.spread, c.plan.grip), (0, 0., 0.));
+        assert_eq!(world.resource::<Rig>().zoom, 0.);
+        assert!(!world.resource::<Rig>().zoomed());
     }
 
     #[test]
@@ -710,7 +980,7 @@ mod tests {
             let c = Case::first(seed);
             let d = c.def;
             tiers[d.rarity as usize] += 1;
-            assert!(d.zone_pool.contains(&c.zone()));
+            assert!(d.site().regions.contains(&c.zone()));
             assert!((d.severity_range.0..=d.severity_range.1).contains(&c.record.chart.severity));
             if d.target_room==Room3d::Exam { exam+=1; continue; }
             let o = c.plan.object;

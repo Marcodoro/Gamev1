@@ -9,22 +9,78 @@ pub(super) enum Opening {
     Sleeve(Vec2),
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum RevealSpec {
+    AlwaysVisible,
+    // Length and final width are shared with the closure rim. The local X
+    // direction follows the socket, object yaw and this extra site rotation.
+    ProgressiveSlit { axis: f32, unlock: f32 },
+}
+impl RevealSpec {
+    pub fn progressive(self) -> bool {
+        matches!(self, Self::ProgressiveSlit { .. })
+    }
+    pub fn ready(self, t: f32) -> bool {
+        match self {
+            Self::AlwaysVisible => true,
+            Self::ProgressiveSlit { unlock, .. } => t >= unlock,
+        }
+    }
+    pub fn axis(self) -> f32 {
+        match self {
+            Self::AlwaysVisible => 0.,
+            Self::ProgressiveSlit { axis, .. } => axis,
+        }
+    }
+    pub fn width(self, progress: f32) -> f32 {
+        if self.ready(progress) {
+            1.
+        } else {
+            (progress * 1.35).min(1.).sqrt()
+        }
+    }
+}
 #[derive(Clone, Copy)]
-pub(super) struct SiteProfile {
-    pub opening: Opening,
+pub struct ClosureSpec {
     pub half: Vec2,
     pub pairs: usize,
     pub pitch: f32,
+    pub thread: f32,
+    pub closed_width: f32,
+}
+#[derive(Clone, Copy)]
+pub(super) struct SiteProfile {
+    pub opening: Opening,
+    pub reveal: RevealSpec,
+    pub closure: ClosureSpec,
     pub eye: Vec3,
     pub fov: f32,
 }
+impl std::ops::Deref for SiteProfile {
+    type Target = ClosureSpec;
+    fn deref(&self) -> &ClosureSpec {
+        &self.closure
+    }
+}
 pub(super) const STANDARD: SiteProfile = SiteProfile {
     opening: Opening::Intact,
-    half: Vec2::new(0.038, 0.013),
-    pairs: 5,
-    pitch: 0.014,
+    reveal: RevealSpec::AlwaysVisible,
+    closure: ClosureSpec {
+        half: Vec2::new(0.038, 0.013),
+        pairs: 5,
+        pitch: 0.014,
+        thread: 0.00165,
+        closed_width: 0.002,
+    },
     eye: Vec3::new(0., 0.202, 0.066),
     fov: 27.,
+};
+pub(super) const INTERNAL: SiteProfile = SiteProfile {
+    reveal: RevealSpec::ProgressiveSlit {
+        axis: 0.,
+        unlock: 0.95,
+    },
+    ..STANDARD
 };
 
 // Socket supplies region, pivot, local origin and tangent yaw (+Y normal).
@@ -33,6 +89,7 @@ pub(super) const STANDARD: SiteProfile = SiteProfile {
 pub(super) struct SiteAnchor {
     pub profile: SiteProfile,
     pub seat: Vec2,
+    pub radius: f32,
     pub angle: f32,
 }
 impl SiteAnchor {
@@ -42,6 +99,7 @@ impl SiteAnchor {
         Self {
             profile,
             seat: object.offset,
+            radius: 0.058,
             angle: object.angle,
         }
     }
@@ -56,16 +114,26 @@ impl SiteAnchor {
     }
     // The local work plane touches the crest at the selected seat. Exam uses the garment frame.
     pub fn tangent(self) -> Transform {
-        Transform::from_xyz(
-            self.seat.x,
-            super::geometry::crown(self.seat.y),
-            self.seat.y,
-        )
-        .with_rotation(Quat::from_rotation_x((6.8 * self.seat.y).atan()) * self.frame().rotation)
+        self.frame()
     }
-    // Height relative to the tangent at the centre, after rotating about the socket.
     pub fn height(self, p: Vec2) -> f32 {
-        super::geometry::crown(self.angle.cos() * p.y - self.angle.sin() * p.x)
+        super::geometry::facet(
+            self.seat.y + self.angle.cos() * p.y - self.angle.sin() * p.x,
+            self.radius,
+        )
+    }
+    // One cross-section drives the two panels, walls, transfer and suture positions.
+    pub fn section(self, cut: &Incision, c: &Closure, cutting: bool, u: f32) -> (f32, f32) {
+        let x = (u * 2. - 1.) * self.profile.half.x;
+        let (mid, width) = if cutting {
+            (
+                cut.centre(u),
+                self.profile.half.y * cut.spread * cut.path.aperture(u),
+            )
+        } else {
+            (c.mid(x), c.width())
+        };
+        (mid, width * rim_factor(2. * u - 1.))
     }
     pub fn plane(self, point: Vec2) -> Vec2 {
         Vec2::from_angle(self.angle).rotate(point - self.seat)
@@ -93,6 +161,19 @@ impl Stroke {
     }
     pub fn contains(&self, t: f32) -> bool {
         self.mask & (1 << Self::index(t)) != 0
+    }
+    // Taper both moving ends over the last three touched columns. Only
+    // neighbours in the stroke matter, including after a lift or reversal.
+    fn aperture(&self, t: f32) -> f32 {
+        let i = Self::index(t);
+        for (r, scale) in [0., 0.26, 0.65, 0.9].into_iter().enumerate() {
+            let a = i.saturating_sub(r);
+            let b = (i + r).min(SAMPLES - 1);
+            if self.mask & (1 << a) == 0 || self.mask & (1 << b) == 0 {
+                return scale;
+            }
+        }
+        1.
     }
     pub fn sample(&self, t: f32) -> f32 {
         let i = t.clamp(0., 1.) * (SAMPLES - 1) as f32;
@@ -148,20 +229,18 @@ impl Incision {
     pub fn drawing(&self) -> bool {
         self.mark < 1.
     }
-    pub fn spreading(&self) -> bool {
+    pub fn complete(&self) -> bool {
         self.progress >= 1.
     }
     pub fn front(&self) -> f32 {
         if self.drawing() {
             self.mark
-        } else if self.spreading() {
-            self.spread
         } else {
             self.progress
         }
     }
     pub fn centre(&self, t: f32) -> f32 {
-        self.path.sample(t) * (1. - self.spread * 0.75)
+        self.path.sample(t) * (1. - self.spread * 0.92)
     }
     pub fn drag(
         &mut self,
@@ -177,19 +256,12 @@ impl Incision {
         };
         let h = site.profile.half.x;
         let t = (p.x / h * 0.5 + 0.5).clamp(0., 1.);
-        let spreading = self.spreading();
         if !down {
             self.dragging = false;
             self.previous = None;
         }
-        let centre = self.centre(t);
         if press && down {
-            self.dragging = p.x.abs() < h + 0.011
-                && if spreading {
-                    (p.y - centre).abs() < 0.011 + self.spread * site.profile.half.y
-                } else {
-                    p.y.abs() <= 0.023
-                };
+            self.dragging = p.x.abs() < h + 0.011 && p.y.abs() <= 0.023;
             self.hint = !self.dragging;
             self.previous = None;
             self.pull = p.y;
@@ -198,19 +270,22 @@ impl Incision {
         // Only the physical edge of the field limits the tool. Neither pass
         // magnets to the guide. Lifting/repressing cannot join distant points.
         p.x = p.x.clamp(-h, h);
-        let z0 = site.seat.y - site.angle.sin() * p.x;
         let extent = 0.024 - 0.005 * (p.x / h).powi(4);
+        let (sin, cos) = site.angle.sin_cos();
+        // Keep the tip inside the fenestration even on transverse sites.
+        let z0 = if cos.abs() >= sin.abs() {
+            (site.seat.y - sin * p.x) / cos
+        } else {
+            0.
+        };
         p.y = p.y.clamp(-extent - z0, extent - z0);
-        if self.dragging && spreading {
-            let distance = (p.y - self.pull).abs();
+        // A sideways pull on a previously cut portion still spreads the rims.
+        if self.dragging && !self.drawing() && self.path.contains(t) {
             self.spread = self
                 .spread
-                .max((self.base_spread + distance / 0.015).min(1.));
-            if self.spread >= 0.97 {
-                self.spread = 1.;
-                self.dragging = false;
-            }
-        } else if self.dragging {
+                .max((self.base_spread + (p.y - self.pull).abs() / 0.022).min(1.));
+        }
+        if self.dragging {
             let sample = vec2(t, p.y);
             if let Some(last) = self.previous.replace(sample) {
                 let drawing = self.drawing();
@@ -221,6 +296,19 @@ impl Incision {
                 };
                 stroke.paint(last, sample);
                 *pass = stroke.coverage();
+                if !drawing {
+                    if site.profile.reveal.ready(*pass) {
+                        // Only one column can be missing at the 95% handoff.
+                        for i in 1..SAMPLES - 1 {
+                            if stroke.mask & (1 << i) == 0 {
+                                stroke.z[i] = (stroke.z[i - 1] + stroke.z[i + 1]) * 0.5;
+                            }
+                        }
+                        stroke.mask = u32::MAX;
+                        *pass = 1.;
+                    }
+                    self.spread = self.spread.max(site.profile.reveal.width(*pass));
+                }
                 if *pass >= 1. {
                     self.dragging = false;
                     self.previous = None;
@@ -244,7 +332,8 @@ impl Incision {
     }
 }
 pub(super) fn rim_factor(x: f32) -> f32 {
-    (1. - x.powi(4)).max(0.).sqrt()
+    let t = (1. - x.abs()).max(0.);
+    (t * 5.7).min(0.484 + t * 1.83).min(0.78 + t * 0.49).min(1.)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,10 +391,14 @@ impl Closure {
         i < self.site.profile.pairs && self.closed & (1 << i) != 0
     }
     pub fn width(&self) -> f32 {
-        self.site.profile.half.y.lerp(0.002, self.draw)
+        self.site
+            .profile
+            .half
+            .y
+            .lerp(self.site.profile.closed_width, self.draw)
     }
     pub fn mid(&self, x: f32) -> f32 {
-        self.path.sample(x / self.site.profile.half.x * 0.5 + 0.5) * 0.25
+        self.path.sample(x / self.site.profile.half.x * 0.5 + 0.5) * 0.08
     }
     pub fn point(&self, e: Edge) -> Vec2 {
         let p = self.site.profile;
@@ -398,7 +491,7 @@ impl Closure {
 mod tests {
     use super::*;
     fn fresh() -> Closure {
-        let mut c = Closure::new(SiteAnchor::new(STANDARD, Object::new(1, 1, false)));
+        let mut c = Closure::new(SiteAnchor::new(STANDARD, Object::new(1, 1, false, &[])));
         c.armed = true;
         c
     }

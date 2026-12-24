@@ -36,12 +36,12 @@ struct RoomLightingProfile {
 }
 
 // Move the overhead pool with the work surface. Wall bounces stay room-local.
-const OP_KEY_INTENSITY: f32 = 23_800.;
-pub(super) const CLOTH: Color = Color::srgb_u8(198,196,186);
+const OP_KEY_INTENSITY: f32 = 17_600.;
+pub(super) const CLOTH: Color = super::style::COTTON;
 const PROFILES: &[RoomLightingProfile] = &[
     RoomLightingProfile {
         room: Room3d::Op,
-        ambient_color: COOL, ambient_brightness: 412.,
+        ambient_color: COOL, ambient_brightness: 360.,
         table_focus_offset: Vec3::ZERO, clear_color: Color::srgb_u8(32,40,44),
         key_spot: KeySpot {
             local_pos: super::layout::KEY, look_at: Vec3::new(0.06,0.91,0.03),
@@ -49,8 +49,8 @@ const PROFILES: &[RoomLightingProfile] = &[
             inner_angle: 0.53, outer_angle: 1.14, shadows_enabled: true, shadow_bias: 0.002,
         },
         fill_lights: &[
-            Fill { local_pos: super::layout::FILL[0], color: COOL, intensity: 17_000., range: 3.45 },
-            Fill { local_pos: super::layout::FILL[1], color: COOL, intensity: 18_500., range: 3.65 },
+            Fill { local_pos: super::layout::FILL[0], color: COOL, intensity: 14_500., range: 3.45 },
+            Fill { local_pos: super::layout::FILL[1], color: COOL, intensity: 15_800., range: 3.65 },
         ],
     },
     RoomLightingProfile {
@@ -147,6 +147,29 @@ pub(super) fn sync_room_lighting(mut commands: Commands, rooms: Res<Rooms>, mut 
             color: f.color, intensity: f.intensity, range: f.range, shadow_maps_enabled: false,
             ..default()
         }, Transform::from_translation(f.local_pos)));
+    }
+}
+
+// The close field has baked contact shading. Avoid rendering an off-camera
+// room shadow pass while only this small, non-receiving surface is visible.
+pub(super) fn field_shadows(
+    lights: Res<RoomLightRig>,
+    rig: Res<super::Rig>,
+    work: Res<super::Workspace>,
+    mut keys: Query<&mut SpotLight>,
+) {
+    let Some(room) = lights.room else {
+        return;
+    };
+    let close = room == Room3d::Op
+        && rig.station == super::Station::Patient
+        && rig.locked()
+        && (rig.zoom > 0.88 || work.case.plan.focused());
+    let enabled = profile(room).key_spot.shadows_enabled && !close;
+    if let Ok(mut key) = keys.get_mut(lights.key)
+        && key.shadow_maps_enabled != enabled
+    {
+        key.shadow_maps_enabled = enabled;
     }
 }
 

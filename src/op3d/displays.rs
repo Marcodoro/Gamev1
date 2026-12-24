@@ -151,7 +151,7 @@ impl Canvas<'_> {
         for x in 8..w-9 {
             let dy=rhythm.history((w-10-x) as usize);
             let next=(x,(h/2+dy*h/36).clamp(2,h-4));
-            if let Some(prev)=last {self.line(prev,next,ink);}
+            if let Some(prev)=last {self.stroke(prev,next,1,ink);}
             last=Some(next);
         }
     }
@@ -323,7 +323,7 @@ impl Canvas<'_> {
         }
     }
 
-    fn film(&mut self, film: Film, distant: bool) {
+    fn film(&mut self, film: Film, distant: bool,site:Option<super::seam::SiteAnchor>) {
         self.rect(0,0,160,120,FILM);
         self.rect(3,3,154,114,[19,32,38,255]);
         self.outline(3,3,154,114,DIM);
@@ -419,6 +419,10 @@ impl Canvas<'_> {
             }
         };
         if let Some(action) = affected {
+            // Use the physical seat and local axis for both film sizes.
+            let (delta,angle)=site.map_or((Vec2::ZERO,0.),|s|(s.seat,s.angle));
+            let x=x+(delta.x*240.).round() as i32;
+            let y=y+(delta.y*560.).round() as i32;
             let r = if distant { 16 } else { 12 };
             let thick = if distant { 4 } else { 2 };
             for side in [-1,1] {
@@ -434,7 +438,11 @@ impl Canvas<'_> {
             match action {
                 Heat => { self.disk((x,y),4,HOT); self.disk((x,y),2,CORE); }
                 Seam => for i in -2..=2 {self.rect(x+i*4,y-2,2,6,HOT);},
-                Object => for x in [x-5,x+5] { self.rect(x,y-7,1,15,HOT); },
+                Object => {
+                    let rise=(angle.sin()*9.).round() as i32;
+                    self.stroke((x-8,y+rise),(x+8,y-rise),2,HOT);
+                    self.disk((x-7,y+rise),3,HOT);
+                }
                 Align => self.line((x-2,y+1),(x+2,y-3),HOT),
             }
         }
@@ -454,7 +462,7 @@ mod tests {
         for zone in exam::ZONES {
             for finding in [Finding::NoScan,Finding::Normal,Finding::Resolved(Heat),Finding::Affected(Heat)] {
                 for distant in [true,false] {
-                    Canvas(&mut pixels,160).film(Film { zone,finding },distant);
+                    Canvas(&mut pixels,160).film(Film { zone,finding },distant,None);
                     assert_eq!(pixels.as_chunks::<4>().0.contains(&HOT),matches!(finding,Finding::Affected(_)));
                 }
             }
@@ -490,7 +498,7 @@ mod tests {
         }
         let expected: std::collections::BTreeSet<_>=super::super::cases::REGISTRY.iter()
             .filter(|d| d.weight>0 && !d.plan_template.is_empty())
-            .flat_map(|d|d.zone_pool.iter().map(|z|(d.id as usize,*z as usize))).collect();
+            .flat_map(|d|d.site().regions.iter().map(|z|(d.id as usize,*z as usize))).collect();
         assert_eq!(clues,expected);
         assert!(rows.len()>500);
     }
@@ -687,7 +695,7 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clin
                 let ink=if active && p.noisy() {HOT} else {last.map_or(PALE,reading_ink)};
                 canvas.trace(&case.rhythm,ink);
             }
-            Xray|Scan => canvas.film(f.film,f.distant),
+            Xray|Scan => canvas.film(f.film,f.distant,Some(case.plan.closure.site)),
             Signal if !f.distant => canvas.rect(0,0,160,50,DARK),
             Signal => canvas.cart(case,f),
             Strip => canvas.strip(&work),
@@ -741,7 +749,6 @@ impl Canvas<'_> {
         } else if step.kind==Access {
             let cut=&p.incision;
             let (prompt,tool,hint)=if cut.drawing(){("DRAW YOUR MARK","MARKER","COVER BOTH ENDS")}
-                else if cut.spreading(){("PULL EDGES APART","SPREAD","DRAG ACROSS THE LINE")}
                 else{("TRACE YOUR MARK","SCALPEL","BOTH DIRECTIONS")};
             self.label(prompt,174,10);
             self.ink_label(if cut.hint {"START ON THE FIELD"} else {hint},174,29,PALE);

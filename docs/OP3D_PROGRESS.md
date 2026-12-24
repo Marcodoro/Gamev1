@@ -1,4 +1,4 @@
-# Minor Complications · Stage 5D · Minor_Complicationsv0.9.10.0 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
+# Minor Complications · Stage 5D.2 · Minor_Complicationsv0.9.10.0 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
 
 See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVED_TOOLS.md).
 
@@ -14,27 +14,48 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - Direct OP opens practice with a borrowed kit. PREVIEW has a separate ledger. Clinic invoices post once.
 - Hold the tool on the top strip and drag it to the site, or pick one from the prep table and hold T to transfer.
 - The left handle exposes the cheap drawer. Q/E turn, T carries back. Esc/RMB returns to Overview. Debug N rerolls.
-- SCROLL and Z keep anchored zoom. RES NATIVE follows the physical 16:9 viewport. RES 360P and 270P remain available. FPS / ms is on by default in debug and release.
+- SCROLL and Z keep anchored zoom. The default 360P canvas follows the full window aspect. F9 toggles native and 360P. Settings also offers 270P. FPS / ms is on by default in debug and release.
 - Keep UNLIMITED_CASH enabled in both builds until explicitly disabled by the user. €99,999 refills without replacing saved cash.
 
 ## Active case and equipment
 
-- Exam requires a matching X-ray or steady probe and the matching clipboard site to send an internal case to OP. Practice uses X-RAY AND VERIFY instead. After prep, drag the marker along the work area, release, then trace with the scalpel. Either direction works. Resume over any missed sections. Release again and drag across the line to separate the rims and expose the object.
+- Exam requires a matching X-ray or steady probe and the matching clipboard site to send an internal case to OP. Practice uses X-RAY AND VERIFY instead. After prep, drag the marker along the work area, release, then trace with the scalpel. Either direction works. Resume over any missed sections. The edges part behind the blade. A lateral drag can widen the exposed part. At 95% the cut completes. Grip with forceps and drag slowly to the right. Select the suture kit and join matching edges by clicking or dragging.
 - Surface Closure restores the torso Seal protocol from commit 20fdf5e. The night-cart archive is a different design. The restored case uses the current prep, suture, dressing and count flow without extraction.
 - The proper tray has antiseptic swab, forceps, suture kit and sterile dressing.
 - The drawer has budget wipe, loose pliers, budget kit and off-brand pad. The two kits reuse the Strip and Tape inventory slots.
-- Edit tools.rs CATALOG, PROPER, WORN and RELIABILITY for the pairs and seeded catch, speed, stress and drift.
+- Edit tools.rs DEFINITIONS, PROPER, WORN and RELIABILITY for the pairs and seeded catch, speed, stress and drift.
 - cases.rs REGISTRY draws eligible nonempty templates by tier (55 / 30 / 15), then by weight. Age is rolled first.
 - Heat and shoulder rows have zero weight and no template until complete kits return. Scheduled cases can use min_age Some(60).
 - Rerolls reject the last case, zone and size combination. Object shape, angle, seating, budget and extra fragment vary by seed.
+
+## Stage 5D.2
+
+- [The low-poly art bible](LOW_POLY_ART_BIBLE.md) is the authoritative art reference. The game version is embedded from the first line of this document.
+- The layer 0 camera uses 360 physical rows and a rounded aspect-correct width (640 at 16:9, 860 at 3440×1440). Nearest upscale uses the existing layer 1 ImageNode and native UI camera. MSAA and screen-space AA are off. F9 invalidates the cached view. Mouse input follows the actual lens extent, including DPI scaling and non-integer canvas ratios. The monitor keeps its mounted aspect.
+- Only static steel and fabric use precomputed mips. Bevy 0.20.1 updates the base level on reused textures, leaving the old white levels visible at a distance. Live 128² work surfaces now have one nearest-sampled level. The key is 17,600 lm. The close field uses contact shading and suspends the room shadow pass.
+- During verification the patient wears the gown and the visible object sits in an open cuff. CONFIRM SITE or X-RAY AND VERIFY fits the surgical drape over the patient. The site frame locates the chamfered opening. The sheet clears the hands and shoes and drops over both sides and the foot. The surgical towel rests on the binding.
+- Mirrored upper limbs use torso and thigh caps. Smaller hands, thumbs, shoulder cuffs and the shared faceted head work in all three poses. Each head has seeded 2.2–5.5 second pauses, paired 80/60/120 ms shutters, pupils, occasional double blinks and small changes of gaze.
+- A sealed tool occupies a physical bay before issue. The purchase still goes through Workspace. The parked scalpel uses its own narrow dock. Damped grip, patient recoil, the extraction load and the collection pan run without moving the active socket. Click the rear collection dish on the prep table to nudge it. Its walls and base catch the released pieces.
+- LOSS FX defaults to OFF. The optional MILD setting uses a fixed pool of 28 small faceted beads with local gravity and impact transfer to the surgical drape and surgical towel. Each new blade sample and successful release has a finite allowance. Prep, marking and idle frames never trigger emission. The clinical meter runs independently.
+
+- Short Intel Iris Xe samples in a 1280×720 release window with 640×360 world, standard presentation and screenshot saves disabled averaged 64 FPS in overview, 73 at the prep table, 120 marking, 104 cutting, 102 extracting and 120 during closure. The MILD capture run reached 68 / 74 / 113 / 94 / 101 / 119 FPS over the same intervals. These local averages can vary with hardware and load.
+
+## Stage 5D.1
+
+- The Main Menu reads the version token after `Minor_Complications` in the document title at setup. `include_str!` embeds it in standalone builds. Keep the token on the first line. See [Add 3D content](CODE_MAP.md#add-3d-content) for the authoring checklist and [low-poly art bible](LOW_POLY_ART_BIBLE.md) for the art reference.
+- `style.rs` caches shared handles and defines the matte palette and facet budgets. Eight-sided lofts, mirrored arms, stepped cuffs, beveled shoes and seeded hair, brows and accessories replace the smooth patient. Each BodyArchetype resolves to the same proportions in the waiting area, Exam and OP. A new queue seat prefers a different build while retaining its case presentation. Assigned patients retain their seeds.
+- The fitted opening, imaging mark, faceted work plane, surgical drape, folded surgical towel and three-link thread bridges share the socket and site profile. Steel uses a 0.49 roughness factor with a filtered brushed texture. Coated parts stay matte. The surgical drape has a twelve-sided binding with extra chamfer clearance across the broadest socket. ToolDef supplies the tray slot, bounds, grip, contact and action. The existing room anchors, single shadow key, SMAA Medium and native UI remain.
+- CaseDef selects sites, props and prep modifiers. PropDef supplies a mesh, finish, seat, hit volume and lift. RevealSpec and ClosureSpec share the same dimensions. Hidden geometry is seated on admission, shadowless and covered until blade contact. Two panels then part in either direction under the blade. The picking gate unlocks at 95%. Forceps follow the lift. Surface uses no prop. External keeps its sleeve opening and excluded wash footprint.
+- LOSS FX MILD uses a pool of 18 faceted droplets. Contact displaces them locally, short gravity steps carry them to the surface or fabric and the existing maps carry the contact trace. Surgical towel pressure clears settled drops. OFF hides both layers. Neither prep nor the marker emits droplets.
+- Intel Iris Xe release samples in an isolated 1280×720 window averaged 66 FPS in OP overview, 75 at the tray, 57 while marking, 54 during access, 55 during extraction and 66 in closure. The 360P preset sampled 61–78 FPS in the same intervals. These are short samples from the final capture build. Use 360P for more headroom on integrated graphics.
 
 ## Stage 5D
 
 - `assets/models/OPSaalEXPUPDATED.glb` is a Y-up export with 243 nodes, 242 meshes, 43,542 triangles, 18 double-sided materials and no texture images. The previous asset remains on disk. Its checked-in index buffers contain 39,050 triangles in 220 meshes. Two duplicate pieces, old screen faces, tiny lamp emitters and the fixed cabinet top are omitted in favor of the fitted parts. `scene.rs` transforms normals, reverses reflected winding and batches by assembly and finish. The retained import totals 30 batches and 21,962 triangles before procedural additions.
 - `layout.rs` defines the room origin, 0.30 m export unit, rotations, walls, work surfaces, caster limits, lamp heads, screens and views. The support surface is 2.25105 × 0.60 m at 0.98466 m, with split foot pads along +X. The split pads are levelled by up to 3.4 mm to share the same collision surface. The front is open for the overview. The ceiling and entry trim complete the shell. The live ECG sits on the cart and the 4:3 film fits the back wall. The tray and drawer share their surfaces with physics and picking.
 - Matte finishes, vertex shading and contact patches temper the metal, floor and fabric. A 23,800 lm key sits below the lamp with two unshadowed fills. The shared 512 shadow map, 35 mm near plane, SMAA Medium, depth prepass and native / 360P / 270P choices remain. FXAA stays off.
-- `mannequin.rs` supplies shared rounded lofts for OP, Exam and the waiting area. Seeded sizes fit the support surface. The breathing pivot, sleeves, normalized garment lift, local opening, surgical drape, surgical towel and site use the same patient frame.
-- Access uses independent 32-sample paths for ink and blade. The guide is optional within the field. Coverage can resume in either direction. A rough or misplaced path affects time, stress and accuracy. Cutting extends along the surface at fixed relief. A separate lateral pull opens the rims before extraction. Sutures follow the resulting curve. Overview releases the pointer and retains progress.
+- `mannequin.rs` originally supplied shared rounded lofts for OP, Exam and the waiting area. Seeded sizes fit the support surface. The breathing pivot, sleeves, normalized garment lift, local opening, surgical drape, surgical towel and site use the same patient frame.
+- Access uses independent 32-sample paths for ink and blade. The guide is optional within the field. Coverage can resume in either direction. A rough or misplaced path affects time, stress and accuracy. Cutting extends along the surface at fixed relief. The original separate pull was superseded by progressive opening in 5D.1. Sutures follow the resulting curve. Overview releases the pointer and retains progress.
 - Contact on an actual blade stroke or resistance on a gripped object feeds localized matte staining. Nine seeded paths spread on the curved surface and wick into the surgical drape. Surgical towel pressure reduces the surface effect and saturation changes the surgical towel texture. LOSS FX OFF suppresses the effect. Prep alone creates no source. This is a fixed-size surface simulation.
 - Live checks used an isolated 1280×720 window on Intel Iris Xe. Release HUD samples at native resolution ranged from 62–83 FPS in Overview and dipped to 51–59 FPS in some close interactions. The 360P preset sampled 65–82 FPS across the same OP sequence. Choose 360P for more headroom. These are spot checks. The temporary capture code and images were removed.
 

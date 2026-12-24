@@ -51,8 +51,64 @@ pub(super) const INTERNAL: &[OperationStep] = &[
 ];
 pub(super) const SURFACE: &[OperationStep] = &[CHECK,WASH,SUTURE,RETURN];
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum Shape { Pin, Shard, Ring, Bolt }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Shape {
+    Pin,
+    Shard,
+    Ring,
+    Bolt,
+}
+
+use super::style::{MeshId, MeshSource};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Finish {
+    Steel,
+    Slate,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PropDef {
+    pub source: MeshSource,
+    pub half: Vec3,
+    pub seat: Vec3,
+    pub lift: Vec3,
+    pub finish: Finish,
+}
+impl PropDef {
+    const fn new(shape: Shape, r: f32, w: f32) -> Self {
+        Self {
+            source: MeshSource::Procedural(MeshId::Prop(shape)),
+            half: Vec3::new(0.024, r, w),
+            seat: Vec3::new(0., -0.0058, 0.),
+            lift: Vec3::new(EXTRACT_DISTANCE, 0.030, 0.),
+            finish: Finish::Steel,
+        }
+    }
+    pub fn hit(self, delta: Vec2, scale: f32, pad: f32) -> bool {
+        (delta.abs() - self.half.xz() * scale).max(Vec2::ZERO).length_squared() <= pad * pad
+    }
+    pub fn pose(self, internal: bool, scale: f32, grip: f32) -> Transform {
+        let mut seat = self.seat;
+        // Internal stock sits below the parting panels, including the raised head.
+        let sy = if internal { scale.min(0.0039 / self.half.y) } else { scale };
+        if !internal {
+            seat.y = self.half.y * scale * 0.68 + 0.0007;
+        }
+        seat.y += grip * self.lift.y;
+        Transform::from_translation(seat).with_scale(vec3(scale, sy, scale))
+    }
+}
+pub const PROPS: [PropDef; 4] = [
+    PropDef::new(Shape::Pin, 0.0055, 0.0055),
+    PropDef { finish: Finish::Slate, ..PropDef::new(Shape::Shard, 0.0031, 0.0102) },
+    PropDef::new(Shape::Ring, 0.0029, 0.0111),
+    PropDef::new(Shape::Bolt, 0.0091, 0.0085),
+];
+impl Shape {
+    pub fn def(self) -> PropDef {
+        PROPS[self as usize]
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Object {
@@ -62,27 +118,57 @@ pub(super) struct Object {
     pub angle: f32,
     pub tightness: f32,
     pub second: bool,
+    pub fragment_seat: Option<Vec2>,
 }
 
 impl Object {
-    pub fn new(seed: u64, severity: i32, rare: bool) -> Self {
+    pub fn new(seed: u64, severity: i32, rare: bool, pool: &[Shape]) -> Self {
         let mut rng = Dice(seed ^ 0x31a5_07a1_9721);
-        let shape = [Shape::Pin,Shape::Shard,Shape::Ring,Shape::Bolt][rng.next() as usize%4];
-        let size = rng.next() as usize%3;
-        let offset = vec2((rng.next()%79) as f32-50.,(rng.next()%15) as f32-7.)*0.001;
-        let angle = ((rng.next()%121) as f32-60.).to_radians();
-        let tightness = (rng.next()%101) as f32*0.01;
-        Self { shape,size,offset,angle,tightness,second: (rare || severity>=4) && rng.next()%100<48 }
+        let roll = rng.next() as usize;
+        let shape = if pool.is_empty() { Shape::Pin } else { pool[roll % pool.len()] };
+        let size = rng.next() as usize % 3;
+        let offset = vec2((rng.next() % 79) as f32 - 50., (rng.next() % 15) as f32 - 7.) * 0.001;
+        let angle = ((rng.next() % 121) as f32 - 60.).to_radians();
+        let tightness = (rng.next() % 101) as f32 * 0.01;
+        Self {
+            shape,
+            size,
+            offset,
+            angle,
+            tightness,
+            fragment_seat: None,
+            second: (rare || severity >= 4) && rng.next() % 100 < 48,
+        }
     }
 
-    pub fn scale(self)->f32 { [0.85,1.,1.08][self.size] }
+    pub fn prop(self, fragment: bool) -> PropDef {
+        if fragment { Shape::Shard } else { self.shape }.def()
+    }
+    pub fn scale(self) -> f32 {
+        [0.85, 1., 1.08][self.size]
+    }
+    pub fn piece_scale(self, fragment: bool) -> f32 {
+        if !fragment {
+            self.scale()
+        } else if self.fragment_seat.is_some() {
+            0.19
+        } else {
+            0.53
+        }
+    }
     pub fn fragment(self) -> Vec2 {
-        vec2(if self.offset.x>=0. { -0.058 } else { 0.058 },-0.009)
+        if let Some(p) = self.fragment_seat {
+            return p;
+        }
+        vec2(if self.offset.x >= 0. { -0.058 } else { 0.058 }, -0.009)
     }
 
-    pub fn origin(self, fragment: bool) -> Vec2 { if fragment { self.fragment() } else { self.offset } }
+    pub fn origin(self, fragment: bool) -> Vec2 {
+        if fragment { self.fragment() } else { self.offset }
+    }
     pub fn direction(self, fragment: bool) -> Vec2 {
         Vec2::from_angle(if fragment { 0. } else { -self.angle * 0.45 })
+            .rotate(self.prop(fragment).lift.xz().normalize_or(Vec2::X))
     }
 }
 
@@ -172,26 +258,34 @@ impl ProcedurePlan {
         step
     }
 
-    pub fn suturing(&self)->bool { self.current().kind==Seal && !self.dressing }
-    pub fn cutting(&self)->bool {self.current().access_mode==AccessMode::ScalpelIncision}
-    pub fn focused(&self)->bool {self.cutting() || self.suturing()}
-    pub fn access(&mut self,point:Option<Vec2>,press:bool,down:bool,dt:f32) {
-        if !self.cutting() || !self.located { return; }
-        let old=self.incision.progress;
-        self.incision.drag(self.closure.site,point,press,down,dt);
-        let cut=&self.incision;
-        self.steps[self.index].progress=(cut.mark+cut.progress+cut.spread)/3.;
-        if cut.progress>old {
+    pub fn suturing(&self) -> bool {
+        self.current().kind == Seal && !self.dressing
+    }
+    pub fn cutting(&self) -> bool {
+        self.current().access_mode == AccessMode::ScalpelIncision
+    }
+    pub fn focused(&self) -> bool {
+        self.cutting() || self.suturing()
+    }
+    pub fn access(&mut self, point: Option<Vec2>, press: bool, down: bool, dt: f32) {
+        if !self.cutting() || !self.located {
+            return;
+        }
+        let old = self.incision.progress;
+        self.incision.drag(self.closure.site, point, press, down, dt);
+        let cut = &self.incision;
+        self.steps[self.index].progress = (cut.mark + cut.progress) * 0.5;
+        if cut.progress > old {
             self.loss.trace(cut.progress);
-            if cut.spreading() {
-                self.progress_error+=cut.deviation*2.;
-                self.samples+=2.;
-                self.delay+=cut.deviation*3.;
-                self.stress+=cut.deviation*9.;
+            if cut.complete() {
+                self.progress_error += cut.deviation * 2.;
+                self.samples += 2.;
+                self.delay += cut.deviation * 3.;
+                self.stress += cut.deviation * 9.;
             }
         }
-        if cut.spread>=1. {
-            self.closure.path=cut.path;
+        if cut.complete() {
+            self.closure.path = cut.path;
             self.finish();
         }
     }
@@ -301,12 +395,15 @@ impl ProcedurePlan {
     }
 
     pub fn position(&self) -> Vec2 {
-        self.origin() + self.object.direction(self.fragment)*self.grip*EXTRACT_DISTANCE
+        self.origin()
+            + self.object.direction(self.fragment)
+                * self.grip
+                * self.object.prop(self.fragment).lift.xz().length()
     }
 
-    fn origin(&self)->Vec2 {
-        let d=if self.fragment {0.}else{self.closure.mid(0.)};
-        self.object.origin(self.fragment)+Vec2::from_angle(-self.object.angle).rotate(vec2(0.,d))
+    fn origin(&self) -> Vec2 {
+        self.object.origin(self.fragment)
+            + Vec2::from_angle(-self.object.angle).rotate(self.object.prop(self.fragment).seat.xz())
     }
 
     fn snag(&mut self, message: &'static str, mult: f32) {
@@ -347,7 +444,7 @@ impl ProcedurePlan {
             if step.kind!=Extract || !self.engaged { self.engaged=false; return; }
         }
         if !self.used.contains(&id) { self.used.push(id); }
-        if Some(id)!=step.required_tool && Some(id)!=step.alternate {
+        if !id.def().allows(step.kind) || (Some(id)!=step.required_tool && Some(id)!=step.alternate) {
             if self.wrong!=Some(id) && point.length()<0.12 {
                 self.mistake("WRONG TOOL / CHECK STEP",9.);
                 self.wrong = Some(id);
@@ -363,7 +460,11 @@ impl ProcedurePlan {
         if !self.engaged {
             let on_target = if sweep { point.x.abs()<=0.112 && point.y.abs()<=0.052 }
                 else if self.dressing { over_pad }
-                else { point.distance(start)<=tol && speed<0.30 };
+                else {
+                    let local=Vec2::from_angle(self.object.angle).rotate(point-start);
+                    self.object.prop(self.fragment).hit(local,self.object.piece_scale(self.fragment),tol*0.6)
+                        && speed<0.30 && self.closure.site.profile.reveal.ready(self.incision.progress)
+                };
             if !on_target { return; }
             self.pass = self.pass.wrapping_add(1);
             if !rel.catches(self.seed,self.index as u8,self.pass) {
@@ -389,7 +490,7 @@ impl ProcedurePlan {
             let delta = point-origin;
             self.offset = dir.perp_dot(delta);
             error = self.offset.abs()/tol;
-            let travel = delta.dot(dir)/EXTRACT_DISTANCE;
+            let travel = delta.dot(dir)/self.object.prop(self.fragment).lift.xz().length().max(0.001);
             if !self.engaged() && (travel-self.grip).abs()>0.55 {
                 self.hold=0.;
                 self.engaged=false;
@@ -403,10 +504,20 @@ impl ProcedurePlan {
             }
             self.hold += dt;
             if self.hold<0.09+tight*0.17 { return; }
-            self.grip = self.grip.max(travel.min(self.grip+dt*rel.speed_mult*(2.2-tight))).clamp(0.,1.);
-            fraction = if step.kind==Extract && self.object.second {
-                (self.grip+u8::from(self.fragment) as f32)*0.5
-            } else { self.grip };
+            // The piece lags under tension, then clears the rim on release.
+            let load = 0.105 * tight * (std::f32::consts::PI * travel.clamp(0., 1.)).sin();
+            let demand = if travel >= 0.92 { 1. } else { travel - load };
+            let speed = if self.grip > 0.76 && demand >= 1. { 4.8 } else { 2.2 - tight };
+            self.grip = self.grip.max(demand.min(self.grip + dt * rel.speed_mult * speed)).clamp(0., 1.);
+            fraction = if self.object.second {
+                (self.grip + u8::from(self.fragment) as f32) * 0.5
+            } else {
+                self.grip
+            };
+            // Use the step's completion gate even for a fractional second lift.
+            if fraction >= 0.99 || self.object.second && !self.fragment && fraction >= 0.495 {
+                self.loss.release(&self.closure, self.closure.site.plane(origin), self.fragment);
+            }
         } else if step.kind==Clean {
             let from=self.previous.replace(point).unwrap_or(point);
             let radius=super::tools::SWAB_RADIUS * if id==Wipe { 1.25 } else { 1. };
@@ -470,6 +581,7 @@ impl ProcedurePlan {
         self.loss.advance(dt, open,active, recovery,self.stress,self.stability,
             self.accuracy());
         self.loss.flow(&self.incision,dt,open && !self.dressing && !self.closure.complete());
+        self.loss.droplets(&self.incision,&self.closure,step.kind==Access,dt);
         self.critical |= self.loss.value>=85.;
         let target = self.baseline + self.stress*0.63 + self.loss.value*0.58;
         self.pulse += (target-self.pulse)*(1.-(-dt*2.7).exp());
@@ -486,7 +598,7 @@ impl ProcedurePlan {
 mod tests {
     use super::*;
     fn plan(template: &[OperationStep]) -> ProcedurePlan {
-        ProcedurePlan::new(template,81,Object::new(81,5,true),90.,1.,super::super::seam::STANDARD)
+        ProcedurePlan::new(template,81,Object::new(81,5,true,&[Shape::Pin]),90.,1.,super::super::seam::STANDARD)
     }
     fn pass(p: &mut ProcedurePlan, id: ToolId, from: Vec2, to: Vec2) {
         let start = p.index;
@@ -528,6 +640,20 @@ mod tests {
         p.loss.soak = 100.;
         p.loss.towel();
         assert_eq!((p.loss.soak,p.loss.towels),(0.,2));
+    }
+
+    #[test]
+    fn custom_prop_uses_local_bounds_and_lift() {
+        let custom = PropDef {
+            half: vec3(0.017, 0.003, 0.006),
+            seat: vec3(0., -0.005, 0.002),
+            lift: vec3(0.032, 0.024, 0.012),
+            ..Shape::Bolt.def()
+        };
+        assert!(custom.hit(vec2(0.013, 0.), 1., 0.));
+        assert!(!custom.hit(vec2(0., 0.013), 1., 0.));
+        assert_eq!(custom.pose(true, 1., 0.).translation, custom.seat);
+        assert_eq!(custom.pose(true, 1., 0.5).translation.y, custom.seat.y + custom.lift.y * 0.5);
     }
 
     #[test]

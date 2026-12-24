@@ -4,8 +4,8 @@ use std::{fs, path::Path};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SceneResolution {
-    #[default]
     Native,
+    #[default]
     P360,
     P270,
 }
@@ -16,25 +16,26 @@ impl SceneResolution {
     }
 
     fn from_setting(value: Option<&str>) -> Self {
-        // Upgrade the old default high preset ("360") to native. Keep explicit low presets.
+        // Older saves wrote "native" even without a selection. Retain explicit overrides from this version.
         match value {
             Some("270") => Self::P270,
-            Some("360p") => Self::P360,
-            _ => Self::Native,
+            Some("native-v2") => Self::Native,
+            _ => Self::P360,
         }
     }
 
     fn setting(self) -> &'static str {
-        match self { Self::Native => "native", Self::P360 => "360p", Self::P270 => "270" }
+        match self { Self::Native => "native-v2", Self::P360 => "360p", Self::P270 => "270" }
     }
 }
 
 #[test]
 fn scene_resolution_upgrades_the_old_high_preset_and_round_trips() {
     use SceneResolution::*;
-    assert_eq!(SceneResolution::from_setting(Some("360")), Native);
+    assert_eq!(SceneResolution::from_setting(Some("360")), P360);
     assert_eq!(SceneResolution::from_setting(Some("270")), P270);
-    assert_eq!(SceneResolution::from_setting(None), Native);
+    assert_eq!(SceneResolution::from_setting(None), P360);
+    assert_eq!(SceneResolution::from_setting(Some("native")), P360);
     let mut preset = Native;
     for expected in [P360, P270, Native] {
         preset = preset.next();

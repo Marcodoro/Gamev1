@@ -50,7 +50,7 @@ impl Surface {
 
 // Four marked dock positions and four spare positions on the cloth.
 pub(super) fn slot(i: usize) -> Vec3 {
-    let x = [-0.072, 0.072, 0.229, 0.375][(i / 4) * 2 + i % 2];
+    let x = [-0.078, 0.078, 0.229, 0.375][(i / 4) * 2 + i % 2];
     let z = if i % 4 < 2 { -0.10 } else { 0.10 };
     Vec3::new(TRAY.top.x + x, if i < 4 { TRAY.top.y } else { PREP.top.y }, TRAY.top.z + z)
 }
@@ -76,6 +76,7 @@ fn install(world: &mut PhysicsWorld, surface: Surface) -> [ColliderHandle; 5] {
 
 struct Item {
     tool: Tool,
+    issued: bool,
     body: RigidBodyHandle,
     collider: ColliderHandle,
     patient: bool,
@@ -146,6 +147,9 @@ fn pedestal(world: &mut PhysicsWorld, surface: Surface, op: bool) -> ColliderHan
 
 pub(super) struct Bench {
     world: PhysicsWorld,
+    pan: Option<super::collection::Pan>,
+    docked_blade: Option<RigidBodyHandle>,
+    recoil:Vec2,
     casters: Vec<Caster>,
     floor_drag: Option<FloorDrag>,
     pedestal: ColliderHandle,
@@ -153,6 +157,7 @@ pub(super) struct Bench {
     pub caster_sound: Option<(bool, f32)>,
     pub hard_bump: Option<(ToolId, ToolId)>,
     items: Vec<Item>,
+    display_stock: bool,
     patient: Surface,
     pub prep_offset: Vec3,
     pads: [ColliderHandle; 5],
@@ -185,11 +190,107 @@ impl Bench {
         let casters = FLOOR_PROPS.iter().map(|prop| prop.install(&mut world)).collect();
         let h = (TRAY.top.y - PREP.top.y) * 0.5;
         fixed(&mut world, TRAY.top + prep_offset - Vec3::Y*h, Vec3::new(TRAY.half.x,h,TRAY.half.y),0.);
-        Self { world, items: Vec::new(), patient, prep_offset, pads, grip: None, remaining: 0., cooldown: 0.,
-            casters, floor_drag: None, pedestal, caster_cd: 0., caster_sound: None,
-            hard_bump: None, support: Vec::new() }
+        let pan = (prep_offset == Vec3::ZERO).then(|| super::collection::Pan::new(&mut world));
+        let docked_blade = pan.as_ref().map(|_| {
+            for sign in [-1., 1.] {
+                fixed(
+                    &mut world,
+                    TRAY.top + Vec3::new(sign * 0.148, 0.006, 0.),
+                    Vec3::new(0.003, 0.006, 0.21),
+                    0.,
+                );
+                fixed(
+                    &mut world,
+                    TRAY.top + Vec3::new(0., 0.006, sign * 0.207),
+                    Vec3::new(0.145, 0.006, 0.003),
+                    0.,
+                );
+            }
+            let h = super::tools::BLADE.docked_half();
+            world
+                .insert(
+                    RigidBodyBuilder::dynamic()
+                        .enabled(false)
+                        .enabled_rotations(false, true, false)
+                        .linear_damping(3.)
+                        .angular_damping(7.)
+                        .ccd_enabled(true),
+                    ColliderBuilder::cuboid(h.x, h.y, h.z).mass(0.12).friction(1.45).restitution(0.11),
+                )
+                .0
+        });
+        Self {
+            world,
+            pan,
+            docked_blade,
+            recoil: Vec2::ZERO,
+            display_stock: false,
+            items: Vec::with_capacity(super::tools::CATALOG.len()),
+            patient,
+            prep_offset,
+            pads,
+            grip: None,
+            remaining: 0.,
+            cooldown: 0.,
+            casters,
+            floor_drag: None,
+            pedestal,
+            caster_cd: 0.,
+            caster_sound: None,
+            hard_bump: None,
+            support: Vec::new(),
+        }
     }
 
+    // The automatic scalpel uses its tip as the model pivot. Only its
+    // parked counterpart participates in the tray contact world.
+    pub fn blade(&mut self, parked: bool) -> Option<(Vec3, Quat)> {
+        let handle = self.docked_blade?;
+        let body = &mut self.world.bodies[handle];
+        let blade = super::tools::BLADE;
+        let delta = Vec3::Z * blade.docked_half().z;
+        if body.is_enabled() != parked {
+            body.set_enabled(parked);
+            if parked {
+                body.set_translation(TRAY.top + blade.offset + delta + Vec3::Y * 0.008, true);
+                body.set_rotation(Quat::IDENTITY, true);
+                body.set_linvel(Vec3::ZERO, true);
+                body.set_angvel(Vec3::ZERO, true);
+            }
+        }
+        let q = *body.rotation();
+        parked.then_some((
+            body.translation() - q * delta,
+            q * Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2),
+        ))
+    }
+    pub fn prepare_pan(&mut self, object: super::procedure::Object) {
+        self.recoil = Vec2::ZERO;
+        self.blade(false);
+        if let Some(pan) = &mut self.pan {
+            pan.prepare(&mut self.world, object);
+        }
+    }
+    pub fn dish(&self) -> Option<Vec3> {
+        Some(self.pan.as_ref()?.pos(&self.world))
+    }
+    pub fn nudge(&mut self, direction: Vec2) {
+        if let Some(pan) = &self.pan {
+            pan.poke(&mut self.world, direction);
+        }
+    }
+    pub fn collect(&mut self, i: usize, at: bevy::prelude::Transform) {
+        if let Some(pan) = &mut self.pan {
+            pan.collect(i, at);
+        }
+        self.recoil.y = 0.28;
+    }
+    pub fn sample(&self, i: usize) -> Option<bevy::prelude::Transform> {
+        self.pan.as_ref()?.sample(&self.world, i)
+    }
+    pub fn reaction(&self) -> f32 {
+        self.recoil.x
+    }
     fn dock(&self, i: usize) -> Vec3 {
         if self.prep_offset==Vec3::ZERO { slot(i) } else { exam_slot(i) }
     }
@@ -202,7 +303,7 @@ impl Bench {
     // Explicit recovery action. Return one tool to its indexed bay, even if it fell behind a rail.
     pub fn put_back(&mut self, id: ToolId) {
         debug_assert!(self.held().is_none());
-        let home = self.dock(id.dock())+self.prep_offset;
+        let home = self.dock(id.dock())+self.prep_offset+id.def().offset;
         let Some(item) = self.items.iter_mut().find(|i| i.tool.id==id) else { return };
         let body = &mut self.world.bodies[item.body];
         item.stowed = id.tier()==super::tools::ToolTier::Cheap;
@@ -334,12 +435,11 @@ impl Bench {
         if self.items.iter().any(|i| i.patient) { self.restock(); }
     }
 
-    // Only at a room boundary. Returning a loose tool must not cover an
-    // unissued sterile insert (which has no rigid body until first pickup).
+    // Only at a room boundary. Both issued and sealed tools occupy physical bays.
     pub fn restock(&mut self) {
         for item in &mut self.items {
             let body = &mut self.world.bodies[item.body];
-            let p = (if self.prep_offset==Vec3::ZERO { slot(item.tool.id.dock()) } else { exam_slot(item.tool.id.dock()) }) + self.prep_offset + Vec3::Y*(item.tool.half.y+0.003);
+            let p = (if self.prep_offset==Vec3::ZERO { slot(item.tool.id.dock()) } else { exam_slot(item.tool.id.dock()) }) + self.prep_offset + item.tool.id.def().offset + Vec3::Y*(item.tool.half.y+0.003);
             body.set_translation(p,true);
             body.set_rotation(Quat::IDENTITY,true);
             body.set_linvel(Vec3::ZERO,true);
@@ -375,7 +475,7 @@ impl Bench {
     }
 
     pub fn has(&self, id: ToolId) -> bool {
-        self.items.iter().any(|item| item.tool.id == id)
+        self.items.iter().any(|item| item.issued && item.tool.id == id)
     }
 
     pub fn stowed(&self, id: ToolId) -> bool {
@@ -390,22 +490,65 @@ impl Bench {
         })
     }
 
+    // Sterile stock has mass and can be bumped before issue. Issuance
+    // changes ownership in place, never bypassing the purchase check.
+    pub fn stock(&mut self, tool: Tool) {
+        self.display_stock = true;
+        if self.items.iter().any(|item| item.tool.id == tool.id) {
+            return;
+        }
+        self.insert_tool(tool, tool.id.dock(), false);
+    }
+
     pub fn spawn(&mut self, tool: Tool, i: usize) {
+        if let Some(item) = self.items.iter_mut().find(|it| it.tool.id == tool.id) {
+            item.tool = tool;
+            item.issued = true;
+            return;
+        }
+        self.insert_tool(tool, i, true);
+    }
+
+    fn insert_tool(&mut self, tool: Tool, i: usize, issued: bool) {
         let h = tool.half;
+        // Only a new delivery drops into the bay. Sealed tools start resting.
+        let gap = if issued { 0.033 } else { 0.001 };
         let (body, collider) = self.world.insert(
             RigidBodyBuilder::dynamic()
-                .translation(self.dock(i) + self.prep_offset + Vec3::Y * (h.y + 0.033))
+                .translation(self.dock(i) + self.prep_offset + tool.id.def().offset + Vec3::Y * (h.y + gap))
                 .enabled_rotations(false, true, false)
-                .linear_damping(2.4).angular_damping(9.).ccd_enabled(true),
-            ColliderBuilder::cuboid(h.x, h.y, h.z).mass(0.24)
-                .friction(tool.handling.friction).restitution(0.035),
+                .linear_damping(2.4)
+                .angular_damping(9.)
+                .ccd_enabled(true),
+            ColliderBuilder::cuboid(h.x, h.y, h.z)
+                .mass(0.24)
+                .friction(tool.handling.friction)
+                .restitution(0.115),
         );
-        self.items.push(Item { tool, body, collider, patient: false, stowed: false, returning: false, fall_speed: 0. });
+        // Let Rapier sleep the entire contact island together. Forcing a
+        // single instrument asleep during simultaneous contacts can bypass
+        // the next support solve when a parked body joins the island.
+        self.world.bodies[body].activation_mut().time_until_sleep = 0.16;
+        self.items.push(Item {
+            tool,
+            issued,
+            body,
+            collider,
+            patient: false,
+            stowed: false,
+            returning: false,
+            fall_speed: 0.,
+        });
     }
 
     pub fn remove(&mut self, id: ToolId) {
         // Inventory reconciliation happens only between visits, with empty hands.
         if let Some(i) = self.items.iter().position(|item| item.tool.id == id) {
+            if self.display_stock && self.items[i].tool.tier == super::tools::ToolTier::Proper {
+                self.items[i].issued = false;
+                self.put_back(id);
+                return;
+            }
             self.world.remove_body(self.items.remove(i).body);
         }
     }
@@ -499,14 +642,14 @@ impl Bench {
         if !item.patient && !PREP.contains(local) {
             let home = item.tool.id.dock();
             let free = std::iter::once(home).chain(4..8).find(|&i| self.free(i)).unwrap_or(home);
-            p = self.dock(free) + self.prep_offset + Vec3::Y*LIFT;
+            p = self.dock(free) + self.prep_offset + item.tool.id.def().offset + Vec3::Y*LIFT;
             yaw = 0.;
             v = Vec2::ZERO;
         } else if dock {
             let nearest = (0..4).min_by(|&a, &b| {
                 slot(a).distance_squared(local).total_cmp(&slot(b).distance_squared(local))
             }).unwrap();
-            let target = slot(nearest) + self.prep_offset;
+            let target = slot(nearest) + self.prep_offset + item.tool.id.def().offset;
             let close = (target - p).xz().length() < 0.095 * item.tool.handling.forgiveness;
             if close && self.items.iter().enumerate().all(|(i, other)| {
                 i == grip.index || (self.world.bodies[other.body].translation() - target)
@@ -569,7 +712,7 @@ impl Bench {
         }
         aim.y = hover.unwrap_or(surface.top.y + LIFT);
         let goal = surface.clamp(aim, item.tool.half, grip.yaw);
-        let stiffness = 38. - 80. * item.tool.handling.wobble;
+        let stiffness = 46. - 80. * item.tool.handling.wobble;
         grip.velocity += ((goal - p) * stiffness.powi(2) - grip.velocity * (2. * stiffness)) * DT;
         let mut next = surface.clamp(p + (grip.velocity * DT).clamp_length_max(0.025), item.tool.half, grip.yaw);
         let wobble = item.tool.handling.wobble * grip.velocity.x.clamp(-1., 1.);
@@ -621,7 +764,13 @@ impl Bench {
     pub fn advance(&mut self, dt: f32, target: Option<Vec3>, turn: f32) -> Option<(ToolId, f32)> {
         self.caster_sound = None;
         self.hard_bump = None;
-        if self.grip.is_none() && self.floor_drag.is_none()
+        if self.grip.is_none()
+            && self.floor_drag.is_none()
+            && self
+                .docked_blade
+                .is_none_or(|h| !self.world.bodies[h].is_enabled() || self.world.bodies[h].is_sleeping())
+            && self.recoil == Vec2::ZERO
+            && self.pan.as_ref().is_none_or(|p| p.sleeping(&self.world))
             && self.casters.iter().all(|c| self.world.bodies[c.body].is_sleeping())
             && self.items.iter().all(|i| i.stowed || self.world.bodies[i.body].is_sleeping())
         {
@@ -634,6 +783,15 @@ impl Bench {
         while self.remaining >= DT {
             self.remaining -= DT;
             self.cooldown = (self.cooldown - DT).max(0.);
+            if let Some(pan) = &mut self.pan {
+                pan.step(&mut self.world, DT);
+            }
+            let Vec2 { x, y } = self.recoil;
+            self.recoil.y -= (900. * x + 41. * y) * DT;
+            self.recoil.x = (x + self.recoil.y * DT).clamp(-0.002, 0.005);
+            if self.recoil.abs().cmplt(Vec2::new(0.00004, 0.0008)).all() {
+                self.recoil = Vec2::ZERO;
+            }
             self.follow(target, turn);
             self.pull_floor();
             for item in &mut self.items {
@@ -643,22 +801,35 @@ impl Bench {
             self.settle_floor();
             for item in &self.items {
                 let body = &mut self.world.bodies[item.body];
-                if !body.is_enabled() || body.is_sleeping() { continue; }
-                let supported = self.world.narrow_phase.contact_pairs_with(item.collider)
+                if !body.is_enabled() || body.is_sleeping() {
+                    continue;
+                }
+                let supported = self
+                    .world
+                    .narrow_phase
+                    .contact_pairs_with(item.collider)
                     .any(|pair| pair.total_impulse().y.abs() > 0.0001);
-                if !supported { continue; }
+                if !supported {
+                    continue;
+                }
                 if item.fall_speed > 0.38 && self.cooldown <= 0. {
-                    impact = Some((item.tool.id, item.fall_speed));
+                    if item.patient {
+                        self.recoil.y = (item.fall_speed * 0.17).min(0.26);
+                    }
+                    if item.issued {
+                        impact = Some((item.tool.id, item.fall_speed));
+                    }
                     self.cooldown = 0.12;
                 }
                 let mut v = body.linvel();
                 let brake = 1. - DT * 16. * item.tool.handling.friction;
                 v.x *= brake;
                 v.z *= brake;
-                body.set_linvel(v, false);
-                if v.length_squared() < 0.035_f32.powi(2) && body.angvel().length() < 0.22 {
-                    body.sleep();
+                if v.xz().length_squared() < 0.00001 {
+                    v.x = 0.;
+                    v.z = 0.;
                 }
+                body.set_linvel(v, false);
             }
         }
         impact
@@ -669,6 +840,70 @@ impl Bench {
 mod tests {
     use super::*;
     use crate::career::Career;
+
+    #[test]
+    fn full_tray_settles_without_losing_a_bay() {
+        let c = Career::new(false);
+        for dt in [1. / 35., 1. / 60., 1. / 90., 1. / 120.] {
+            let mut bench = Bench::new(super::super::scene::TablePlacement::default().surface());
+            for id in super::super::tools::CATALOG {
+                if id.tier() == super::super::tools::ToolTier::Proper {
+                    bench.stock(id.quote(&c));
+                }
+            }
+            bench.advance(dt, None, 0.);
+            bench.blade(true);
+            for _ in 0..180 {
+                bench.advance(dt, None, 0.);
+            }
+            assert_eq!(bench.poses().count(), 4);
+            let tool = ToolId::Strip.quote(&c);
+            bench.spawn(tool, tool.id.dock());
+            bench.grab(tool.id);
+            for _ in 0..48 {
+                bench.advance(dt, Some(slot(tool.id.dock())), 0.);
+            }
+            bench.release();
+            for _ in 0..90 {
+                bench.advance(dt, None, 0.);
+            }
+            assert!(bench.items.iter().all(|i| bench.world.bodies[i.body].is_sleeping()));
+            for (tool, p, _, _) in bench.poses() {
+                let d = p - slot(tool.id.dock());
+                assert!(
+                    d.xz().length() < 0.01 && (d.y - tool.half.y).abs() < 0.0025,
+                    "{:?} at {p:?}, offset {d:?}, dt {dt}",
+                    tool.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stock_reuses_the_settled_body_and_keeps_issuance_separate() {
+        let mut bench = Bench::new(super::super::scene::TablePlacement::default().surface());
+        let tool = ToolId::Forceps.quote(&Career::new(false));
+        bench.stock(tool);
+        let id = bench.items[0].body;
+        bench.blade(true);
+        for _ in 0..180 {
+            bench.advance(DT, None, 0.);
+        }
+        let blade = bench.blade(true).unwrap().0;
+        assert!(
+            TRAY.contains(blade)
+                && (blade.y - TRAY.top.y - super::super::tools::BLADE.docked_half().y).abs() < 0.003
+        );
+        let pos = bench.world.bodies[id].translation();
+        assert!(TRAY.contains(pos) && (pos.y - TRAY.top.y - tool.half.y).abs() < 0.003);
+        assert!(!bench.has(tool.id));
+        bench.spawn(tool, tool.id.dock());
+        assert_eq!(bench.items.len(), 1);
+        assert!(bench.has(tool.id) && bench.items[0].body == id);
+        bench.remove(tool.id);
+        assert!(!bench.has(tool.id));
+        assert!(bench.blade(false).is_none());
+    }
 
     #[test]
     fn head_is_clear_even_after_a_fast_release() {

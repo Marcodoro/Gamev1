@@ -4,6 +4,8 @@ Complete tasks correctly with minimal total Codex usage. Native 2.5D Rust game u
 
 ## Workflow
 
+- For character, tool and site art read the [low-poly art bible](docs/LOW_POLY_ART_BIBLE.md). The Main Menu embeds the version from the heading of [OP handover](docs/OP3D_PROGRESS.md). Extend `BODIES`, `DEFINITIONS`, `PROPS` and `REGISTRY` as described in [Add 3D content](docs/CODE_MAP.md#add-3d-content).
+- Keep the 360P world and native HUD on separate layers. Route scene input through `camera::cursor_ray` and keep Rapier bodies paired with their rendered tools and props.
 - Read [UI design principles](docs/UI_DESIGN_PRINCIPLES.md) and [archived tools](docs/ARCHIVED_TOOLS.md) first for OP and Exam changes.
 - Keep `UNLIMITED_CASH` enabled in `src/op3d/mod.rs` for both debug and release until the user explicitly asks to disable it. Preserve the underlying save balance.
 - Reuse current context. Consult docs/CODE_MAP.md when locating unfamiliar systems; verify relevant details against source.

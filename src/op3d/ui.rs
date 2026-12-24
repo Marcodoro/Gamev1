@@ -109,14 +109,17 @@ pub(super) struct MenuRow(usize);
 #[derive(Component)]
 pub(super) struct Layer { menu: bool }
 
+#[derive(Component)]
+pub(super) struct TitleStack;
+
 pub(super) fn menu(
     rig: Res<Rig>, mode: Res<super::Mode>, clinic: Res<Clinic>, warm: Res<super::Warmup>, level: Res<super::fx::GoreLevel>,
-    mut layers: Query<(&Layer, &mut Node)>,
+    mut layers: Query<(&Layer, &mut Node,Has<TitleStack>)>,
     mut rows: Query<(&MenuRow, &mut Text, &mut Node), Without<Layer>>,
 ) {
     let open = mode.menu != MenuState::Hidden;
-    for (layer, mut node) in &mut layers {
-        if layer.menu && open && node.height != px(stack_height(mode.menu)) {
+    for (layer, mut node,stack) in &mut layers {
+        if stack && open && node.height != px(stack_height(mode.menu)) {
             node.height = px(stack_height(mode.menu));
         }
         let display = if layer.menu == open && (open || rig.room!=Room3d::ClinicHub) { Display::Flex } else { Display::None };
@@ -242,6 +245,30 @@ fn euro(images: &mut Assets<Image>) -> InlineImage {
     InlineImage { image: images.add(image), color: INK, height: Some(9.), ..default() }
 }
 
+// Compile-time input. Only the canonical heading is scanned, once at UI creation.
+fn menu_version() -> &'static str {
+    include_str!("../../docs/OP3D_PROGRESS.md")
+        .lines()
+        .next()
+        .and_then(|line| line.split_once("Minor_Complications"))
+        .and_then(|(_, suffix)| suffix.split_whitespace().next())
+        .expect("OP3D_PROGRESS.md must name the game version in its heading")
+}
+
+#[test]
+fn version_matches_the_handover_heading() {
+    let v = menu_version();
+    let mut parts = v.strip_prefix('v').unwrap().split('.');
+    assert!((0..4).all(|_| parts.next().unwrap().parse::<u16>().is_ok()) && parts.next().is_none());
+    assert!(
+        include_str!("../../docs/OP3D_PROGRESS.md")
+            .lines()
+            .next()
+            .unwrap()
+            .contains(&format!("Minor_Complications{v} "))
+    );
+}
+
 pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Image>,
     vitals: Handle<Image>, images: &mut Assets<Image>) {
     let font = TextFont::from_font_size(FontSize::Px(18.));
@@ -256,7 +283,7 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
     )).id();
     super::clinic_hub::hud(commands,backdrop);
     let stack = commands.spawn((
-        ChildOf(backdrop), Layer { menu: true },
+        ChildOf(backdrop), TitleStack, Layer { menu: true },
         Node {
             position_type: PositionType::Absolute, left: px(INSET), bottom: px(INSET),
             width: px(ROW_WIDTH), height: px(stack_height(MenuState::Main)), ..default()
@@ -267,6 +294,22 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
         TextFont::from_font_size(FontSize::Px(32.)),
         Node { position_type: PositionType::Absolute, left: px(0), bottom: percent(100), margin: UiRect::bottom(px(MARGIN)),
             width: px(ROW_WIDTH), padding: UiRect::axes(px(16),px(8)), ..default() },
+    ));
+    // A separate menu layer keeps the version pinned to the physical viewport.
+    commands.spawn((
+        ChildOf(backdrop),
+        Layer { menu: true },
+        Text::new(menu_version()),
+        small.clone(),
+        TextColor(Color::srgb_u8(174, 184, 179)),
+        BackgroundColor(CHARCOAL),
+        Node {
+            position_type: PositionType::Absolute,
+            bottom: px(INSET),
+            right: px(INSET),
+            padding: UiRect::axes(px(12), px(6)),
+            ..default()
+        },
     ));
     for i in 0..MenuState::Settings.actions().len() {
         commands.spawn((
@@ -414,7 +457,10 @@ fn panel_rect(kind: Overlay, size: Vec2, rig: &Rig) -> Rect {
         Overlay::Wide => {
             // The fitted widescreen spans the two authored mounts.
             let zoom=if rig.expanded {MONITOR_ZOOM} else {1.};
-            let dims=vec2(size.x*0.844,size.y*0.472)*zoom;
+            // Match camera::View::fov. Ultrawide windows expose more of
+            // the room without stretching the 384 × 120 monitor overlay.
+            let projected_height = size.y.min(size.x / 1.60);
+            let dims=vec2(1.50,0.472)*projected_height*zoom;
             return Rect::from_center_size(size*0.5,dims);
         }
         Overlay::Strip => STRIP, Overlay::Report => REPORT, Overlay::Film => (160,120),

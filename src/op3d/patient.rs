@@ -14,19 +14,139 @@ const MAX_ARM: f32 = 1.85;
 const MIN_LEG: f32 = 0.72;
 const MAX_LEG: f32 = 1.60;
 
-// Weight, description, head, torso girth, left/right arm girth, leg length, neck.
-// The last four rows account for the most exaggerated 20% of admissions.
-const BODY_QUIRKS: &[(u32, &str, [f32; 6])] = &[
-    (25, "STANDARD",     [1., 1., 1., 1., 1., 0.05]),
-    (12, "BOBBLE HEAD",  [1.38, 1., 1., 1., 1., 0.06]),
-    (10, "BIG ARMS",     [1., 1., 1.41, 1.41, 1., 0.05]),
-    (10, "BARREL TORSO", [1., 1.42, 1., 1., 0.91, 0.05]),
-    (11, "LANKY",        [0.91, 0.79, 0.76, 0.76, 1.28, 0.09]),
-    (12, "BIG L-ARM",    [1., 1., 1.48, 0.81, 1., 0.06]),
-    (5, "TINY HEAD",     [0.65, 1.24, 1., 1., 1., 0.064]),
-    (5, "LONG LEGS",     [1., 1., 1., 1., 1.48, 0.05]),
-    (5, "BOBBLE HEAD",   [1.73, 0.86, 1., 1., 0.98, 0.07]),
-    (5, "BIG ARMS",      [0.89, 1., 1.72, 1.72, 0.96, 0.05]),
+// Dimensions are independent axes, never independent left and right rolls.
+#[derive(Clone, Copy)]
+struct BodyArchetype {
+    weight: u32,
+    name: &'static str,
+    head: f32,
+    shoulders: f32,
+    depth: f32,
+    arm: f32,
+    legs: f32,
+    neck: f32,
+    hands: f32,
+    shoes: f32,
+    hips: f32,
+    tilt: f32,
+    slouch: f32,
+    pear: bool,
+    brows: f32,
+    hair: Option<usize>,
+    glasses: bool,
+}
+const BASE: BodyArchetype = BodyArchetype {
+    weight: 20,
+    name: "STANDARD",
+    head: 1.,
+    shoulders: 1.,
+    depth: 1.,
+    arm: 1.,
+    legs: 1.,
+    neck: 0.052,
+    hands: 1.,
+    shoes: 1.,
+    hips: 1.,
+    tilt: 0.,
+    slouch: 0.05,
+    pear: false,
+    brows: 0.,
+    hair: None,
+    glasses: false,
+};
+const BODIES: &[BodyArchetype] = &[
+    BASE,
+    BodyArchetype {
+        weight: 15,
+        name: "FRIDGE",
+        head: 0.70,
+        shoulders: 1.26,
+        depth: 1.19,
+        arm: 1.15,
+        legs: 0.81,
+        neck: 0.04,
+        hands: 1.09,
+        brows: 0.23,
+        hair: Some(1),
+        ..BASE
+    },
+    BodyArchetype {
+        weight: 17,
+        name: "BEANPOLE",
+        head: 0.88,
+        shoulders: 0.79,
+        depth: 0.79,
+        arm: 0.85,
+        legs: 1.34,
+        neck: 0.094,
+        hands: 1.32,
+        hips: 0.86,
+        tilt: 0.11,
+        slouch: 0.19,
+        brows: -0.19,
+        ..BASE
+    },
+    BodyArchetype {
+        weight: 14,
+        name: "PEAR",
+        head: 1.25,
+        shoulders: 1.06,
+        depth: 1.07,
+        arm: 1.,
+        legs: 0.79,
+        hips: 1.16,
+        shoes: 1.24,
+        pear: true,
+        brows: -0.23,
+        ..BASE
+    },
+    BodyArchetype {
+        weight: 10,
+        name: "BOOKKEEPER",
+        head: 1.11,
+        arm: 0.89,
+        shoulders: 0.9,
+        slouch: 0.26,
+        tilt: -0.08,
+        glasses: true,
+        brows: 0.19,
+        ..BASE
+    },
+    BodyArchetype {
+        weight: 9,
+        name: "POWERLIFTER",
+        head: 0.88,
+        shoulders: 1.09,
+        depth: 1.15,
+        arm: 1.39,
+        hands: 1.16,
+        legs: 0.9,
+        neck: 0.04,
+        hair: Some(0),
+        ..BASE
+    },
+    BodyArchetype {
+        weight: 8,
+        name: "BOBBLE HEAD",
+        head: 1.47,
+        shoulders: 0.90,
+        arm: 0.89,
+        legs: 0.95,
+        tilt: -0.12,
+        neck: 0.062,
+        brows: -0.25,
+        ..BASE
+    },
+    BodyArchetype {
+        weight: 7,
+        name: "LONG LEGS",
+        legs: 1.42,
+        shoulders: 0.96,
+        shoes: 1.2,
+        neck: 0.043,
+        slouch: 0.14,
+        ..BASE
+    },
 ];
 const SKIN_TONES: &[u32] = &[0xdcb799, 0xae8265, 0x805941, 0xe7c7ad, 0x644539, 0xc99572, 0xb17351, 0x8e5842, 0xe9b38e, 0x523a30];
 const HAIR_COLORS: &[u32] = &[0x362e2b, 0x594637, 0x988470, 0x844c32, 0x272429, 0xb9b5a9, 0x604037, 0xd1b795, 0x56352a];
@@ -34,7 +154,7 @@ const GOWN_COLORS: &[u32] = &[0x668984, 0x708798, 0x809482, 0x827d92, 0x839d9c, 
 type HairStyle = (u32, &'static str, fn(&mut Model, Entity, Vec3));
 const HAIR_STYLES: &[HairStyle] = &[
     (17, "BALD", bald), (24, "SHORT", short), (22, "SIDE PART", side_part),
-    (16, "BUN", bun), (21, "MESSY", messy),
+    (16, "FLAT TOP", flat_top), (21, "QUIFF", quiff),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -43,6 +163,7 @@ const ACCESSORIES: &[(u32, AccessoryKind)] = &[(32, AccessoryKind::Glasses), (22
 
 #[derive(Clone, PartialEq, Debug)]
 pub(super) struct PatientAppearance {
+    seed: u64,
     pub quirk: &'static str,
     pub head_scale: Vec3,
     pub neck_len: f32,
@@ -50,6 +171,8 @@ pub(super) struct PatientAppearance {
     pub left_arm_scale: Vec3,
     pub right_arm_scale: Vec3,
     pub leg_scale: Vec3,
+    pub pear:bool,
+    hand:f32,shoe:f32,hips:f32,tilt:f32,slouch:f32,brows:f32,
     skin: u32,
     site_shift: f32,
     site_yaw: f32,
@@ -83,37 +206,80 @@ impl Dice {
 }
 
 pub(super) fn quirk(seed: u64) -> &'static str {
-    BODY_QUIRKS[Dice(seed).weighted(BODY_QUIRKS, |row| row.0)].1
+    BODIES[Dice(seed).weighted(BODIES, |row| row.weight)].name
 }
 
 pub(super) fn generate_appearance(seed: u64) -> PatientAppearance {
     let mut rng = Dice(seed);
-    let (_, quirk, [head, width, left, right, legs, neck]) =
-        BODY_QUIRKS[rng.weighted(BODY_QUIRKS, |row| row.0)];
-    let hair = rng.weighted(HAIR_STYLES, |row| row.0);
-    let accessories: Vec<_> = ACCESSORIES.iter().filter_map(|&(chance, kind)|
-        (rng.next() % 100 < chance).then_some(kind)).collect();
-    let mut appearance_summary = format!("{quirk} / {}", HAIR_STYLES[hair].1);
-    for kind in &accessories {
-        appearance_summary.push_str(match kind { AccessoryKind::Glasses => " / GLASSES",
-            AccessoryKind::EarStuds => " / STUDS" });
-    }
-    PatientAppearance {
-        quirk, hair, accessories, appearance_summary, persistent_marks: Vec::new(),
-        site_shift: ((rng.next()%17) as f32-8.)*0.001,
-        site_yaw: ((rng.next()%17) as f32-8.)*0.008,
-        skin: rng.color(SKIN_TONES), hair_color: rng.color(HAIR_COLORS), gown: rng.color(GOWN_COLORS),
-        head_scale: rng.scale(head, head, head, MIN_HEAD, MAX_HEAD),
-        neck_len: rng.vary(neck).clamp(MIN_NECK, MAX_NECK),
-        torso_scale: rng.scale(1., width, width, MIN_TORSO, MAX_TORSO),
-        left_arm_scale: rng.scale(left.sqrt(), left, left, MIN_ARM, MAX_ARM),
-        right_arm_scale: rng.scale(right.sqrt(), right, right, MIN_ARM, MAX_ARM),
-        leg_scale: rng.scale(legs, width.sqrt(), 1., MIN_LEG, MAX_LEG),
+    let body = BODIES[rng.weighted(BODIES, |row| row.weight)];
+    body.resolve(rng)
+}
+impl BodyArchetype {
+    fn resolve(self, mut rng: Dice) -> PatientAppearance {
+        let Self { name: quirk, head, shoulders: width, arm, legs, neck, .. } = self;
+        let hair = self.hair.unwrap_or_else(|| rng.weighted(HAIR_STYLES, |row| row.0));
+        let accessories: Vec<_> = ACCESSORIES
+            .iter()
+            .filter_map(|&(chance, kind)| {
+                ((self.glasses && kind == AccessoryKind::Glasses) || rng.next() % 100 < chance)
+                    .then_some(kind)
+            })
+            .collect();
+        let arms = rng.scale(arm.sqrt(), arm, arm, MIN_ARM, MAX_ARM);
+        let mut appearance_summary = format!("{quirk} / {}", HAIR_STYLES[hair].1);
+        for kind in &accessories {
+            appearance_summary.push_str(match kind {
+                AccessoryKind::Glasses => " / GLASSES",
+                AccessoryKind::EarStuds => " / STUDS",
+            });
+        }
+        PatientAppearance {
+            seed: rng.0,
+            quirk,
+            hair,
+            pear: self.pear,
+            hand: rng.vary(self.hands),
+            shoe: rng.vary(self.shoes),
+            hips: self.hips,
+            tilt: self.tilt,
+            slouch: self.slouch,
+            brows: self.brows,
+            accessories,
+            appearance_summary,
+            persistent_marks: Vec::new(),
+            site_shift: ((rng.next() % 17) as f32 - 8.) * 0.001,
+            site_yaw: ((rng.next() % 17) as f32 - 8.) * 0.008,
+            skin: rng.color(SKIN_TONES),
+            hair_color: rng.color(HAIR_COLORS),
+            gown: rng.color(GOWN_COLORS),
+            head_scale: rng.scale(head, head, head, MIN_HEAD, MAX_HEAD),
+            neck_len: (rng.vary(neck)+0.014).clamp(MIN_NECK, MAX_NECK),
+            torso_scale: rng.scale(1., self.depth, width, MIN_TORSO, MAX_TORSO),
+            left_arm_scale: arms,
+            right_arm_scale: arms,
+            leg_scale: rng.scale(legs, self.hips.sqrt(), self.hips, MIN_LEG, MAX_LEG),
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TreatmentZone { Forearm, Shoulder, Torso }
+pub(super) enum BodyRegion {
+    Forearm,
+    Shoulder,
+    Torso,
+}
+pub(super) use BodyRegion as TreatmentZone;
+
+struct SocketDef {
+    zone: BodyRegion,
+    along: f32,
+    rise: f32,
+}
+const REGIONS: [SocketDef; 3] = [
+    SocketDef { zone: BodyRegion::Forearm, along: 0.31, rise: 0. },
+    SocketDef { zone: BodyRegion::Shoulder, along: -0.57, rise: 0.001 },
+    SocketDef { zone: BodyRegion::Torso, along: 0.11, rise: 0. },
+];
 
 #[derive(Clone, Copy)]
 struct Part {
@@ -130,53 +296,77 @@ struct Plan {
 
 impl Plan {
     fn new(a: &PatientAppearance) -> Self {
-        let mut half = vec3(0.285, 0.117, 0.155) * a.torso_scale;
-        // Keep both forearm crests over the pad, even on the widest rolled builds.
-        let reach=(0.055*a.left_arm_scale.z.max(a.right_arm_scale.z)).max(0.064);
-        half.z=half.z.min(super::layout::PAD_HALF.y-reach-0.018);
+        let mut half = vec3(0.285, 0.111, 0.143) * a.torso_scale;
+        // Width is shared by the sleeve, bolster and site. Leave space for
+        // the cuff even on the narrowest thigh/shoulder combination.
+        let arm_width = (0.039 * a.left_arm_scale.z).min(0.044 * a.leg_scale.z).min(half.z * 0.33);
+        half.z = half.z.min(super::layout::PAD_HALF.y - 2. * arm_width - 0.007);
         let torso = Part { center: PATIENT_TABLE_OFFSET + Vec3::Y * half.y, half };
         let mut h = vec3(0.135, 0.121, 0.122) * a.head_scale;
-        h.x=h.x.min((super::layout::PAD_HALF.x+PATIENT_TABLE_OFFSET.x-half.x-a.neck_len)/2.15);
-        let head = Part { half: h, center: PATIENT_TABLE_OFFSET
-            + vec3(-half.x - a.neck_len - h.x, h.y, 0.) };
+        h.x = h.x.min((super::layout::PAD_HALF.x + PATIENT_TABLE_OFFSET.x - half.x - a.neck_len) / 2.32);
+        let head = Part { half: h, center: PATIENT_TABLE_OFFSET + vec3(-half.x - a.neck_len - h.x, h.y, 0.) };
         let arms = [(a.left_arm_scale, 1.), (a.right_arm_scale, -1.)].map(|(scale, side)| {
-            let r = vec3(0.285, 0.058, 0.055) * scale;
+            let r = vec3(0.279 * scale.x, (0.046 * scale.y).min(0.052 * a.leg_scale.y), arm_width);
             // Support small arms on the side bolster, clear of the breathing cover.
-            let surface = (half.y*2. - 0.026).min(r.y*2.+0.080);
-            Part { half: r, center: PATIENT_TABLE_OFFSET
-                + vec3(-half.x + r.x, (surface-r.y).max(r.y), side*(half.z+r.z+0.012)) }
+            let surface = half.y * 2. - 0.012;
+            Part {
+                half: r,
+                center: PATIENT_TABLE_OFFSET
+                    + vec3(-half.x + r.x, (surface - r.y).max(r.y), side * (half.z + r.z - 0.012)),
+            }
         });
         let legs = [-1., 1.].map(|side| {
-            let mut r = vec3(0.406, 0.072, 0.064) * a.leg_scale;
-            r.x=r.x.min((super::layout::PAD_HALF.x-PATIENT_TABLE_OFFSET.x-half.x-0.085)*0.5);
-            Part { half: r, center: PATIENT_TABLE_OFFSET
-                + vec3(half.x + r.x - 0.012, r.y, side * (r.z + 0.007)) }
+            let mut r = vec3(0.392, 0.072, 0.061) * a.leg_scale;
+            r.x = r.x.min((super::layout::PAD_HALF.x - PATIENT_TABLE_OFFSET.x - half.x - 0.106) * 0.5);
+            Part {
+                half: r,
+                center: PATIENT_TABLE_OFFSET + vec3(half.x + r.x - 0.012, r.y, side * (r.z + 0.012)),
+            }
         });
         Self { torso, head, arms, legs }
     }
 
-    fn sockets(&self, torso: Entity, arms: [Entity;2], legs: [Entity;2], surface: Surface,
-        appearance: &PatientAppearance) -> PatientSockets {
+    fn sockets(
+        &self,
+        torso: Entity,
+        arms: [Entity; 2],
+        legs: [Entity; 2],
+        surface: Surface,
+        appearance: &PatientAppearance,
+    ) -> PatientSockets {
         let arm = self.arms[0];
         let socket = |zone, pivot, part: Part, fraction: f32, lift: f32| {
-            // Let the folded rim clear the taller chest panel on narrow arms.
-            let inset=if zone==TreatmentZone::Torso {0.}else{(0.064-part.half.z).clamp(0.,0.025)};
-            let local_offset = vec3(part.half.x*fraction + appearance.site_shift, part.half.y + lift, inset);
+            // Put the opening on the crown of the faceted limb.
+            let inset = (part.half.z - 0.032).clamp(0.,0.005);
+            let local_offset =
+                vec3(part.half.x * fraction + appearance.site_shift, part.half.y + lift, inset);
             let world_pos = surface.top + Quat::from_rotation_y(surface.yaw) * (part.center + local_offset);
-            Socket { zone, pivot, local_offset, world_pos, yaw: appearance.site_yaw,
-                radius: (part.half.z * 1.2).clamp(0.06, 0.105) }
+            Socket {
+                zone,
+                pivot,
+                local_offset,
+                table_pos: part.center + local_offset,
+                world_pos,
+                yaw: appearance.site_yaw,
+                half: part.half,
+                frame: Quat::from_rotation_y(surface.yaw + appearance.site_yaw),
+                radius: (part.half.z * 1.2).clamp(0.06, 0.105),
+            }
         };
         use TreatmentZone::*;
-        let face = |pivot,part: Part| Face { pivot, half: part.half };
+        let face = |pivot, part: Part| Face { pivot, half: part.half, center: part.center };
         PatientSockets {
-            sites: [
-                socket(Forearm, arms[0], arm, 0.32, 0.),
-                socket(Shoulder, arms[0], arm, -0.51, 0.001),
-                socket(Torso, torso, self.torso, 0.14, 0.),
-            ],
-            torso: face(torso,self.torso),
-            arms: std::array::from_fn(|i| face(arms[i],self.arms[i])),
-            legs: std::array::from_fn(|i| face(legs[i],self.legs[i])),
+            sites: REGIONS.map(|d| {
+                let (pivot, part) = match d.zone {
+                    Torso => (torso, self.torso),
+                    Forearm | Shoulder => (arms[0], arm),
+                };
+                socket(d.zone, pivot, part, d.along, d.rise)
+            }),
+            pear: appearance.pear,
+            torso: face(torso, self.torso),
+            arms: std::array::from_fn(|i| face(arms[i], self.arms[i])),
+            legs: std::array::from_fn(|i| face(legs[i], self.legs[i])),
             skin: appearance.skin,
         }
     }
@@ -184,6 +374,7 @@ impl Plan {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Face {
+    pub center: Vec3,
     pub pivot: Entity,
     pub half: Vec3,
 }
@@ -193,14 +384,18 @@ pub(super) struct Socket {
     pub zone: TreatmentZone,
     pub pivot: Entity,
     pub local_offset: Vec3,
+    pub table_pos: Vec3,
     pub world_pos: Vec3,
+    pub half:Vec3,
+    pub frame:Quat,
     pub radius: f32,
     pub yaw: f32,
 }
 
 #[derive(Component, Clone, Debug)]
 pub(super) struct PatientSockets {
-    sites: [Socket; 3],
+    sites: [Socket; REGIONS.len()],
+    pub pear:bool,
     pub torso: Face,
     pub arms: [Face;2],
     pub legs: [Face;2],
@@ -209,7 +404,7 @@ pub(super) struct PatientSockets {
 impl PatientSockets {
     pub fn iter(&self) -> impl Iterator<Item=&Socket> { self.sites.iter() }
     pub fn get(&self, zone: TreatmentZone) -> &Socket {
-        self.sites.iter().find(|s| s.zone == zone).unwrap()
+        &self.sites[zone as usize]
     }
 }
 
@@ -219,29 +414,50 @@ pub(super) struct Kit {
     pub cube: Handle<Mesh>,
     pub forms: super::mannequin::Forms,
     round: Handle<Mesh>,
+    dome: Handle<Mesh>,
+    pupil: Handle<Mesh>,
     colors: std::collections::HashMap<u32, Handle<StandardMaterial>>,
 }
 
 impl Kit {
-    pub fn new(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> Self {
-        let colors = SKIN_TONES.iter().chain(HAIR_COLORS).chain(GOWN_COLORS)
-            .chain(&[0x17191c, 0xa2a7a4, 0xe7ecea]).map(|&rgb| {
-                let base_color = if rgb==0xe7ecea { super::lighting::CLOTH } else {
+    pub fn new(
+        cache: &mut super::style::MeshCache,
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> Self {
+        let colors = SKIN_TONES
+            .iter()
+            .chain(HAIR_COLORS)
+            .chain(GOWN_COLORS)
+            .chain(&[0x17191c, 0xa2a7a4, 0xe7ecea, 0x354752])
+            .map(|&rgb| {
+                let base_color = if rgb == 0xe7ecea {
+                    super::lighting::CLOTH
+                } else {
                     Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
                 };
-                (rgb, materials.add(StandardMaterial { base_color, perceptual_roughness: 0.95, ..default() }))
-            }).collect();
+                (rgb, cache.matte(base_color, materials))
+            })
+            .collect();
         Self {
             cube: meshes.add(Cuboid::default()),
-            round: meshes.add(Sphere::new(0.5).mesh().uv(16,10)),
-            forms:super::mannequin::Forms::new(meshes),
+            dome: cache.get(super::style::MeshId::Drop,meshes),
+            pupil: cache.get(super::style::MeshId::Hex,meshes),
+            round: cache.get(super::style::MeshId::Bevel, meshes),
+            forms: super::mannequin::Forms::new(cache, meshes),
             colors,
         }
     }
 
-    pub fn gown(&self,a:&PatientAppearance) -> Handle<StandardMaterial> { self.colors[&a.gown].clone() }
-    pub fn ink(&self) -> Handle<StandardMaterial> { self.colors[&0x17191c].clone() }
-    pub fn linen(&self) -> Handle<StandardMaterial> { self.colors[&0xe7ecea].clone() }
+    pub fn gown(&self, a: &PatientAppearance) -> Handle<StandardMaterial> {
+        self.colors[&a.gown].clone()
+    }
+    pub fn ink(&self) -> Handle<StandardMaterial> {
+        self.colors[&0x17191c].clone()
+    }
+    pub fn linen(&self) -> Handle<StandardMaterial> {
+        self.colors[&0xe7ecea].clone()
+    }
 }
 
 // All pivots are rigid. Only leaf geometry receives a scale.
@@ -250,6 +466,8 @@ struct Model<'a, 'w, 's> {
     forms: super::mannequin::Forms,
     cube: Handle<Mesh>,
     round: Handle<Mesh>,
+    dome: Handle<Mesh>,
+    pupil: Handle<Mesh>,
     skin: Handle<StandardMaterial>,
     hair: Handle<StandardMaterial>,
     gown: Handle<StandardMaterial>,
@@ -257,22 +475,67 @@ struct Model<'a, 'w, 's> {
     linen: Handle<StandardMaterial>,
 }
 
-impl Model<'_, '_, '_> {
+impl<'a, 'w, 's> Model<'a, 'w, 's> {
+    fn new(commands: &'a mut Commands<'w, 's>, kit: &Kit, a: &PatientAppearance) -> Self {
+        Self {
+            commands,
+            forms: kit.forms.clone(),
+            cube: kit.cube.clone(),
+            round: kit.round.clone(),
+            dome: kit.dome.clone(),
+            pupil: kit.pupil.clone(),
+            skin: kit.colors[&a.skin].clone(),
+            hair: kit.colors[&a.hair_color].clone(),
+            gown: kit.gown(a),
+            linen: kit.linen(),
+            ink: kit.ink(),
+        }
+    }
     fn joint(&mut self, parent: Entity, p: Vec3, name: &'static str) -> Entity {
-        self.commands.spawn((ChildOf(parent), Name::new(name), Transform::from_translation(p),
-            Visibility::Inherited)).id()
+        self.commands
+            .spawn((
+                ChildOf(parent),
+                Name::new(name),
+                Transform::from_translation(p),
+                Visibility::Inherited,
+            ))
+            .id()
     }
-    fn form(&mut self,parent:Entity,mesh:Handle<Mesh>,p:Vec3,half:Vec3,material:Handle<StandardMaterial>) {
-        self.commands.spawn((ChildOf(parent),Mesh3d(mesh),MeshMaterial3d(material),
-            Transform::from_translation(p).with_scale(half)));
+    fn form(
+        &mut self,
+        parent: Entity,
+        mesh: Handle<Mesh>,
+        p: Vec3,
+        half: Vec3,
+        material: Handle<StandardMaterial>,
+    ) {
+        self.commands.spawn((
+            ChildOf(parent),
+            Mesh3d(mesh),
+            MeshMaterial3d(material),
+            Transform::from_translation(p).with_scale(half),
+        ));
     }
-    fn piece(&mut self, parent: Entity, p: Vec3, size: Vec3, mat: Handle<StandardMaterial>,
-        round: bool, roll: f32) {
+    fn piece(
+        &mut self,
+        parent: Entity,
+        p: Vec3,
+        size: Vec3,
+        mat: Handle<StandardMaterial>,
+        round: bool,
+        roll: f32,
+    ) {
         let mesh = if round { &self.round } else { &self.cube };
-        let mut piece = self.commands.spawn((ChildOf(parent), Mesh3d(mesh.clone()), MeshMaterial3d(mat),
-            Transform::from_translation(p).with_scale(size).with_rotation(Quat::from_rotation_y(roll))));
+        let mut piece = self.commands.spawn((
+            ChildOf(parent),
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(mat),
+            Transform::from_translation(p).with_scale(size).with_rotation(Quat::from_rotation_y(roll)),
+        ));
         // The enclosing body already casts the silhouette for trims, eyes and wristbands.
-        if size.min_element() < 0.028 { piece.insert(bevy::light::NotShadowCaster); }
+        if size.min_element() < 0.028 {
+            piece.insert(bevy::light::NotShadowCaster);
+        }
     }
     fn hair(&mut self, parent: Entity, h: Vec3, p: Vec3, size: Vec3, roll: f32) {
         self.piece(parent, h * p, h * size, self.hair.clone(), true, roll);
@@ -281,35 +544,46 @@ impl Model<'_, '_, '_> {
 
 fn bald(_: &mut Model, _: Entity, _: Vec3) {}
 fn short(m: &mut Model, parent: Entity, h: Vec3) {
-    m.hair(parent, h, vec3(-0.74, 0.06, 0.), vec3(0.65, 1.18, 1.68), 0.);
+    m.form(
+        parent,
+        m.forms.hair.clone(),
+        h * vec3(-0.80, 0.038, 0.),
+        h * vec3(0.34, 0.989, 1.015),
+        m.hair.clone(),
+    );
 }
 fn side_part(m: &mut Model, parent: Entity, h: Vec3) {
     short(m, parent, h);
-    m.hair(parent, h, vec3(-0.57, 0.67, -0.21), vec3(0.58, 0.39, 1.37), -0.24);
-    m.hair(parent, h, vec3(-0.69, 0.58, 0.63), vec3(0.44, 0.37, 0.49), 0.17);
+    m.hair(parent, h, vec3(-0.49, 0.993, -0.23), vec3(0.4, 0.19, 1.22), -0.10);
+    m.hair(parent, h, vec3(-0.54, 0.968, 0.65), vec3(0.25, 0.16, 0.39), 0.05);
 }
-fn bun(m: &mut Model, parent: Entity, h: Vec3) {
-    short(m, parent, h);
-    m.piece(parent, h * vec3(-1.18, 0.18, 0.), h * 1.10, m.hair.clone(), true, 0.);
-    m.hair(parent, h, vec3(-1., 0.16, 0.), vec3(0.16, 0.86, 0.88), 0.);
+fn flat_top(m: &mut Model, parent: Entity, h: Vec3) {
+    m.form(
+        parent,
+        m.forms.hair.clone(),
+        h * vec3(-0.87, 0.09, 0.),
+        h * vec3(0.38, 1.04, 1.015),
+        m.hair.clone(),
+    );
+    m.hair(parent, h, vec3(-0.64, 1.055, 0.), vec3(0.40, 0.20, 1.63), 0.);
 }
-fn messy(m: &mut Model, parent: Entity, h: Vec3) {
+fn quiff(m: &mut Model, parent: Entity, h: Vec3) {
     short(m, parent, h);
-    for (i, roll) in [-0.38, 0.12, -0.24, 0.49, -0.12].into_iter().enumerate() {
-        m.hair(parent, h, vec3(-0.82, 0.52, i as f32 * 0.36 - 0.72),
-            vec3(0.89 + roll * 0.5, 0.43, 0.39), roll);
-    }
+    m.hair(parent, h, vec3(-0.60, 1.04, 0.), vec3(0.44, 0.34, 1.36), 0.11);
 }
 
 const BREATHS_MIN: f32 = 12.;
 const BREATHS_MAX: f32 = 16.;
 const CHEST_RISE: f32 = 0.007;
-const BLINK_MIN: f32 = 3.;
-const BLINK_MAX: f32 = 6.;
-const BLINK_LENGTH: f32 = 0.14;
-
 #[derive(Component)]
 pub(super) struct Motion;
+
+#[derive(Component)]
+pub(super) struct Reaction {
+    room: super::Room3d,
+    rest: Vec3,
+    weight: f32,
+}
 
 #[derive(Component)]
 pub(super) struct Breath {
@@ -317,141 +591,477 @@ pub(super) struct Breath {
     room: super::Room3d,
 }
 
+// Positive X runs down the face. Keep the two shutters on the same clock in
+// all poses. A negative time is the pause before the next closing stroke.
 #[derive(Component)]
-pub(super) struct Lid {
+pub(super) struct BlinkController {
     room: super::Room3d,
-    width: f32,
+    clock: Blink,
+    half: Vec3,
+    eyes: [[Entity; 3]; 2],
 }
 
-pub(super) fn breathing_rate(severity:i32) -> f32 {
-    BREATHS_MIN + (BREATHS_MAX-BREATHS_MIN)*(severity.clamp(1,5)-1) as f32/4.
+struct Blink {
+    rng: Dice,
+    time: f32,
+    double: bool,
+    glance: f32,
 }
 
-fn motion(seconds: f32, seed: u64, severity: i32) -> (f32,f32) {
+impl Blink {
+    fn new(seed: u64) -> Self {
+        let mut clock = Self { rng: Dice(seed ^ 0x31b54fa2), time: 0., double: false, glance: 0. };
+        clock.pause();
+        clock
+    }
+    fn pause(&mut self) {
+        self.time = -2.2 - (self.rng.next() % 3301) as f32 * 0.001;
+        self.double = self.rng.next() % 6 == 0;
+    }
+    fn step(&mut self, dt: f32) -> f32 {
+        self.time += dt;
+        if self.time >= 0.26 {
+            if self.double {
+                self.double = false;
+                self.time = -0.116;
+            } else {
+                self.pause();
+            }
+        }
+        let t = self.time;
+        if (0.08..0.14).contains(&t) && t - dt < 0.08 {
+            self.glance = ((self.rng.next() % 5) as f32 - 2.) * 0.023;
+        }
+        let u = (t / 0.08).min((0.26 - t) / 0.12).clamp(0., 1.);
+        u * u * (3. - 2. * u)
+    }
+}
+
+pub(super) fn blink(
+    time: Res<Time>,
+    rig: Res<super::Rig>,
+    mut heads: Query<&mut BlinkController>,
+    mut parts: Query<&mut Transform, With<Motion>>,
+) {
+    for mut head in &mut heads {
+        if rig.room != head.room {
+            continue;
+        }
+        let closing = head.clock.step(time.delta_secs());
+        let h = head.half;
+        for (i, [upper, lower, pupil]) in head.eyes.iter().copied().enumerate() {
+            let Ok([mut top, mut bottom, mut gaze]) = parts.get_many_mut([upper, lower, pupil]) else {
+                continue;
+            };
+            let a = 0.047 + 0.221 * closing;
+            let b = 0.036 + 0.046 * closing;
+            for (p, width, x) in [(&mut top, a, -0.252 + a * 0.5), (&mut bottom, b, 0.092 - b * 0.5)] {
+                if p.scale.x != width * h.x {
+                    p.scale.x = width * h.x;
+                    p.translation.x = x * h.x;
+                }
+            }
+            let z = h.z * ([-0.36, 0.36][i] + head.clock.glance);
+            if gaze.translation.z != z {
+                gaze.translation.z = z;
+            }
+        }
+    }
+}
+
+pub(super) fn breathing_rate(severity: i32) -> f32 {
+    BREATHS_MIN + (BREATHS_MAX - BREATHS_MIN) * (severity.clamp(1, 5) - 1) as f32 / 4.
+}
+
+fn motion(seconds: f32, seed: u64, severity: i32) -> f32 {
     let mut dice = Dice(seed ^ 0x31b5_4fa2);
-    let phase = (dice.next()%1000) as f32 * 0.001;
+    let phase = (dice.next() % 1000) as f32 * 0.001;
     let rate = breathing_rate(severity);
-    let angle = std::f32::consts::TAU*(seconds*rate/60. + phase);
-    let rise = CHEST_RISE * (0.5-0.5*angle.cos());
-    let period = BLINK_MIN + (BLINK_MAX-BLINK_MIN)*(dice.next()%1001) as f32*0.001;
-    let t = (seconds + phase*period) % period / BLINK_LENGTH;
-    (rise,(t.min(1.-t)*3.5).clamp(0.,1.))
-}
-
-fn eyelids(room: super::Room3d, blink: f32) -> f32 {
-    if room == super::Room3d::Exam { blink } else { 1. }
+    let angle = std::f32::consts::TAU * (seconds * rate / 60. + phase);
+    CHEST_RISE * (0.5 - 0.5 * angle.cos())
 }
 
 // Only move visual children. Contact geometry and the camera anchor stay stationary.
-pub(super) fn animate(time: Res<Time>, rig: Res<super::Rig>, work: Res<super::Workspace>,
-    mut chests: Query<(&mut Breath,&mut Transform)>,
-    mut lids: Query<(&Lid,&mut Transform,&mut Visibility),Without<Breath>>,
-    mut sample: Local<Option<(super::Room3d,u64,u32)>>) {
-    if !matches!(rig.station,super::Station::Overview|super::Station::Patient) || rig.room==super::Room3d::Office {
+pub(super) fn animate(
+    time: Res<Time>,
+    rig: Res<super::Rig>,
+    work: Res<super::Workspace>,
+    mut chests: Query<(&mut Breath, &mut Transform)>,
+    mut parts: Query<(&Reaction, &mut Transform), Without<Breath>>,
+    mut sample: Local<Option<(super::Room3d, u64, u32)>>,
+) {
+    if !matches!(rig.station, super::Station::Overview | super::Station::Patient)
+        || rig.room == super::Room3d::Office
+    {
         return;
     }
-    let Some((mut clock,mut chest)) = chests.iter_mut().find(|(b,_)| b.room==rig.room) else { return };
+    let Some((mut clock, mut chest)) = chests.iter_mut().find(|(b, _)| b.room == rig.room) else { return };
+    let impulse = work.bench(rig.room).reaction();
+    for (part, mut pose) in &mut parts {
+        if part.room != rig.room {
+            continue;
+        }
+        let y = part.rest.y + part.weight * impulse;
+        if pose.translation.y != y {
+            pose.translation.y = y;
+        }
+    }
     let r = &work.case.record;
     clock.elapsed += time.delta_secs();
-    let (rise,closed) = motion(clock.elapsed,r.seed,r.chart.severity);
-    let closed = eyelids(rig.room,closed);
+    let rise = motion(clock.elapsed, r.seed, r.chart.severity);
     // Coalesce sub-pixel breathing with live waveform frames. Blinks have their own short envelope.
-    let key = (rig.room,r.seed,super::displays::tick(&time));
-    if *sample != Some(key) {
+    let key = (rig.room, r.seed, super::displays::tick(&time));
+    if *sample != Some(key) || impulse != 0. {
         *sample = Some(key);
-        let y = (rise*1000.).round()*0.001;
-        if chest.translation.y != y { chest.translation.y = y; }
-    }
-    for (lid,mut pose,mut visible) in &mut lids {
-        if lid.room != rig.room { continue; }
-        visible.set_if_neq(if closed>0. { Visibility::Inherited } else { Visibility::Hidden });
-        if closed>0. && pose.scale.x != lid.width*closed {
-            pose.scale.x = lid.width*closed;
-            pose.translation.x = -lid.width*0.84 - lid.width*(1.-closed)*0.5;
+        let y = (rise * 1000.).round() * 0.001 + impulse * 0.45;
+        if chest.translation.y != y {
+            chest.translation.y = y;
         }
     }
 }
 
 fn face(m: &mut Model, parent: Entity, h: Vec3, a: &PatientAppearance, room: super::Room3d) {
-    m.form(parent,m.forms.head.clone(),Vec3::ZERO,h,m.skin.clone());
-    for side in [-1., 1.] {
-        m.piece(parent, h * vec3(0.08, 0., side * 0.96), h * vec3(0.45,0.36,0.30), m.skin.clone(), true, 0.);
-        let width=h.x*0.095;
-        // A single small eye with a sliding lid. No separate face plates.
-        m.piece(parent,h*vec3(-0.08,0.957,side*0.34),h*vec3(0.105,0.04,0.117),m.ink.clone(),true,0.);
-        m.commands.spawn((ChildOf(parent), Motion, Lid{room,width},Visibility::Hidden,
-            bevy::light::NotShadowCaster,Mesh3d(m.round.clone()),MeshMaterial3d(m.skin.clone()),
-            Transform::from_translation(h*vec3(-0.08,0.966,side*0.34)).with_scale(vec3(width,h.y*0.055,h.z*0.15))));
-    }
+    m.form(parent, m.forms.head.clone(), Vec3::ZERO, h, m.skin.clone());
+    m.form(
+        parent,
+        m.forms.nose.clone(),
+        h * vec3(0.159, 1.012, 0.),
+        h * vec3(0.186, 0.205, 0.123),
+        m.skin.clone(),
+    );
+    m.piece(
+        parent,
+        h * vec3(0.465, 1.029, 0.),
+        h * vec3(0.061, 0.10, 0.413),
+        m.ink.clone(),
+        true,
+        a.brows * 0.33,
+    );
+    let eyes = [-1., 1.].map(|side| {
+        m.piece(
+            parent,
+            h * vec3(0.08, 0.02, side * 0.966),
+            h * vec3(0.45, 0.36, 0.30),
+            m.skin.clone(),
+            true,
+            0.,
+        );
+        m.piece(
+            parent,
+            h * vec3(-0.345, 1.065, side * 0.36),
+            h * vec3(0.088, 0.118, 0.46),
+            m.ink.clone(),
+            true,
+            a.brows * side,
+        );
+        let z = side * 0.36;
+        // Dark octagonal frame, cream dome, pupil cap and two bevelled shutters.
+        m.form(
+            parent,
+            m.forms.joint.clone(),
+            h * vec3(-0.08, 0.991, z),
+            h * vec3(0.179, 0.066, 0.213),
+            m.ink.clone(),
+        );
+        m.form(
+            parent,
+            m.dome.clone(),
+            h * vec3(-0.08, 1.022, z),
+            h * vec3(0.18, 0.121, 0.222),
+            m.linen.clone(),
+        );
+        let mut add = |mesh: Handle<Mesh>, mat: Handle<StandardMaterial>, p: Vec3, size: Vec3| {
+            m.commands
+                .spawn((
+                    ChildOf(parent),
+                    Motion,
+                    bevy::light::NotShadowCaster,
+                    Mesh3d(mesh),
+                    MeshMaterial3d(mat),
+                    Transform::from_translation(h * p).with_scale(h * size),
+                ))
+                .id()
+        };
+        [
+            add(m.round.clone(), m.skin.clone(), vec3(-0.228, 1.168, z), vec3(0.047, 0.076, 0.396)),
+            add(m.round.clone(), m.skin.clone(), vec3(0.074, 1.166, z), vec3(0.036, 0.076, 0.396)),
+            add(m.pupil.clone(), m.ink.clone(), vec3(-0.077, 1.126, z), vec3(0.142, 0.06, 0.151)),
+        ]
+    });
+    m.commands.entity(parent).insert(BlinkController { room, clock: Blink::new(a.seed), half: h, eyes });
     let hair = m.joint(parent, Vec3::ZERO, "HairSlot");
     (HAIR_STYLES[a.hair].2)(m, hair, h);
     let slot = m.joint(parent, Vec3::ZERO, "AccessorySlot");
     for accessory in &a.accessories {
         match accessory {
-            AccessoryKind::EarStuds => for side in [-1.,1.] {
-                m.piece(slot,h * vec3(0.18,0.12,side*1.025),Vec3::splat(0.014),m.linen.clone(),true,0.);
-            },
+            AccessoryKind::EarStuds => {
+                for side in [-1., 1.] {
+                    m.piece(
+                        slot,
+                        h * vec3(0.18, 0.12, side * 1.025),
+                        Vec3::splat(0.014),
+                        m.linen.clone(),
+                        true,
+                        0.,
+                    );
+                }
+            }
             AccessoryKind::Glasses => {
                 for side in [-1., 1.] {
                     for edge in [-1., 1.] {
                         let z = side * 0.36;
-                        m.piece(slot, h * vec3(-0.08+edge*0.20,1.015,z),
-                            h * vec3(0.043,0.042,0.63), m.ink.clone(), false, 0.);
-                        m.piece(slot, h * vec3(-0.08,1.015,z+edge*0.28),
-                            h * vec3(0.42,0.042,0.043), m.ink.clone(), false, 0.);
+                        m.piece(
+                            slot,
+                            h * vec3(-0.08 + edge * 0.236, 1.217, z),
+                            h * vec3(0.043, 0.042, 0.63),
+                            m.ink.clone(),
+                            false,
+                            0.,
+                        );
+                        m.piece(
+                            slot,
+                            h * vec3(-0.08, 1.217, z + edge * 0.28),
+                            h * vec3(0.49, 0.042, 0.043),
+                            m.ink.clone(),
+                            false,
+                            0.,
+                        );
                     }
                 }
-                m.piece(slot, h * vec3(-0.08,1.015,0.), h * vec3(0.07,0.07,0.18), m.ink.clone(), false, 0.);
+                m.piece(
+                    slot,
+                    h * vec3(-0.08, 1.217, 0.),
+                    h * vec3(0.07, 0.07, 0.18),
+                    m.ink.clone(),
+                    false,
+                    0.,
+                );
             }
         }
     }
+}
+
+// The waiting chair has the same body profile as the table. Bend at the hip
+// and knee, then solve the shin between the seat and the top of the shoe.
+pub const BENCH_TOP: f32 = 0.54;
+struct SeatedPose {
+    hip: Vec3,
+    knee: Vec3,
+    sole: Vec3,
+    thigh: f32,
+    shoe: Vec3,
+}
+impl SeatedPose {
+    fn new(a: &PatientAppearance) -> Self {
+        let thigh = 0.111 * a.hips;
+        let hip = vec3(0., BENCH_TOP + thigh, -0.05);
+        let knee = hip + Vec3::Z * (0.49 + 0.091 * (a.leg_scale.x - 1.));
+        let shoe = vec3(0.214 * a.shoe, 0.091 * a.shoe, 0.119 * a.hips);
+        Self { hip, knee, sole: vec3(0., shoe.y, knee.z + shoe.x * 0.39), thigh, shoe }
+    }
+}
+pub fn seated(commands: &mut Commands, parent: Entity, kit: &Kit, a: &PatientAppearance) -> Entity {
+    let pose = SeatedPose::new(a);
+    let mut m = Model::new(commands, kit, a);
+    let vertical = Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)
+        * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let front = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+    let chest = vec3(0.375 * a.torso_scale.x, 0.183 * a.torso_scale.y, 0.257 * a.torso_scale.z);
+    let tilt = Quat::from_rotation_x(-a.slouch);
+    let root = m
+        .commands
+        .spawn((
+            ChildOf(parent),
+            Visibility::Inherited,
+            Transform::from_translation(pose.hip).with_rotation(tilt * vertical),
+        ))
+        .id();
+    let shirt = m
+        .commands
+        .spawn((
+            ChildOf(root),
+            Mesh3d(kit.forms.chest(a.pear)),
+            MeshMaterial3d(m.gown.clone()),
+            Transform::from_translation(Vec3::NEG_X * (chest.x - 0.058)).with_scale(chest),
+        ))
+        .id();
+    let size = a.head_scale * vec3(0.255, 0.197, 0.208);
+    let neck = 0.10 + a.neck_len * 1.1;
+    let collar = -2. * chest.x + 0.058;
+    m.form(root, kit.forms.joint.clone(), Vec3::X * collar, vec3(neck, 0.087, 0.09), m.skin.clone());
+    let head = m
+        .commands
+        .spawn((
+            ChildOf(root),
+            Visibility::Inherited,
+            Transform::from_xyz(collar - size.x - neck * 0.50, 0., 0.)
+                .with_rotation(Quat::from_rotation_y(a.tilt)),
+        ))
+        .id();
+    face(&mut m, head, size, a, super::Room3d::ClinicHub);
+    let leg_mat = kit.colors[&0x354752].clone();
+    for side in [-1., 1.] {
+        let arm = (0.073 * a.left_arm_scale.y).min(pose.thigh*0.78);
+        let width = (chest.z + arm * 0.67).min(0.399 - arm * 0.37);
+        m.form(
+            root,
+            kit.forms.sleeve.clone(),
+            vec3(collar + 0.30, 0., side * width),
+            vec3(0.267, arm, arm),
+            m.gown.clone(),
+        );
+        let x = Vec3::X * (side * width);
+        let mut limb = |mesh: &Handle<Mesh>, mat: &Handle<StandardMaterial>, at, scale, rot| {
+            m.commands.spawn((
+                ChildOf(parent),
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(mat.clone()),
+                Transform::from_translation(at).with_scale(scale).with_rotation(rot),
+            ));
+        };
+        let elbow = pose.hip + tilt * vec3(x.x, 0.163, 0.);
+        limb(
+            &kit.forms.arm,
+            &m.skin,
+            elbow + Vec3::Z * 0.131,
+            vec3(0.166, arm * 0.83, arm * 0.84),
+            front,
+        );
+        limb(
+            &kit.forms.hand,
+            &m.skin,
+            elbow + Vec3::Z * 0.33,
+            vec3(0.093, arm * 0.67, arm * 0.79)*a.hand.min(1.19),
+            front,
+        );
+        limb(
+            &kit.forms.hand,
+            &m.skin,
+            elbow + vec3(-side * arm * 0.78, arm * 0.36, 0.331),
+            vec3(0.052 * a.hand, 0.023, 0.024),
+            front,
+        );
+        let leg = Vec3::X * (side * 0.145 * a.hips);
+        limb(
+            &kit.forms.joint,
+            &leg_mat,
+            leg + pose.hip.lerp(pose.knee, 0.5),
+            vec3((pose.knee.z - pose.hip.z) * 0.5 + 0.089, pose.thigh, pose.thigh),
+            front,
+        );
+        let heel = pose.sole.y;
+        let length = pose.knee.y - heel;
+        limb(
+            &kit.forms.joint,
+            &leg_mat,
+            leg + pose.knee - Vec3::Y * (0.5 * length),
+            vec3(0.5 * length, 0.094, pose.thigh * 0.87),
+            vertical,
+        );
+        limb(&kit.forms.shoe, &m.ink, leg + pose.sole, pose.shoe, front);
+    }
+    shirt
 }
 
 #[derive(Component)]
 pub(super) struct PatientRoot(pub super::Room3d);
 
 pub(super) fn spawn_patient_rig(
-    commands: &mut Commands, parent: Entity, kit: &Kit, surface: Surface, a: &PatientAppearance,
-    bench: &mut super::physics::Bench, room: super::Room3d,
+    commands: &mut Commands,
+    parent: Entity,
+    kit: &Kit,
+    surface: Surface,
+    a: &PatientAppearance,
+    bench: &mut super::physics::Bench,
+    room: super::Room3d,
 ) -> PatientSockets {
     let plan = Plan::new(a);
-    let root = commands.spawn((PatientRoot(room), ChildOf(parent), Visibility::Inherited,
-        Transform::from_translation(surface.top).with_rotation(Quat::from_rotation_y(surface.yaw)))).id();
-    let mut m = Model {
-        commands, forms:kit.forms.clone(), cube: kit.cube.clone(), round: kit.round.clone(),
-        skin: kit.colors[&a.skin].clone(), hair: kit.colors[&a.hair_color].clone(),
-        gown: kit.colors[&a.gown].clone(), linen: kit.linen(), ink: kit.colors[&0x17191c].clone(),
-    };
+    let root = commands
+        .spawn((
+            PatientRoot(room),
+            ChildOf(parent),
+            Visibility::Inherited,
+            Transform::from_translation(surface.top).with_rotation(Quat::from_rotation_y(surface.yaw)),
+        ))
+        .id();
+    let mut m = Model::new(commands, kit, a);
     let t = plan.torso;
     let torso = m.joint(root, t.center, "TorsoPivot");
-    let chest = m.joint(torso,Vec3::ZERO,"BreathPivot");
-    m.commands.entity(chest).insert((Motion,Breath { elapsed: 0., room }));
-    let base=if room==super::Room3d::Exam {kit.colors[&0xa2a7a4].clone()} else {m.gown.clone()};
-    m.form(chest,kit.forms.torso.clone(),Vec3::ZERO,t.half,base);
-    let neck=vec3(-t.half.x-a.neck_len*0.5,plan.head.half.y.min(t.half.y)-t.half.y,0.);
-    m.form(torso,kit.forms.joint.clone(),neck,vec3(a.neck_len*0.5+0.065,0.054,0.064),m.skin.clone());
+    let chest = m.joint(torso, Vec3::ZERO, "BreathPivot");
+    m.commands.entity(chest).insert((Motion, Breath { elapsed: 0., room }));
+    let base = if room == super::Room3d::Exam { kit.colors[&0xa2a7a4].clone() } else { m.gown.clone() };
+    m.form(chest, kit.forms.chest(a.pear), Vec3::ZERO, t.half, base);
+    let neck = vec3(-t.half.x - a.neck_len * 0.5, plan.head.half.y.min(t.half.y) - t.half.y, 0.);
+    m.form(
+        torso,
+        kit.forms.joint.clone(),
+        neck,
+        vec3(a.neck_len * 0.5 + 0.048, 0.044, 0.046),
+        m.skin.clone(),
+    );
     let head = m.joint(torso, plan.head.center - t.center, "HeadPivot");
+    m.commands
+        .entity(head)
+        .insert((Motion, Reaction { room, rest: plan.head.center - t.center, weight: 1. }));
+    m.commands.entity(head).insert(
+        Transform::from_translation(plan.head.center - t.center).with_rotation(Quat::from_rotation_y(a.tilt)),
+    );
     face(&mut m, head, plan.head.half, a, room);
     let arms = [(plan.arms[0], "LeftArmPivot"), (plan.arms[1], "RightArmPivot")].map(|(arm, name)| {
         let h = arm.half;
         let pivot = m.joint(torso, arm.center - t.center, name);
+        // Keep the working socket rigid. Only the free arm receives the impulse.
+        if arm.center.z < 0. {
+            m.commands
+                .entity(pivot)
+                .insert((Motion, Reaction { room, rest: arm.center - t.center, weight: 0.64 }));
+        }
         let rise = arm.center.y - h.y;
         if rise > 0.001 {
-            m.form(pivot,kit.forms.joint.clone(),vec3(0.,-h.y-rise*0.5,0.),
-                vec3(h.x,rise*0.5+0.001,h.z),m.ink.clone());
+            m.form(
+                pivot,
+                kit.forms.joint.clone(),
+                vec3(0., -h.y - rise * 0.5, 0.),
+                vec3(h.x, rise * 0.5 + 0.001, h.z),
+                m.ink.clone(),
+            );
         }
-        m.form(pivot,kit.forms.arm.clone(),Vec3::ZERO,h,m.skin.clone());
-        if room==super::Room3d::Exam {
-            m.form(pivot,kit.forms.sleeve.clone(),vec3(-h.x*0.63,0.,0.),
-                vec3(h.x*0.405,h.y+0.003,h.z+0.006),m.gown.clone());
+        m.form(pivot, kit.forms.arm.clone(), Vec3::ZERO, h, m.skin.clone());
+        {
+            m.form(
+                pivot,
+                kit.forms.sleeve.clone(),
+                vec3(-h.x * 0.63, 0., 0.),
+                vec3(h.x * 0.405, h.y + 0.002, h.z + 0.003),
+                m.gown.clone(),
+            );
         }
-        m.form(pivot,kit.forms.cuff.clone(),h*vec3(0.83,-0.16,0.),vec3(0.012,h.y*0.88,h.z*0.91),m.linen.clone());
-        m.form(pivot,kit.forms.hand.clone(),h*vec3(1.08,-0.24,0.),
-            vec3(0.078,h.y*0.73,h.z*0.86),m.skin.clone());
-        m.piece(pivot,h*vec3(1.06,0.04,-arm.center.z.signum()*0.57),vec3(0.066,h.y*0.55,h.z*0.76),m.skin.clone(),true,-0.26);
+        m.form(
+            pivot,
+            kit.forms.cuff.clone(),
+            h * vec3(0.83, -0.16, 0.),
+            vec3(0.012, h.y * 0.88, h.z * 0.91),
+            m.linen.clone(),
+        );
+        m.form(
+            pivot,
+            kit.forms.hand.clone(),
+            h * vec3(1.114, -0.214, 0.),
+            vec3(0.056, h.y * 0.552, h.z * 0.81) * a.hand.min(1.22),
+            m.skin.clone(),
+        );
+        let side = arm.center.z.signum();
+        m.piece(
+            pivot,
+            h * vec3(1.089, -0.15, -side * 0.73 * a.hand.min(1.22)),
+            vec3(0.042, h.y * 0.51, h.z * 0.51) * a.hand.min(1.22),
+            m.skin.clone(),
+            true,
+            -side * 0.28,
+        );
         pivot
     });
-    let legs = [(plan.legs[0],"LeftLegPivot"),(plan.legs[1],"RightLegPivot")].map(|(leg,name)| {
+    let legs = [(plan.legs[0], "LeftLegPivot"), (plan.legs[1], "RightLegPivot")].map(|(leg, name)| {
         let mut origin = torso;
         let mut center = leg.center - t.center;
         if room == super::Room3d::Exam && name == "RightLegPivot" {
@@ -461,16 +1071,34 @@ pub(super) fn spawn_patient_rig(
             center -= hip;
         }
         let pivot = m.joint(origin, center, name);
-        m.form(pivot,kit.forms.leg.clone(),Vec3::ZERO,leg.half,m.gown.clone());
-        if room==super::Room3d::Exam {
-        let shoe=vec3(leg.half.x,0.017,0.);
-        m.form(pivot,kit.forms.joint.clone(),shoe,vec3(0.060,leg.half.y+0.017,leg.half.z*0.91),m.linen.clone());
-        m.piece(pivot,shoe+Vec3::X*0.051,vec3(0.031,0.16,leg.half.z*1.65),m.ink.clone(),true,0.);
+        m.form(pivot, kit.forms.leg.clone(), Vec3::ZERO, leg.half, m.gown.clone());
+        {
+            let size = vec3(0.061 * a.shoe, leg.half.y + 0.026 * a.shoe, leg.half.z * 1.03);
+            let shoe = vec3(leg.half.x, size.y - leg.half.y, 0.);
+            m.form(
+                pivot,
+                kit.forms.cuff.clone(),
+                vec3(leg.half.x * 0.80, -0.29 * leg.half.y, 0.),
+                vec3(0.02, leg.half.y * 0.72, leg.half.z * 0.78),
+                m.linen.clone(),
+            );
+            m.form(pivot, kit.forms.shoe.clone(), shoe, size, m.ink.clone());
+            m.piece(
+                pivot,
+                shoe + Vec3::X * size.x,
+                vec3(0.021, size.y * 1.82, size.z * 1.91),
+                m.linen.clone(),
+                true,
+                0.,
+            );
         }
         pivot
     });
-    bench.support_patient(surface, [t, plan.head, plan.arms[0], plan.arms[1], plan.legs[0], plan.legs[1]]
-        .map(|part| (part.center, part.half)));
+    bench.support_patient(
+        surface,
+        [t, plan.head, plan.arms[0], plan.arms[1], plan.legs[0], plan.legs[1]]
+            .map(|part| (part.center, part.half)),
+    );
     let sockets = plan.sockets(chest, arms, legs, surface, a);
     m.commands.entity(root).insert(sockets.clone());
     sockets
@@ -481,29 +1109,37 @@ mod tests {
     use super::*;
     #[test]
     fn breath_and_blink_stay_bounded() {
-        for seed in 0..16 {
-            let mut last = None;
-            let mut shut = 0;
-            let mut count = 0;
+        for seed in 0..64 {
+            let mut eye = Blink::new(seed);
+            let mut same = Blink::new(seed);
+            assert!((-5.501..=-2.2).contains(&eye.time));
             for step in 0..1800 {
-                let t = step as f32*0.01;
-                let (y,blink) = motion(t,seed,1+(seed%5) as i32);
-                assert!((0.0..=CHEST_RISE).contains(&y) && (0.0..=1.).contains(&blink));
-                assert_eq!(eyelids(super::super::Room3d::Op,blink),1.);
-                assert_eq!(eyelids(super::super::Room3d::Exam,blink),blink);
-                if blink>0. {
-                    if shut==0 {
-                        if let Some(prev) = last { assert!((299..=601).contains(&(step-prev))); }
-                        last = Some(step);
-                        count+=1;
-                    }
-                    shut+=1;
-                } else if shut>0 {
-                    if count>1 { assert!((12..=16).contains(&shut)); }
-                    shut=0;
-                }
+                let t = step as f32 * 0.01;
+                assert!((0.0..=CHEST_RISE).contains(&motion(t, seed, 1 + (seed % 5) as i32)));
+                let blink = eye.step(0.01);
+                assert_eq!(blink, same.step(0.01));
+                assert!((0.0..=1.).contains(&blink) && eye.glance.is_finite());
             }
-            assert!(count>=3);
+            eye.time = 0.;
+            for (dt, expected) in [(0., 0.), (0.04, 0.5), (0.04, 1.), (0.06, 1.), (0.06, 0.5), (0.061, 0.)] {
+                assert!((eye.step(dt) - expected).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
+    fn custom_build_has_mirrored_sockets_and_grounded_seated_pose() {
+        for body in BODIES
+            .iter()
+            .chain([BodyArchetype { name: "TEST", arm: 1.55, shoulders: 1.3, shoes: 1.3, ..BASE }].iter())
+        {
+            let a = body.resolve(Dice(31));
+            let chair = SeatedPose::new(&a);
+            assert!((chair.hip.y - chair.thigh - BENCH_TOP).abs() < 0.00001);
+            assert_eq!(chair.sole.y - chair.shoe.y, 0.);
+            let plan = Plan::new(&a);
+            assert_eq!(plan.arms[0].half, plan.arms[1].half);
+            assert!(plan.arms[0].center.z + plan.arms[0].half.z <= super::super::layout::PAD_HALF.y);
         }
     }
 
@@ -517,7 +1153,7 @@ mod tests {
             quirks.insert(a.quirk);
             styles.insert(a.hair);
         }
-        assert_eq!(quirks.len(), 8);
+        assert_eq!(quirks.len(), BODIES.len());
         assert_eq!(styles.len(), HAIR_STYLES.len());
     }
 
@@ -541,10 +1177,10 @@ mod tests {
         let table = super::super::scene::TablePlacement::default().surface();
         let mut world = World::new();
         let parent = world.spawn_empty().id();
-        let kit = Kit::new(&mut Assets::default(), &mut Assets::default());
+        let kit = Kit::new(&mut Default::default(),&mut Assets::default(), &mut Assets::default());
         let mut bench = super::super::physics::Bench::new(table);
-        for index in 0..BODY_QUIRKS.len() {
-            let seed = (0..4096).find(|&s| Dice(s).weighted(BODY_QUIRKS, |row| row.0) == index).unwrap();
+        for index in 0..BODIES.len() {
+            let seed = (0..4096).find(|&s| Dice(s).weighted(BODIES, |row| row.weight) == index).unwrap();
             let a = generate_appearance(seed);
             let plan = Plan::new(&a);
             for room in [super::super::Room3d::Exam, super::super::Room3d::Op] {
@@ -553,7 +1189,10 @@ mod tests {
                 for (i, face) in sockets.arms.iter().enumerate() {
                     let part = plan.arms[i];
                     assert!(face.half.is_finite() && face.half.min_element()>0.);
-                    assert!(part.center.z.abs()-face.half.z > plan.torso.half.z);
+                    assert!(part.center.z.abs()-face.half.z < plan.torso.half.z);
+                    assert!(part.center.z.abs()+face.half.z <= table.half.y);
+                    assert_eq!(plan.arms[0].half,plan.arms[1].half);
+                    assert_eq!(plan.arms[0].center.z,-plan.arms[1].center.z);
                     assert!(part.center.y >= face.half.y);
                     let pivot = world.entity(face.pivot);
                     assert_eq!(pivot.get::<Name>().unwrap().as_str(),["LeftArmPivot","RightArmPivot"][i]);
@@ -582,6 +1221,12 @@ mod tests {
             let a=generate_appearance(seed);
             let plan=Plan::new(&a);
             assert!(plan.head.center.x-plan.head.half.x >= -surface.half.x);
+            for arm in plan.arms {
+                assert!(arm.half.z < plan.torso.half.z * 0.36);
+                assert!(arm.half.z + 0.006 < plan.legs[0].half.z);
+                assert!(arm.half.y < plan.legs[0].half.y);
+            }
+            assert!(plan.legs[0].center.z.abs() > plan.legs[0].half.z);
             for leg in plan.legs {
                 assert!(leg.center.x+leg.half.x+0.078<=surface.half.x);
                 assert!((leg.center.y-leg.half.y).abs()<0.0001);
@@ -595,6 +1240,34 @@ mod tests {
                 let pt=super::super::plane(ray,s.world_pos.y).unwrap();
                 assert!(pt.distance(s.world_pos)<s.radius);
                 assert!((pt.z-surface.top.z).abs()<surface.half.y);
+            }
+        }
+    }
+
+    #[test]
+    fn drape_overhangs_both_sides_and_foot_for_every_socket() {
+        let table = super::super::scene::TablePlacement::default().surface();
+        for seed in 0..48 {
+            let a = generate_appearance(seed);
+            let p = Plan::new(&a);
+            let sockets =
+                p.sockets(Entity::PLACEHOLDER, [Entity::PLACEHOLDER; 2], [Entity::PLACEHOLDER; 2], table, &a);
+            for site in sockets.iter() {
+                let sheet = super::super::geometry::surgical_drape(&sockets, site);
+                let verts = sheet.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
+                let mut skirt = [false; 3];
+                for v in verts {
+                    let q = site.table_pos
+                        + Vec3::Y * super::super::fx::FIELD_HEIGHT
+                        + Quat::from_rotation_y(site.yaw) * Vec3::from(*v);
+                    assert!(q.is_finite());
+                    if q.y < -0.14 {
+                        skirt[0] |= q.z < -table.half.y;
+                        skirt[1] |= q.z > table.half.y;
+                        skirt[2] |= q.x > table.half.x;
+                    }
+                }
+                assert_eq!(skirt, [true; 3]);
             }
         }
     }

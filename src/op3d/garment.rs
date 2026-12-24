@@ -55,45 +55,131 @@ pub(super) struct Shirt {
 #[derive(Component)]
 pub(super) struct Finding;
 
-pub(super) fn mount(commands:&mut Commands, kit:&Kit, sockets:&PatientSockets,
-    gown:Handle<StandardMaterial>) {
-    let chest=sockets.get(TreatmentZone::Torso);
-    let half=sockets.torso.half;
-    let shirt=commands.spawn((ChildOf(chest.pivot), Motion, Visibility::Inherited, Transform::default(),
-        Shirt {slot:GarmentSlot::UpperTop, driver:LiftDriver::Toggle,
-            center:chest.world_pos-chest.local_offset, half})).id();
-    commands.spawn((ChildOf(shirt),Mesh3d(kit.forms.shirt.clone()),MeshMaterial3d(gown),
-        Transform::from_translation(-Vec3::Y*half.y).with_scale(half+vec3(0.002,0.004,0.008))));
+pub(super) fn mount(
+    commands: &mut Commands,
+    kit: &Kit,
+    sockets: &PatientSockets,
+    gown: Handle<StandardMaterial>,
+) {
+    let chest = sockets.get(TreatmentZone::Torso);
+    let half = sockets.torso.half;
+    let shirt = commands
+        .spawn((
+            ChildOf(chest.pivot),
+            Motion,
+            Visibility::Inherited,
+            Transform::default(),
+            Shirt {
+                slot: GarmentSlot::UpperTop,
+                driver: LiftDriver::Toggle,
+                center: chest.world_pos - chest.local_offset,
+                half,
+            },
+        ))
+        .id();
+    commands.spawn((
+        ChildOf(shirt),
+        Mesh3d(kit.forms.chest(sockets.pear)),
+        MeshMaterial3d(gown),
+        Transform::from_translation(-Vec3::Y * half.y).with_scale(half + vec3(0.002, 0.004, 0.008)),
+    ));
+    // Both collar planes and the rolled hem follow the normalized lift.
+    for side in [-1., 1.] {
+        commands.spawn((
+            ChildOf(shirt),
+            Mesh3d(kit.forms.cuff.clone()),
+            MeshMaterial3d(kit.linen()),
+            bevy::light::NotShadowCaster,
+            Transform::from_xyz(-0.70 * half.x, 0.004 - 0.035 * half.y, side * 0.14 * half.z)
+                .with_rotation(
+                    Quat::from_rotation_z((0.22 * half.y / half.x).atan())
+                        * Quat::from_rotation_y(side * 0.58),
+                )
+                .with_scale(vec3(0.135 * half.x, 0.006, 0.05 * half.z)),
+        ));
+    }
+    let breadth = if sockets.pear { 1.175 } else { 1.01 };
+    commands.spawn((
+        ChildOf(shirt),
+        Mesh3d(kit.forms.cuff.clone()),
+        MeshMaterial3d(kit.linen()),
+        bevy::light::NotShadowCaster,
+        Transform::from_xyz(0.875 * half.x, -1.11 * half.y, 0.).with_scale(vec3(
+            0.022 * half.x,
+            0.93 * half.y,
+            half.z * breadth + 0.009,
+        )),
+    ));
 }
 
 // Extend the short sleeve with four fitted panels. The opening is a real gap
 // around the seat, independent of the animated torso panel.
-pub(super) fn opening(commands:&mut Commands,kit:&Kit,sockets:&PatientSockets,
-    site:&super::patient::Socket,anchor:super::seam::SiteAnchor,gown:Handle<StandardMaterial>)->Transform {
-    let mut frame=anchor.local(site,0.0001);
-    let super::seam::Opening::Sleeve(half)=anchor.profile.opening else {return frame};
-    let arm=sockets.arms[0].half;
-    let gap=half+Vec2::splat(0.002);
+pub(super) fn opening(
+    commands: &mut Commands,
+    kit: &Kit,
+    sockets: &PatientSockets,
+    site: &super::patient::Socket,
+    anchor: super::seam::SiteAnchor,
+    gown: Handle<StandardMaterial>,
+) -> Transform {
+    let mut frame = anchor.local(site, 0.0001);
+    let super::seam::Opening::Sleeve(half) = anchor.profile.opening else { return frame };
+    let arm = site.half;
+    let gap = (half + Vec2::splat(0.002)).min(vec2(arm.x * 0.32, arm.z * 0.68));
     // Narrow Exam arms need less lateral clearance than the surgical drape.
-    let limit=(arm.z-gap.y-0.004).max(0.);
-    frame.translation.z=frame.translation.z.clamp(-limit,limit);
-    let centre=frame.translation;
-    let mut panel=|x:f32,z:f32,w:f32,d:f32,trim:bool| {
-        if w<=0. || d<=0. {return;}
-        commands.spawn((ChildOf(site.pivot),Mesh3d(kit.forms.cuff.clone()),
-            MeshMaterial3d(if trim {kit.ink()} else {gown.clone()}),bevy::light::NotShadowCaster,
-            Transform::from_xyz(x,arm.y+if trim {0.003} else {-0.010},z)
-                .with_scale(vec3(w*0.5,if trim {0.0016} else {0.012},d*0.5))));
+    let limit = (arm.z - gap.y - 0.004).max(0.);
+    frame.translation.z = frame.translation.z.clamp(-limit, limit);
+    let centre = frame.translation;
+    // Identical lower wraps and cuffs. Only the affected top panel is split.
+    for sleeve in sockets.arms {
+        commands.spawn((
+            ChildOf(sleeve.pivot),
+            Mesh3d(kit.forms.cuff.clone()),
+            MeshMaterial3d(gown.clone()),
+            Transform::from_xyz(arm.x * 0.25, -0.045 * arm.y, 0.).with_scale(vec3(
+                arm.x * 0.50,
+                arm.y * 0.91,
+                arm.z + 0.003,
+            )),
+        ));
+        if sleeve.pivot != site.pivot {
+            commands.spawn((
+                ChildOf(sleeve.pivot),
+                Mesh3d(kit.forms.cuff.clone()),
+                MeshMaterial3d(gown.clone()),
+                Transform::from_xyz(arm.x * 0.25, arm.y - 0.010, 0.).with_scale(vec3(
+                    arm.x * 0.50,
+                    0.012,
+                    arm.z,
+                )),
+            ));
+        }
+    }
+    let mut panel = |x: f32, z: f32, w: f32, d: f32, trim: bool| {
+        if w <= 0. || d <= 0. {
+            return;
+        }
+        commands.spawn((
+            ChildOf(site.pivot),
+            Mesh3d(kit.forms.cuff.clone()),
+            MeshMaterial3d(if trim { kit.ink() } else { gown.clone() }),
+            bevy::light::NotShadowCaster,
+            Transform::from_xyz(x, arm.y + if trim { 0.003 } else { -0.010 }, z).with_scale(vec3(
+                w * 0.5,
+                if trim { 0.0016 } else { 0.012 },
+                d * 0.5,
+            )),
+        ));
     };
-    for side in [-1.,1.] {
-        let end=if side<0. {-arm.x*0.24} else {arm.x*0.75};
-        let edge=centre.x+gap.x*side;
-        panel((end+edge)*0.5,0.,(end-edge).abs(),2.*arm.z,false);
-        let edge=centre.z+gap.y*side;
-        let outer=side*arm.z;
-        panel(centre.x,(edge+outer)*0.5,2.*gap.x,(outer-edge).abs(),false);
-        panel(centre.x+side*(gap.x+0.001),centre.z,0.003,2.*gap.y,true);
-        panel(centre.x,edge+side*0.001,2.*gap.x,0.003,true);
+    for side in [-1., 1.] {
+        let end = if side < 0. { -arm.x * 0.24 } else { arm.x * 0.75 };
+        let edge = centre.x + gap.x * side;
+        panel((end + edge) * 0.5, 0., (end - edge).abs(), 2. * arm.z, false);
+        let edge = centre.z + gap.y * side;
+        let outer = side * arm.z;
+        panel(centre.x, (edge + outer) * 0.5, 2. * gap.x, (outer - edge).abs(), false);
+        panel(centre.x + side * (gap.x + 0.002), centre.z, 0.005, 2. * gap.y, true);
+        panel(centre.x, edge + side * 0.002, 2. * gap.x, 0.005, true);
     }
     frame
 }

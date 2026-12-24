@@ -1,4 +1,5 @@
 //! Prebuilt parametric meshes with a deformable work ribbon. Coordinates for the work field are in metres.
+use super::style;
 use bevy::{
     asset::RenderAssetUsages, image::ImageSampler, mesh::Indices, prelude::*,
     render::render_resource::PrimitiveTopology,
@@ -8,7 +9,6 @@ use std::f32::consts::TAU;
 #[derive(Default)]
 pub(super) struct Surface {
     positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
     uv: Vec<[f32; 2]>,
     colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
@@ -25,11 +25,7 @@ impl Surface {
             for i in 0..=nu {
                 let (u, v) = (i as f32 / nu as f32, j as f32 / nv as f32);
                 let (p, uv, color) = f(u, v);
-                let du = f(u + 0.0001, v).0 - f(u - 0.0001, v).0;
-                let dv = f(u, (v + 0.0001).min(1.)).0 - f(u, (v - 0.0001).max(0.)).0;
                 self.positions.push(p.to_array());
-                self.normals
-                    .push(du.cross(dv).normalize_or(Vec3::Y).to_array());
                 self.uv.push(uv.to_array());
                 self.colors.push(color);
                 if i < nu && j < nv {
@@ -42,15 +38,24 @@ impl Surface {
         }
     }
     pub(super) fn finish(self) -> Mesh {
-        Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
+        // Fans have one collapsed triangle at each pole. Discard these at build time.
+        let mut indices = Vec::with_capacity(self.indices.len());
+        for tri in self.indices.chunks_exact(3) {
+            let v = |i: usize| Vec3::from(self.positions[tri[i] as usize]);
+            if (v(1) - v(0)).cross(v(2) - v(0)).length_squared() > 1e-26 {
+                indices.extend_from_slice(tri);
+            }
+        }
+        style::flat(
+            Mesh::new(
+                PrimitiveTopology::TriangleList,
+                RenderAssetUsages::default(),
+            )
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
+            .with_inserted_indices(Indices::U32(indices)),
         )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
-        .with_inserted_indices(Indices::U32(self.indices))
     }
 }
 fn gray(v: f32) -> [f32; 4] {
@@ -65,21 +70,130 @@ fn band(v: f32, len: usize) -> (usize, f32) {
     let i = (t as usize).min(len - 2);
     (i, t - i as f32)
 }
-pub(super) fn crown(z: f32) -> f32 {
-    -3.4 * z * z
+pub fn facet(z: f32, radius: f32) -> f32 {
+    // Three planes on each side of the crest. The binding is shared across sizes.
+    let z = z.abs();
+    let slope = (0.007 / radius.max(0.041)).clamp(0.06, 0.154);
+    // All socket sizes meet the same 30 mm binding. A wide chest must
+    // flatten inside the field without poking back through the outer fold.
+    let edge_slope = 0.244 + 2. * (0.007 / 0.058 - slope);
+    -(z - 0.009).clamp(0., 0.014) * slope - (z - 0.023).max(0.) * edge_slope
 }
+pub(super) fn crown(z: f32) -> f32 {
+    facet(z, 0.058)
+}
+#[cfg(test)]
 pub(super) fn skin() -> Mesh {
     let mut m = Surface::default();
-    m.patch(24, 56, |u, v| {
-        let (x, z) = ((v - 0.5) * 0.218, (u - 0.5) * 0.078);
-        let edge = ((x / 0.098).powi(4) + (z / 0.031).powi(4)).sqrt().sqrt();
-        let ao = 1. - 0.37 * ((edge - 0.84) / 0.16).clamp(0., 1.).powi(2);
+    m.patch(6, 8, |u, v| {
+        let z = [-0.039, -0.023, -0.009, 0., 0.009, 0.023, 0.039][(u * 6.).round() as usize];
+        let x = (v - 0.5) * 0.218;
         (
             vec3(x, crown(z), z),
             vec2(x / 0.24 + 0.5, z / 0.12 + 0.5),
-            gray(ao),
+            gray(1.),
         )
     });
+    m.finish()
+}
+
+// Build once when the patient is admitted. Rows run from the collar to the
+// foot skirt. The two central columns follow the actual, yawed opening near
+// the field and relax into the channel between the legs further down the bed.
+pub(super) fn surgical_drape(s: &super::patient::PatientSockets, site: &super::patient::Socket) -> Mesh {
+    let pad = super::layout::PAD_HALF;
+    let origin = site.table_pos + Vec3::Y * super::fx::FIELD_HEIGHT;
+    let to_world = Quat::from_rotation_y(site.yaw);
+    let collar = (s.torso.center.x - s.torso.half.x + 0.023).min(origin.x - 0.154);
+    let leg = s.legs[1];
+    let heel = (leg.center.x + leg.half.x).min(pad.x - 0.09);
+    // Do not taper until the fabric has cleared the knuckles on both sides.
+    let wrist = s.arms[0].center.x + s.arms[0].half.x * 1.12 + 0.078;
+    let join = wrist.max(origin.x + 0.184).max(leg.center.x - leg.half.x + 0.13).min(heel - 0.31);
+    let w = pad.y + 0.037;
+    let outer = [0., 0.084, 0.155, 0.26, 0.47, 0.745, 0.935, 0.97, 1.];
+    let rows = [
+        collar,
+        collar.lerp(origin.x - 0.107, 0.64),
+        origin.x - 0.107,
+        origin.x,
+        origin.x + 0.107,
+        join,
+        join.lerp(heel, 0.35),
+        join.lerp(heel, 0.6),
+        heel - 0.11,
+        heel,
+        heel + 0.078,
+        pad.x + 0.023,
+        pad.x + 0.052,
+        pad.x + 0.065,
+    ];
+    let point = |i: usize, j: usize| {
+        let side = if i < 9 { -1. } else { 1. };
+        let k = if i < 9 { 8 - i } else { i - 9 };
+        let t = outer[k];
+        let x = rows[j];
+        let field = origin + to_world * vec3(x - origin.x, 0., side * 0.038);
+        let relax = match j {
+            0 => 0.15,
+            1..=4 => 0.,
+            5 => 0.26,
+            6 => 0.71,
+            _ => 1.,
+        };
+        let bed_z = side * (0.008 + t * (w - 0.008));
+        let z = field.z.lerp(side * w, t).lerp(bed_z, relax);
+        let mut p = vec3(field.x.lerp(x, (t + relax).min(1.)), 0., z);
+        let fold = ((i * 11 + j * 2) % 7) as f32 * 0.00135;
+        let shoulder = 2. * s.torso.half.y + 0.017 + fold;
+        // Two separate raised ridges with a shallow valley and clearance for the shoes.
+        let ridge = 1. - ((z.abs() - leg.center.z).abs() / 0.115).min(1.);
+        let lower = 2. * leg.half.y
+            + 0.009
+            + ridge * 0.053
+            + fold
+            + match j {
+                8 => 0.054,
+                9 | 10 => 0.089,
+                _ => 0.,
+            };
+        let y = shoulder.lerp(
+            lower,
+            match j {
+                0..=5 => 0.,
+                6 => 0.68,
+                _ => 1.,
+            },
+        );
+        let edge = if j <= 5 { 0. } else { (z.abs() - 0.288).max(0.) / 0.061 };
+        p.y = y.lerp(0.018 + fold, edge.clamp(0., 1.));
+        if (1..=5).contains(&j) && k < 2 {
+            let at_binding = (2..=4).contains(&j) && k == 0;
+            if at_binding {
+                p.y = origin.y - 0.009;
+            } else if j != 5 {
+                p.y = p.y.min(origin.y - 0.005);
+            }
+        }
+        // Separate vertical bands hang over both long edges and the foot.
+        if k >= 7 || j >= 12 {
+            p.y = if k == 8 || j == 13 { -0.194 + 2. * fold } else { -0.033 + fold };
+            if k >= 7 {
+                p.z = side * (w + if k == 8 { 0.037 + fold } else { 0.019 });
+            }
+        }
+        let shade = if p.y < 0. { 0.72 } else { 0.95 + fold * 6. };
+        (to_world.inverse() * (p - origin), vec2(i as f32 / 17., j as f32 / 13.), gray(shade))
+    };
+    let mut m = Surface::default();
+    for j in 0..rows.len() - 1 {
+        for i in 0..17 {
+            if i == 8 && (2..4).contains(&j) {
+                continue;
+            }
+            m.patch(1, 1, |u, v| point(i + u as usize, j + v as usize));
+        }
+    }
     m.finish()
 }
 
@@ -88,7 +202,7 @@ pub(super) fn drape() -> Mesh {
     // Radii, height above skin and baked contact falloff across the binding.
     let rings = [
         vec4(0.097, 0.030, -0.002, 0.32),
-        vec4(0.097, 0.030, 0.0003, 0.52),
+        vec4(0.097, 0.030, 0.00098, 0.52),
         vec4(0.0976, 0.0306, 0.0012, 1.15),
         vec4(0.101, 0.034, 0.0014, 1.24),
         vec4(0.102, 0.035, 0.0006, 0.68),
@@ -98,13 +212,27 @@ pub(super) fn drape() -> Mesh {
         vec4(0.122, 0.061, -0.0005, 0.78),
         vec4(0.122, 0.061, -0.013, 0.44),
     ];
-    m.patch(96, 36, |u, v| {
+    // Three facets per quadrant. The two short chamfers on either end
+    // leave long, straight fabric folds and a crisp bonded edge.
+    let quadrant = [Vec2::X, vec2(0.987, 0.61), vec2(0.744, 1.), Vec2::Y];
+    m.patch(style::RIM, 9, |u, v| {
         let (i, t) = band(v, rings.len());
         let r = rings[i].lerp(rings[i + 1], t);
-        let p = contour(u, 4. + v * 3.) * r.xy();
+        let k = (u * style::RIM as f32).round() as usize % 12;
+        let corner = quadrant[if k / 3 % 2 == 0 { k % 3 } else { 3 - k % 3 }];
+        let sign = vec2(
+            if (3..9).contains(&k) { -1. } else { 1. },
+            if k >= 6 { -1. } else { 1. },
+        );
+        let p = corner * sign * r.xy();
         let s = ((p.y.abs() - 0.034) / 0.021).clamp(0., 1.);
-        let y =
-            crown(p.y.clamp(-0.04, 0.04)) + r.z + s * (p.x * 102. + u * TAU * 3.).sin() * 0.00085;
+        // The chamfer chords cross the crown's slope change at 23 mm.
+        // Leave clearance for the flattest supported chest at the two ends.
+        let end = if corner.x > 0.98 { 0.00112 } else { 0. };
+        let y = crown(p.y.clamp(-0.04, 0.04))
+            + r.z
+            + end
+            + s * (p.x * 102. + u * TAU * 3.).sin() * 0.00085;
         let edge = ((p.y + 0.047).abs() - 0.010).max(p.x.abs() - 0.086);
         let shadow = 0.46 + 0.54 * (edge / 0.007).clamp(0., 1.);
         (
@@ -116,29 +244,40 @@ pub(super) fn drape() -> Mesh {
     m.finish()
 }
 pub(super) fn towel() -> Mesh {
-    let mut m = Surface::default();
-    let rings = [
-        vec3(0.001, 0.008, 1.),
-        vec3(0.65, 0.008, 1.),
-        vec3(0.87, 0.0077, 0.96),
-        vec3(0.97, 0.0068, 0.94),
-        vec3(1., 0.005, 0.8),
-        vec3(0.99, 0.004, 0.64),
-        vec3(0.97, 0.0036, 0.53),
-        vec3(1., 0.0028, 0.86),
-        vec3(0.98, 0.0011, 0.79),
-        vec3(0.92, -0.0006, 0.42),
+    // Extrude the fold lengthwise. Duplicate the end rings at each cap so
+    // neither the binding nor the crease needs alpha or a separate decal.
+    let section = [
+        vec3(-0.88, 0.0001, 0.54),
+        vec3(-1., 0.0026, 0.83),
+        vec3(-0.97, 0.0039, 0.58),
+        vec3(-1., 0.0059, 0.85),
+        vec3(-0.83, 0.0075, 0.96),
+        vec3(-0.30, 0.008, 1.),
+        vec3(-0.13, 0.0069, 0.73),
+        vec3(0.06, 0.0082, 1.),
+        vec3(0.81, 0.0076, 0.99),
+        vec3(1., 0.0061, 0.86),
+        vec3(0.95, 0.0040, 0.51),
+        vec3(1., 0.0026, 0.81),
+        vec3(0.86, 0., 0.53),
     ];
-    m.patch(80, 45, |u, v| {
-        let (i, t) = band(v, rings.len());
-        let r = rings[i].lerp(rings[i + 1], t);
-        let p = contour(u, 6.) * r.x;
-        let crease = (-((p.y + 0.28) * 9.).powi(2)).exp();
-        let y = r.y - 0.0011 * crease - 0.00055 * p.x.powi(2) + 0.00026 * (p.x * 14. + p.y).cos();
+    let mut m = Surface::default();
+    let n = section.len() as u32;
+    m.patch(n, 5, |u, v| {
+        let p = section[(u * n as f32).round() as usize % section.len()];
+        let (x, s) = [
+            (-1., 0.),
+            (-1., 0.58),
+            (-0.941, 1.),
+            (0.941, 1.),
+            (1., 0.58),
+            (1., 0.),
+        ][(5. * v).round() as usize];
+        let y = 0.0039 + (p.y - 0.0039) * s;
         (
-            vec3(p.x * 0.087, y, p.y * 0.011),
-            p * 0.5 + Vec2::splat(0.5),
-            gray(r.z - crease * 0.14),
+            vec3(x * 0.087, y, p.x * s * 0.011),
+            vec2(x, p.x * s) * 0.5 + Vec2::splat(0.5),
+            gray(p.z * (0.78 + 0.22 * s)),
         )
     });
     m.finish()
@@ -159,7 +298,7 @@ pub(super) fn recess() -> Mesh {
         vec3(1.13, -0.0002, 0.67),
         vec3(1.16, -0.0036, 0.52),
     ];
-    m.patch(72, 27, |u, v| {
+    m.patch(style::RIM, 9, |u, v| {
         let (i, t) = band(v, rings.len());
         let r = rings[i].lerp(rings[i + 1], t);
         let a = TAU * u;
@@ -170,129 +309,202 @@ pub(super) fn recess() -> Mesh {
     m.finish()
 }
 
-// A strip has a fixed index buffer. On pointer changes only the preallocated
-// vertices move. Across the strip the profile stays the same height throughout.
-pub(super) const RIM_Y: f32 = 0.00088;
-const CROSS: &[(f32, f32, f32)] = &[
-    (-1.10, -0.0002, 0.66),
-    (-1.04, 0.00064, 1.08),
-    (-1., RIM_Y, 1.12),
-    (-0.94, 0.00055, 0.76),
-    (-0.77, 0.00023, 0.36),
-    (0., 0.00018, 0.17),
-    (0.77, 0.00023, 0.36),
-    (0.94, 0.00055, 0.76),
-    (1., RIM_Y, 1.12),
-    (1.04, 0.00064, 1.08),
-    (1.10, -0.0002, 0.66),
+// The only mutable meshes have a fixed number of triangle vertices. The GPU
+// sees one mesh per surface, including both halves of the cover. No new indices
+// or heap buffers are built on pointer movement.
+use super::seam::{Closure, Incision, SAMPLES};
+const ROW: usize = 11;
+const COLUMNS: usize = SAMPLES + 2;
+const QUAD: [(usize, usize); 6] = [(0, 0), (0, 1), (1, 0), (1, 0), (0, 1), (1, 1)];
+pub(super) const RIM_Y: f32 = 0.00087;
+const CROSS: [(f32, f32, f32); ROW] = [
+    (-1.13, -0.00021, 0.85),
+    (-1.045, 0.0007, 1.08),
+    (-1., RIM_Y, 1.15),
+    (-0.995, -0.003, 0.74),
+    (-0.96, -0.010, 0.41),
+    (0., -0.010, 0.31),
+    (0.96, -0.010, 0.41),
+    (0.995, -0.003, 0.74),
+    (1., RIM_Y, 1.15),
+    (1.045, 0.0007, 1.08),
+    (1.13, -0.00021, 0.85),
 ];
-pub(super) fn ribbon(ink: bool) -> Mesh {
+
+#[derive(Clone, Copy, Default)]
+struct Vertex {
+    p: Vec3,
+    uv: Vec2,
+    ao: f32,
+}
+type Grid = [[Vertex; ROW]; COLUMNS];
+fn sheet() -> Mesh {
     let mut m = Surface::default();
-    m.patch(
-        CROSS.len() as u32 - 1,
-        super::seam::SAMPLES as u32 - 1,
-        |u, v| {
-            let (_, height, shade) = CROSS[(u * (CROSS.len() - 1) as f32).round() as usize];
-            (
-                vec3(0.1 * v - 0.05, height, u * 0.06 - 0.03),
-                vec2(u, v),
-                gray(if ink { 1. } else { shade }),
-            )
-        },
-    );
+    // Conservative initial bounds for all supported seats and stroke directions.
+    m.patch((ROW - 1) as u32, (COLUMNS - 1) as u32, |u, v| {
+        (
+            vec3(0.24 * v - 0.12, -0.011 + 0.014 * u, u * 0.08 - 0.04),
+            vec2(u, v),
+            gray(1.),
+        )
+    });
     m.finish()
 }
+pub fn cover() -> Mesh {
+    sheet()
+}
+pub fn ribbon(_ink: bool) -> Mesh {
+    sheet()
+}
 
-pub(super) fn fit_ribbon(
-    mesh: &mut Mesh,
-    closure: &super::seam::Closure,
-    cut: &super::seam::Incision,
-    cutting: bool,
-    ink: bool,
-) {
-    use super::seam::{SAMPLES, rim_factor};
-    use bevy::mesh::VertexAttributeValues::Float32x3;
-    let site = closure.site;
-    let h = site.profile.half.x;
-    let Some(Float32x3(points)) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION) else {
+fn write_grid(mesh: &mut Mesh, grid: &Grid) {
+    use bevy::mesh::VertexAttributeValues::{Float32x2, Float32x3, Float32x4};
+    let mut normals = [[0.; 3]; (ROW - 1) * (COLUMNS - 1) * 2];
+    let cell = |i: usize| {
+        let (col, row) = QUAD[i % 6];
+        grid[i / 6 / (ROW - 1) + col][i / 6 % (ROW - 1) + row]
+    };
+    let Some(Float32x3(positions)) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION) else {
         return;
     };
-    for (i, column) in points.chunks_exact_mut(CROSS.len()).enumerate() {
-        let u = i as f32 / (SAMPLES - 1) as f32;
-        let x = h * (2. * u - 1.);
-        // Taper into the neighbouring sample at a stroke boundary. An unused
-        // column's zero offset would pull a visible spike back to the guide.
-        let stroke = if ink { &cut.ink } else { &cut.path };
-        let j = if !cutting || stroke.contains(u) {
-            i
-        } else if i > 0 && stroke.mask & (1 << (i - 1)) != 0 {
-            i - 1
+    for (i, t) in positions.chunks_exact_mut(3).enumerate() {
+        let [a, b, c] = [0, 1, 2].map(|j| cell(i * 3 + j).p);
+        t.copy_from_slice(&[a.to_array(), b.to_array(), c.to_array()]);
+        normals[i] = (b - a).cross(c - a).normalize_or(Vec3::Y).to_array();
+    }
+    let Some(Float32x3(n)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL) else {
+        return;
+    };
+    for (t, normal) in n.chunks_exact_mut(3).zip(normals) {
+        t.fill(normal);
+    }
+    let Some(Float32x2(uv)) = mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0) else {
+        return;
+    };
+    for (i, p) in uv.iter_mut().enumerate() {
+        *p = cell(i).uv.to_array();
+    }
+    let Some(Float32x4(color)) = mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR) else {
+        return;
+    };
+    for (i, p) in color.iter_mut().enumerate() {
+        *p = gray(cell(i).ao);
+    }
+}
+
+// Five strips per flap. The middle strip degenerates at the cut, so no triangle
+// spans the opening. It is omitted by explicitly collapsing its triangle pairs.
+pub fn fit_cover(mesh: &mut Mesh, c: &Closure, cut: &Incision, cutting: bool, open: bool) {
+    let mut grid = [[Vertex::default(); ROW]; COLUMNS];
+    let site = c.site;
+    // Sweep along the nearest cardinal axis of the work plane. The residual
+    // angle stays within 45 degrees even for a transverse or reversed site.
+    let (s, cosa) = site.angle.sin_cos();
+    let axis = vec2(cosa, -s);
+    let along = if cosa.abs() >= s.abs() {
+        Vec2::X * cosa.signum()
+    } else {
+        Vec2::NEG_Y * s.signum()
+    };
+    let across = along.perp();
+    let sin = -across.dot(axis);
+    let cos = along.dot(axis);
+    let origin = vec2(site.seat.dot(along), site.seat.dot(across));
+    let limits = if along.x == 0. {
+        vec2(0.039, 0.109)
+    } else {
+        vec2(0.109, 0.039)
+    };
+    for (i, column) in grid.iter_mut().enumerate() {
+        let u = i.saturating_sub(1).min(SAMPLES - 1) as f32 / (SAMPLES - 1) as f32;
+        let x = (2. * u - 1.) * site.profile.half.x;
+        let (mid, w) = if open || cutting {
+            site.section(cut, c, cutting, u)
         } else {
-            (i + 1).min(SAMPLES - 1)
+            (0., 0.)
         };
-        let mid = if ink {
-            cut.ink.z[j]
-        } else if cutting {
-            cut.centre(j as f32 / (SAMPLES - 1) as f32)
-        } else {
-            closure.mid(x)
-        };
-        let taper = rim_factor(x / h);
-        let width = if ink {
-            if cut.ink.contains(u) && !cut.path.contains(u) {
-                0.00059
+        for (row, v) in column.iter_mut().enumerate() {
+            let right = row > 4;
+            let sign = if right { 1. } else { -1. };
+            let edge = origin.y - sin * x + cos * (mid + sign * w);
+            let d = sign * edge;
+            let across_at = sign
+                * match if right { row - 5 } else { 4 - row } {
+                    0 => d,
+                    1 => d.max(-0.009),
+                    2 => d.max(0.009),
+                    3 => d.max(0.023),
+                    _ => limits.y,
+                };
+            let bound = limits.x - 0.0001;
+            let along_at = if i == 0 {
+                -limits.x
+            } else if i == COLUMNS - 1 {
+                limits.x
             } else {
-                0.
-            }
-        } else if cutting {
-            if cut.path.contains(u) {
-                0.00091_f32.lerp(site.profile.half.y, cut.spread) * taper
-            } else {
-                0.
-            }
-        } else {
-            closure.width() * taper
-        };
-        for (pt, &(lateral, y, _)) in column.iter_mut().zip(CROSS) {
-            // Width alone would leave vertical triangles at the old rim height.
-            let z = mid + lateral * width;
-            let surface = site.height(vec2(x, z));
-            *pt = [
-                x,
-                surface
-                    + if width == 0. {
-                        0.
-                    } else if ink {
-                        0.00039
-                    } else {
-                        y
-                    },
-                z,
-            ];
+                (origin.x + (x + (across_at - origin.y) * sin) / cos).clamp(-bound, bound)
+            };
+            let [x, z] = (along * along_at + across * across_at).to_array();
+            *v = Vertex {
+                p: vec3(x, facet(z, site.radius), z),
+                uv: vec2(x / 0.24 + 0.5, z / 0.12 + 0.5),
+                ao: 1.
+                    - 0.3 * ((x.abs() / 0.098).max(z.abs() / 0.031) - 0.84).clamp(0., 0.16) / 0.16,
+            };
         }
     }
-    // Same topology, no runtime index reconstruction or mesh traversal for picking.
-    let Some(Float32x3(normals)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL) else {
-        return;
-    };
-    for row in normals.chunks_exact_mut(CROSS.len()) {
-        for (n, &(s, _, _)) in row.iter_mut().zip(CROSS) {
-            let tilt = if ink || s.abs() < 0.76 {
-                0.
-            } else if s.abs() > 1. {
-                s.signum() * 0.32
-            } else {
-                -s.signum() * 0.54
-            };
-            *n = vec3(0., 1., tilt).normalize().to_array();
+    write_grid(mesh, &grid);
+    use bevy::mesh::VertexAttributeValues::Float32x3;
+    if let Some(Float32x3(positions)) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION) {
+        for band in positions.chunks_exact_mut(6 * (ROW - 1)) {
+            let p = band[24];
+            band[24..30].fill(p);
         }
     }
 }
 
-// A flattened, irregular contact mark. Its edge sinks into the bevel.
+pub fn fit_ribbon(mesh: &mut Mesh, c: &Closure, cut: &Incision, cutting: bool, ink: bool) {
+    let mut grid = [[Vertex::default(); ROW]; COLUMNS];
+    let site = c.site;
+    for (j, column) in grid.iter_mut().enumerate() {
+        let i = j.saturating_sub(1).min(SAMPLES - 1);
+        let u = i as f32 / (SAMPLES - 1) as f32;
+        let x = site.profile.half.x * (2. * u - 1.);
+        let (mid, width) = if ink {
+            (
+                cut.ink.z[i],
+                if cut.ink.contains(u) && !cut.path.contains(u) {
+                    0.00054
+                } else {
+                    0.
+                },
+            )
+        } else {
+            site.section(cut, c, cutting, u)
+        };
+        for (pt, &(lateral, h, shade)) in column.iter_mut().zip(CROSS.iter()) {
+            let z = mid + lateral * width;
+            let y = site.height(vec2(x, z))
+                + if ink {
+                    0.00038
+                } else if width > 0. {
+                    h
+                } else {
+                    0.
+                };
+            *pt = Vertex {
+                p: vec3(x, y, z),
+                uv: vec2(u, lateral),
+                ao: if ink { 1. } else { shade },
+            };
+        }
+    }
+    write_grid(mesh, &grid);
+}
+
 pub(super) fn trace() -> Mesh {
     let mut m = Surface::default();
-    m.patch(24, 5, |u, v| {
+    m.patch(8, 3, |u, v| {
         let a = TAU * u;
         let r = (0.001 + v) * (0.91 + 0.09 * (3. * a).cos() + 0.06 * (5. * a).sin());
         (
@@ -306,7 +518,7 @@ pub(super) fn trace() -> Mesh {
 
 pub(super) fn contact_shadow() -> Mesh {
     let mut m = Surface::default();
-    m.patch(28, 6, |u, v| {
+    m.patch(style::RIM, 4, |u, v| {
         let p = contour(u, 3.5) * v;
         (
             vec3(p.x, 0., p.y),
@@ -325,32 +537,38 @@ enum Section {
 }
 use Section::*;
 fn turn(m: &mut Surface, profile: &[(f32, f32)], section: Section, offset: Vec3) {
-    m.patch(32, (profile.len() - 1) as u32, |u, v| {
-        let (i, t) = band(v, profile.len());
-        let (x, r) = profile[i];
-        let (next, r2) = profile[i + 1];
-        let angle = u * TAU;
-        let x = x.lerp(next, t);
-        let mut radius = r.lerp(r2, t);
-        let (flat, bow) = match section {
-            Oval(f) => (f, 0.),
-            Blade => (0.22, 0.85 * (v * std::f32::consts::PI).sin()),
-            HexHead => {
-                // Smoothly fade the six shallow flats into the neck chamfer.
-                let fac = (-16. - x).clamp(0., 1.);
-                radius *= 1. - fac * 0.052 * (1. + (angle * 6.).cos());
-                (1., 0.)
-            }
-        };
-        let point =
-            vec3(x, bow + angle.cos() * radius, angle.sin() * radius * flat) * 0.001 + offset;
-        let scratch = 0.94 + 0.055 * (angle * 9. + v * 3.).sin();
-        (
-            point,
-            vec2(v, u),
-            gray(scratch * (0.78 + 0.22 * angle.cos())),
-        )
-    });
+    m.patch(
+        if matches!(section, HexHead) {
+            style::HEX
+        } else {
+            style::SIDES
+        },
+        (profile.len() - 1) as u32,
+        |u, v| {
+            let (i, t) = band(v, profile.len());
+            let (x, r) = profile[i];
+            let (next, r2) = profile[i + 1];
+            let angle = u * TAU;
+            let x = x.lerp(next, t);
+            let mut radius = r.lerp(r2, t);
+            let (flat, bow) = match section {
+                Oval(f) => (f, 0.),
+                Blade => (0.22, 0.85 * (v * std::f32::consts::PI).sin()),
+                HexHead => {
+                    radius *= if x < -16. { 0.96 } else { 1. };
+                    (1., 0.)
+                }
+            };
+            let point =
+                vec3(x, bow + angle.cos() * radius, angle.sin() * radius * flat) * 0.001 + offset;
+            let scratch = 0.94 + 0.055 * (angle * 9. + v * 3.).sin();
+            (
+                point,
+                vec2(v, u),
+                gray(scratch * (0.78 + 0.22 * angle.cos())),
+            )
+        },
+    );
 }
 pub(super) fn prop(kind: super::procedure::Shape) -> Mesh {
     use super::procedure::Shape::*;
@@ -369,13 +587,13 @@ pub(super) fn prop(kind: super::procedure::Shape) -> Mesh {
                 (-15., 3.7),
                 (-10., 3.7),
             ];
-            for i in 0..10 {
-                let x = -10. + i as f32 * 3.;
+            for i in 0..6 {
+                let x = -10. + i as f32 * 5.;
                 profile.extend([
                     (x + 0.45, 3.8),
                     (x + 1.4, 5.),
                     (x + 1.8, 5.),
-                    (x + 2.7, 3.7),
+                    (x + 3.8, 3.7),
                 ]);
             }
             profile.extend([(20., 3.7), (22., 2.8), (23., 0.04)]);
@@ -411,7 +629,7 @@ pub(super) fn prop(kind: super::procedure::Shape) -> Mesh {
             Vec3::ZERO,
         ),
         Ring => {
-            m.patch(64, 12, |u, v| {
+            m.patch(style::RIM, 5, |u, v| {
                 let a = TAU * u;
                 let b = -v * TAU;
                 let t = 0.0021 * b.cos();
@@ -477,11 +695,11 @@ pub(super) fn blade() -> Mesh {
         Vec3::ZERO,
     );
     let mut handle = vec![(18., 0.06), (19., 2.4), (22., 3.25)];
-    for i in 0..12 {
-        let x = 23. + 1.65 * i as f32;
+    for i in 0..5 {
+        let x = 23. + 4. * i as f32;
         handle.extend([(x, 3.2), (x + 0.45, 3.), (x + 0.9, 3.2)]);
     }
-    handle.extend([(60., 3.9), (81., 4.6), (87., 4.3), (90., 3.), (91., 0.04)]);
+    handle.extend([(60., 4.25), (81., 4.6), (87., 4.3), (90., 3.), (91., 0.04)]);
     turn(&mut m, &handle, Oval(0.55), Vec3::ZERO);
     m.finish()
 }
@@ -497,17 +715,8 @@ pub(super) fn rounded() -> Mesh {
         Quat::from_rotation_x(TAU * 0.25),
         Quat::from_rotation_x(-TAU * 0.25),
     ] {
-        m.patch(7, 7, |u, v| {
-            let coord = |t: f32| {
-                let a = t * 7.;
-                if a <= 3. {
-                    -0.5 + a * 0.03
-                } else if a >= 4. {
-                    0.5 + (a - 7.) * 0.03
-                } else {
-                    (a - 3.5) * 0.82
-                }
-            };
+        m.patch(3, 3, |u, v| {
+            let coord = |t: f32| [-0.5, -0.41, 0.41, 0.5][(t * 3.).round() as usize];
             let p = vec3(coord(v), 0.5, coord(u));
             let inner = p.clamp(Vec3::splat(-0.41), Vec3::splat(0.41));
             let pos = q * (inner + (p - inner).normalize() * 0.09);
@@ -517,8 +726,8 @@ pub(super) fn rounded() -> Mesh {
     m.finish()
 }
 
-pub(super) fn filtered(image: &mut Image) {
-    image.sampler = ImageSampler::linear();
+fn filtered(image: &mut Image) {
+    image.sampler = ImageSampler::nearest();
     let mut size = image.size();
     let mut len = 0;
     for _ in 0..4 {
@@ -584,7 +793,7 @@ mod tests {
     use super::*;
     use bevy::mesh::VertexAttributeValues::Float32x3;
     #[test]
-    fn field_and_tools_have_finite_smooth_normals() {
+    fn field_and_tools_have_flat_face_normals() {
         use super::super::procedure::Shape::*;
         for mesh in [
             skin(),
@@ -602,7 +811,10 @@ mod tests {
                 panic!()
             };
             assert!(
-                normals.len() > 100 && normals.iter().all(|n| Vec3::from_array(*n).is_normalized())
+                normals.len() >= 36
+                    && normals.chunks_exact(3).all(|n| n[0] == n[1]
+                        && n[1] == n[2]
+                        && Vec3::from_array(n[0]).is_normalized())
             );
         }
         let limb = skin();
@@ -616,6 +828,115 @@ mod tests {
         );
         assert!(crown(0.) > crown(0.03));
     }
+    #[test]
+    fn binding_seats_on_extreme_radii_and_transverse_sites_stay_finite() {
+        use super::super::{
+            procedure::Object,
+            seam::{ClosureSpec, STANDARD, SiteAnchor},
+        };
+        for r in [0.041, 0.058, 0.078, 0.19] {
+            assert!((facet(0.030, r) - crown(0.030)).abs() < 1e-6);
+        }
+        let profile = super::super::seam::SiteProfile {
+            closure: ClosureSpec {
+                half: vec2(0.023, 0.010),
+                pairs: 3,
+                ..STANDARD.closure
+            },
+            ..STANDARD
+        };
+        let object = Object {
+            offset: Vec2::ZERO,
+            angle: std::f32::consts::FRAC_PI_2,
+            ..Object::new(1, 1, false, &[])
+        };
+        let c = Closure::new(SiteAnchor::new(profile, object));
+        let mut mesh = cover();
+        fit_cover(&mut mesh, &c, &Incision::default(), false, true);
+        let verts = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        let mid = &verts[16 * 6 * (ROW - 1)..];
+        assert!(verts.iter().all(|&v| Vec3::from(v).is_finite()));
+        assert!((mid[5 * 6][0] - mid[3 * 6 + 1][0] - 0.020).abs() < 0.00001);
+    }
+
+    #[test]
+    fn physical_cover_reveals_the_same_stationary_prop_in_either_direction() {
+        use super::super::{
+            cases::{Case, CaseVisibility},
+            fx::seated_pose,
+        };
+        for direction in [-1., 1.] {
+            let mut case = (0..1000)
+                .map(Case::first)
+                .find(|c| {
+                    c.def.visibility == CaseVisibility::InternalHidden && !c.plan.object.second
+                })
+                .unwrap();
+            case.scan = case.zone();
+            case.xray(true);
+            case.plan.finish();
+            let seat = seated_pose(&case.plan, false);
+            let half = case.plan.object.shape.def().half * seat.scale;
+            assert!(seat.translation.y + half.y < 0. && seat.translation.y - half.y > -0.010);
+            let mut mesh = cover();
+            let mut previous = 0;
+            let mut halfway = 0;
+            let steps = 31;
+            for pass in 0..2 {
+                for j in 0..=steps {
+                    let x = direction * 0.038 * (2. * j as f32 / steps as f32 - 1.);
+                    case.plan.access(Some(vec2(x, 0.)), j == 0, true, 0.016);
+                    let p = &case.plan;
+                    assert_eq!(seat, seated_pose(p, false));
+                    fit_cover(
+                        &mut mesh,
+                        &p.closure,
+                        &p.incision,
+                        p.cutting(),
+                        case.slot_open(),
+                    );
+                    let verts = mesh
+                        .attribute(Mesh::ATTRIBUTE_POSITION)
+                        .unwrap()
+                        .as_float3()
+                        .unwrap();
+                    // Measure the actual gap between last left and first right vertices
+                    // at each sample over the prop. No reliance on its visibility flag.
+                    let uncovered = verts
+                        .chunks_exact(6 * (ROW - 1))
+                        .filter(|band| {
+                            let a = Vec3::from(band[3 * 6 + 1]);
+                            let b = Vec3::from(band[5 * 6]);
+                            p.closure.site.plane(a.xz()).x.abs() < half.x && a.distance(b) > 0.001
+                        })
+                        .count();
+                    if pass == 0 {
+                        assert_eq!(uncovered, 0);
+                        assert!(!case.exposed());
+                    } else {
+                        assert!(uncovered >= previous);
+                        if j == 15 {
+                            assert_eq!(p.incision.progress, 0.5);
+                            assert!(case.exposed() && !case.prop_present());
+                            halfway = uncovered;
+                        }
+                        previous = uncovered;
+                    }
+                    assert_eq!(case.prop_present(), p.incision.progress >= 0.95);
+                }
+                case.plan.access(None, false, false, 0.016);
+            }
+            assert!(halfway > 0 && halfway < previous && case.prop_present());
+            case.plan.grip = 0.8;
+            let lifted = seated_pose(&case.plan, false);
+            assert!(lifted.translation.y > 0. && lifted.translation.x > seat.translation.x);
+        }
+    }
+
     #[test]
     fn seated_tools_and_all_pair_centers_fit_the_fenestration() {
         use super::super::{cases::Case, seam::Edge};

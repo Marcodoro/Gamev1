@@ -267,11 +267,13 @@ impl Rig {
     }
 }
 
+pub(super) fn pointer_pixel(window: Vec2, cursor: Vec2, target: Vec2) -> Option<Vec2> {
+    let bounds = super::viewport(window);
+    bounds.contains(cursor).then(|| (cursor - bounds.min) / bounds.size() * target)
+}
+
 pub(super) fn cursor_ray(window: &Window, lens: &Camera, global: &GlobalTransform) -> Option<Ray3d> {
-    let bounds = super::viewport(window.size());
-    let cursor = window.cursor_position()?;
-    if !bounds.contains(cursor) { return None; }
-    let pixel = (cursor - bounds.min) / bounds.size() * lens.logical_viewport_size()?;
+    let pixel = pointer_pixel(window.size(), window.cursor_position()?, lens.logical_viewport_size()?)?;
     lens.viewport_to_world(global, pixel).ok()
 }
 
@@ -374,7 +376,7 @@ pub(super) fn navigate(
         && let Some((_,sites))=sockets.iter().find(|(root,_)|root.0==rig.room) {
         let s=sites.get(work.case.zone());
         let anchor=work.case.plan.closure.site;
-        let rotation=Quat::from_rotation_y(table.surface().yaw+s.yaw);
+        let rotation=s.frame;
         let focus=seam.single().map_or_else(
             |_| s.world_pos+rotation*anchor.tangent().translation+Vec3::Y*super::fx::FIELD_HEIGHT,
             GlobalTransform::translation);
