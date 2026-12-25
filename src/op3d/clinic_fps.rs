@@ -11,25 +11,16 @@ use bevy::{
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
 };
-use bevy_rapier3d::{
-    prelude::{
-        CharacterAutostep, CharacterLength, Collider, KinematicCharacterController,
-        KinematicCharacterControllerOutput, RigidBody,
-    },
-    rapier::{control, prelude::QueryFilter},
+use bevy_rapier3d::prelude::{
+    CharacterAutostep, CharacterLength, Collider, KinematicCharacterController,
+    KinematicCharacterControllerOutput, RigidBody,
 };
 use std::fmt::Write;
 
-pub(super) const RADIUS: f32 = 0.35;
-const HEIGHT: f32 = 1.80;
-const EYE: f32 = 1.65;
-const GAP: f32 = 0.012;
-const WALK: f32 = 4.25;
-const BRISK: f32 = 6.;
-const PITCH: f32 = 78f32.to_radians();
-const FOV: f32 = 70f32.to_radians();
+pub(super) use super::movement::PlayerMovementState;
+use super::movement::{CameraMotion, Drive, Motor, Stances, TUNE};
+pub(super) const RADIUS: f32 = TUNE.radius;
 const START_PITCH: f32 = -0.115;
-const SENSITIVITY: f32 = 0.0024;
 const INK: Color = Color::srgb_u8(232, 230, 220);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,6 +53,10 @@ pub(super) struct LocalView {
     session: Option<(u32, i32)>,
 }
 impl LocalView {
+    pub(super) fn show_body(&self) -> bool {
+        self.mode == CameraControlMode::FirstPersonRoam && !self.gliding()
+    }
+
     pub fn gliding(&self) -> bool {
         self.blend.is_some()
     }
@@ -256,23 +251,22 @@ pub(super) struct FirstPersonController {
     space: Box<ClinicSpace>,
     yaw: f32,
     pitch: f32,
-    speed: Vec3,
-    fall: f32,
-    stride: f32,
+    shapes: Stances,
+    lens: CameraMotion,
 }
 fn center(foot: Vec3) -> Vec3 {
-    foot + Vec3::Y * (HEIGHT * 0.5 + GAP)
+    foot + Vec3::Y * (TUNE.standing * 0.5 + TUNE.gap)
 }
 fn capsule() -> Collider {
-    Collider::capsule_y(HEIGHT * 0.5 - RADIUS, RADIUS)
+    super::movement::capsule(TUNE.standing)
 }
 fn motor() -> KinematicCharacterController {
     KinematicCharacterController {
-        offset: CharacterLength::Absolute(GAP),
+        offset: CharacterLength::Absolute(TUNE.gap),
         slide: true,
-        snap_to_ground: Some(CharacterLength::Absolute(0.14)),
+        snap_to_ground: Some(CharacterLength::Absolute(TUNE.snap)),
         autostep: Some(CharacterAutostep {
-            max_height: CharacterLength::Absolute(0.12),
+            max_height: CharacterLength::Absolute(TUNE.step),
             min_width: CharacterLength::Absolute(0.25),
             include_dynamic_bodies: false,
         }),
@@ -280,18 +274,23 @@ fn motor() -> KinematicCharacterController {
         ..default()
     }
 }
-pub(super) fn spawn(commands: &mut Commands) {
+pub(super) fn spawn(commands: &mut Commands) -> Entity {
     let shape = capsule();
     let kind = RigidBody::KinematicPositionBased;
-    commands.spawn((
-        Name::new("Clinic walker"),
-        kind,
-        FirstPersonController::new(default(), world::SPAWN, kind, &shape),
-        shape,
-        motor(),
-        KinematicCharacterControllerOutput::default(),
-        Transform::from_translation(center(world::SPAWN)),
-    ));
+    commands
+        .spawn((
+            Name::new("Clinic walker"),
+            kind,
+            FirstPersonController::new(default(), world::SPAWN, kind, &shape),
+            shape,
+            Visibility::Inherited,
+            bevy_rapier3d::prelude::CollisionGroups::from(world::WALKER),
+            PlayerMovementState::default(),
+            motor(),
+            KinematicCharacterControllerOutput::default(),
+            Transform::from_translation(center(world::SPAWN)),
+        ))
+        .id()
 }
 
 impl FirstPersonController {
@@ -300,94 +299,36 @@ impl FirstPersonController {
             space: Box::new(ClinicSpace::build(owned, center(foot), kind, shape)),
             yaw: 0.,
             pitch: START_PITCH,
-            speed: Vec3::ZERO,
-            fall: 0.,
-            stride: 0.,
+            shapes: default(),
+            lens: default(),
         }
     }
     fn at(&self) -> Vec3 {
         self.space.world.bodies[self.space.player].translation()
     }
     fn look(&mut self, delta: Vec2) {
-        self.yaw = (self.yaw - delta.x * SENSITIVITY).rem_euclid(std::f32::consts::TAU);
-        self.pitch = (self.pitch - delta.y * SENSITIVITY).clamp(-PITCH, PITCH);
+        self.yaw = (self.yaw - delta.x * TUNE.sensitivity).rem_euclid(std::f32::consts::TAU);
+        self.pitch = (self.pitch - delta.y * TUNE.sensitivity).clamp(-TUNE.pitch, TUNE.pitch);
     }
-    // Use Rapier's actual move_shape with a borrowed capsule. The stock ECS
-    // bridge clones the shape on every movement. Fixed-only queries also
-    // isolate this character from every instrument and dynamic body.
     fn advance(
         &mut self,
         dt: f32,
-        input: Vec2,
-        brisk: bool,
-        shape: &Collider,
-        k: &KinematicCharacterController,
+        drive: Drive,
+        state: &mut PlayerMovementState,
+        shape: &mut Collider,
+        kcc: &KinematicCharacterController,
         out: &mut KinematicCharacterControllerOutput,
-    ) -> f32 {
-        if dt <= 0. {
-            return 0.;
-        }
-        let speed = if brisk { BRISK } else { WALK };
-        let wish = Quat::from_rotation_y(self.yaw)
-            * vec3(input.x, 0., input.y).normalize_or_zero()
-            * speed;
-        self.speed = self.speed.lerp(wish, 1. - (-24. * dt).exp());
-        if self.speed.length_squared() < 0.0001 {
-            self.speed = Vec3::ZERO;
-        }
-        // Ground contact is predictive. Keep integrating down to the actual floor gap.
-        if self.speed == Vec3::ZERO && out.grounded && self.at().y <= HEIGHT * 0.5 + GAP + 0.001 {
-            self.stride = 0.;
-            out.desired_translation = Vec3::ZERO;
-            out.effective_translation = Vec3::ZERO;
-            return 0.;
-        }
-        self.fall = if out.grounded {
-            -0.20
-        } else {
-            (self.fall - 9.81 * dt).max(-12.)
+    ) {
+        let yaw = Quat::from_rotation_y(self.yaw);
+        let mut motor = Motor {
+            space: &mut self.space,
+            shapes: &self.shapes,
+            shape,
+            kcc,
+            out,
         };
-        let desired = (self.speed + Vec3::Y * self.fall) * dt;
-        let solver = control::KinematicCharacterController {
-            up: k.up,
-            offset: k.offset,
-            slide: k.slide,
-            autostep: k.autostep,
-            max_slope_climb_angle: k.max_slope_climb_angle,
-            min_slope_slide_angle: k.min_slope_slide_angle,
-            snap_to_ground: k.snap_to_ground,
-            normal_nudge_factor: k.normal_nudge_factor,
-        };
-        let space = &mut *self.space;
-        let body = &space.world.bodies[space.player];
-        let movement = solver.move_shape(
-            dt,
-            &space
-                .world
-                .query_pipeline_with_filter(QueryFilter::only_fixed().groups(world::WALKER)),
-            &*shape.raw,
-            body.position(),
-            desired,
-            |_| {},
-        );
-        let next = body.translation() + movement.translation;
-        space.world.bodies[space.player].set_next_kinematic_translation(next);
-        space.world.integration_parameters.dt = dt;
-        space.world.step();
-        out.desired_translation = desired;
-        out.effective_translation = movement.translation;
-        out.grounded = movement.grounded;
-        if out.grounded {
-            self.fall = 0.;
-        }
-        let travel = movement.translation.xz().length();
-        if out.grounded && input != Vec2::ZERO && travel > 0.0001 {
-            self.stride = (self.stride + travel * 4.4).rem_euclid(std::f32::consts::TAU);
-            0.012 * self.stride.sin() * (travel / (dt * WALK)).min(1.)
-        } else {
-            self.stride = 0.;
-            0.
-        }
+        let impact = motor.advance(state, drive, yaw, dt);
+        self.lens.update(state, yaw, drive.brisk, impact, dt);
     }
 }
 
@@ -406,7 +347,8 @@ pub(super) fn walk(
         (
             &mut FirstPersonController,
             &RigidBody,
-            &Collider,
+            &mut Collider,
+            &mut PlayerMovementState,
             &KinematicCharacterController,
             &mut KinematicCharacterControllerOutput,
             &mut Transform,
@@ -415,14 +357,17 @@ pub(super) fn walk(
     >,
     mut camera: Single<(&mut Transform, &mut Projection), (With<Camera3d>, With<OpCamera>)>,
 ) {
-    let (walker, kind, shape, k, out, body) = &mut *player;
+    let (walker, kind, shape, state, k, out, body) = &mut *player;
     if !mode.playing() || rig.room != Room3d::ClinicHub || hub.day_complete() {
-        walker.speed = Vec3::ZERO;
+        state.pause();
+        walker.lens = default();
         return;
     }
     let career = work.career(&clinic.game);
     let key = Some((career.seed, career.day));
     if view.session != key {
+        **shape = capsule();
+        **state = default();
         **walker = FirstPersonController::new(hub.owned(), world::SPAWN, **kind, shape);
         **out = default();
         *doors = default();
@@ -443,8 +388,7 @@ pub(super) fn walk(
         walker.space.clear_return(&mut work, position);
     }
     walker.space.sync(&doors, &work);
-    let mut bob = 0.;
-    let roaming = view.mode == CameraControlMode::FirstPersonRoam && !view.gliding();
+    let roaming = view.show_body();
     if roaming {
         walker.look(view.motion(motion.delta));
         let axis = |a, b| u8::from(keys.pressed(a)) as f32 - u8::from(keys.pressed(b)) as f32;
@@ -453,26 +397,49 @@ pub(super) fn walk(
             axis(KeyCode::KeyS, KeyCode::KeyW),
         );
         let brisk = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-        bob = walker.advance(time.delta_secs().min(0.05), input, brisk, shape, k, out);
+        let crouch = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::KeyC]);
+        let hop = keys.just_pressed(KeyCode::Space);
+        walker.advance(
+            time.delta_secs().min(0.1),
+            Drive {
+                axis: input,
+                brisk,
+                crouch,
+                hop,
+            },
+            state,
+            shape,
+            k,
+            out,
+        );
     } else {
-        walker.speed = Vec3::ZERO;
-        walker.stride = 0.;
+        state.pause();
+        walker.lens = default();
     }
     let yaw = Quat::from_rotation_y(walker.yaw);
     body.set_if_neq(Transform::from_translation(walker.at()).with_rotation(yaw));
-    let eye = body.translation + Vec3::Y * (EYE - HEIGHT * 0.5 - GAP + bob);
-    let pose =
-        Transform::from_translation(eye).with_rotation(yaw * Quat::from_rotation_x(walker.pitch));
+    let lens = &walker.lens;
+    let eye = body.translation
+        + yaw
+            * vec3(
+                lens.bob.x,
+                state.eye - state.height * 0.5 - TUNE.gap + lens.bob.y + lens.dip,
+                0.,
+            );
+    let pose = Transform::from_translation(eye).with_rotation(
+        yaw * Quat::from_rotation_x(walker.pitch) * Quat::from_rotation_z(lens.roll),
+    );
+    let fov = TUNE.fov + lens.boost;
     if roaming {
         view.focus = world::pick(Ray3d::new(eye, pose.forward()), &hub, &doors);
     }
     let (transform, projection) = &mut *camera;
     transform.set_if_neq(pose);
     if let Projection::Perspective(p) = projection.bypass_change_detection()
-        && (p.fov != FOV || p.near != 0.035)
+        && (p.fov != fov || p.near != TUNE.near)
     {
-        p.fov = FOV;
-        p.near = 0.035;
+        p.fov = fov;
+        p.near = TUNE.near;
         projection.set_changed();
     }
 }
@@ -585,7 +552,7 @@ pub(super) fn display(
 ) {
     let inside =
         mode.playing() && rig.room == Room3d::ClinicHub && !hub.day_complete() && !panel.blocking();
-    let roaming = inside && view.mode == CameraControlMode::FirstPersonRoam && !view.gliding();
+    let roaming = inside && view.show_body();
     let overlay = if inside && !view.terminal() {
         view.overlay
     } else {
@@ -695,11 +662,11 @@ pub(super) fn display(
                         "ADMITTED   /   USE THE TABLE IN DIAGNOSE"
                     },
                 ),
-                None => s.push_str("WASD  WALK     E  INTERACT     ESC  PAUSE"),
+                None => s.push_str("WASD  WALK    SHIFT  SPRINT    E  INTERACT    ESC  PAUSE"),
             },
             Readout::Panel => match overlay {
                 Overlay::Pause => {
-                    s.push_str("CLINIC PAUSED\n\nWASD    WALK     SHIFT    BRISK WALK\nE       INTERACT\n\nESC     RESUME\nM       MAIN MENU");
+                    s.push_str("CLINIC PAUSED\n\nWASD    WALK     SHIFT    SPRINT\nCTRL/C  CROUCH   SPACE    HOP\nE       INTERACT\n\nESC     RESUME\nM       MAIN MENU");
                 }
                 Overlay::Supply => {
                     s.push_str("SUPPLY SHELF\n\nSTOCK ACCESS — STAGE 3B\n\nESC  CLOSE")
@@ -735,7 +702,8 @@ mod tests {
     #[test]
     fn capsule_meets_each_closed_leaf_then_walks_through_and_stays_inside_fence() {
         use super::super::hospital_doors::{HospitalDoors, PORTALS};
-        let shape = capsule();
+        let mut shape = capsule();
+        let mut state = PlayerMovementState::default();
         let k = motor();
         let work = Workspace::default();
         for (i, d) in PORTALS.iter().enumerate() {
@@ -757,7 +725,17 @@ mod tests {
             let mut doors = HospitalDoors::default();
             let mut push = |walker: &mut FirstPersonController, frames: usize| {
                 for _ in 0..frames {
-                    walker.advance(1. / 60., axis.xz(), false, &shape, &k, &mut out);
+                    walker.advance(
+                        1. / 60.,
+                        Drive {
+                            axis: axis.xz(),
+                            ..default()
+                        },
+                        &mut state,
+                        &mut shape,
+                        &k,
+                        &mut out,
+                    );
                 }
             };
             push(&mut f, 26);
@@ -793,7 +771,8 @@ mod tests {
     #[test]
     fn capsule_grounds_slides_and_stops_at_the_table_at_multiple_frame_rates() {
         for hz in [30, 60, 144] {
-            let shape = capsule();
+            let mut shape = capsule();
+            let mut state = PlayerMovementState::default();
             let k = motor();
             let mut out = default();
             let mut f = FirstPersonController::new(
@@ -804,7 +783,8 @@ mod tests {
             );
             let dt = 1. / hz as f32;
             for _ in 0..hz {
-                assert_eq!(f.advance(dt, Vec2::ZERO, false, &shape, &k, &mut out), 0.);
+                f.advance(dt, default(), &mut state, &mut shape, &k, &mut out);
+                assert_eq!(f.lens.bob, Vec2::ZERO);
             }
             assert!(
                 out.grounded && (f.at().y - center(Vec3::ZERO).y).abs() < 0.015,
@@ -813,10 +793,18 @@ mod tests {
             );
             let mut moved = false;
             for _ in 0..hz * 2 {
-                moved |= f
-                    .advance(dt, Vec2::NEG_Y, false, &shape, &k, &mut out)
-                    .abs()
-                    > 0.;
+                f.advance(
+                    dt,
+                    Drive {
+                        axis: Vec2::NEG_Y,
+                        ..default()
+                    },
+                    &mut state,
+                    &mut shape,
+                    &k,
+                    &mut out,
+                );
+                moved |= f.lens.bob.length() > 0.;
             }
             let front = 0.38 + RADIUS;
             assert!(
@@ -825,7 +813,18 @@ mod tests {
                 f.at()
             );
             for _ in 0..hz / 5 {
-                f.advance(dt, vec2(1., -1.), true, &shape, &k, &mut out);
+                f.advance(
+                    dt,
+                    Drive {
+                        axis: vec2(1., -1.),
+                        brisk: true,
+                        ..default()
+                    },
+                    &mut state,
+                    &mut shape,
+                    &k,
+                    &mut out,
+                );
             }
             assert!(
                 f.at().x > -0.40 && f.at().z >= front - 0.002,
@@ -833,7 +832,18 @@ mod tests {
                 f.at()
             );
             for _ in 0..hz * 2 {
-                f.advance(dt, Vec2::X, true, &shape, &k, &mut out);
+                f.advance(
+                    dt,
+                    Drive {
+                        axis: Vec2::X,
+                        brisk: true,
+                        ..default()
+                    },
+                    &mut state,
+                    &mut shape,
+                    &k,
+                    &mut out,
+                );
             }
             assert!(
                 f.at().x > -0.4
@@ -845,9 +855,9 @@ mod tests {
                 f.at()
             );
             f.look(Vec2::Y * 9000.);
-            assert_eq!(f.pitch, -PITCH);
+            assert_eq!(f.pitch, -TUNE.pitch);
             f.look(Vec2::NEG_Y * 9000.);
-            assert_eq!(f.pitch, PITCH);
+            assert_eq!(f.pitch, TUNE.pitch);
         }
     }
 
@@ -891,14 +901,36 @@ mod tests {
         let c = q.single(w).unwrap();
         assert_eq!(c.visible, mode != CameraControlMode::FirstPersonRoam);
         assert_eq!(c.grab_mode == CursorGrabMode::Locked, !c.visible);
-        (mode, *transform, p.fov, p.near)
+        let result = (mode, *transform, p.fov, p.near);
+        let visible = w
+            .query_filtered::<&Visibility, With<super::super::doctor_body::DoctorBodyRig>>()
+            .single(w)
+            .unwrap();
+        assert_eq!(
+            *visible == Visibility::Inherited,
+            mode == CameraControlMode::FirstPersonRoam
+        );
+        if mode != CameraControlMode::FirstPersonRoam {
+            let lens = &w.query::<&FirstPersonController>().single(w).unwrap().lens;
+            assert_eq!(
+                (lens.bob, lens.roll, lens.dip, lens.boost),
+                (Vec2::ZERO, 0., 0., 0.)
+            );
+        }
+        result
     }
 
     #[test]
     fn one_camera_restores_station_lens_and_focus_with_f9_and_escape() {
         use CameraControlMode::*;
         let (mut app, _) = cases::tests::field_app();
-        spawn(&mut app.world_mut().commands());
+        let player = spawn(&mut app.world_mut().commands());
+        super::super::doctor_body::spawn(
+            &mut app.world_mut().commands(),
+            player,
+            &mut default(),
+            &mut default(),
+        );
         app.world_mut().spawn((
             Camera3d::default(),
             OpCamera,
@@ -925,7 +957,16 @@ mod tests {
                 )
                     .chain(),
             )
-            .add_systems(Update, (walk, camera::navigate, handoff).chain());
+            .add_systems(
+                Update,
+                (
+                    walk,
+                    super::super::doctor_body::animate,
+                    camera::navigate,
+                    handoff,
+                )
+                    .chain(),
+            );
         app.world_mut()
             .resource_mut::<Time>()
             .advance_by(std::time::Duration::from_secs_f32(0.35));
@@ -941,8 +982,9 @@ mod tests {
         app.update();
         let start = view_state(&mut app);
         assert_eq!(start.0, FirstPersonRoam);
-        assert_eq!(start.2, FOV);
-        assert!((start.1.translation.y - EYE).abs() < 0.001);
+        assert_eq!(start.2, TUNE.fov);
+        assert!(start.3 >= 0.05 && station.3 >= 0.05);
+        assert!((start.1.translation.y - TUNE.eye).abs() < 0.001);
         let key = |a: &mut App, k: KeyCode| {
             a.world_mut()
                 .resource_mut::<ButtonInput<KeyCode>>()
@@ -996,6 +1038,17 @@ mod tests {
             }
             assert_eq!(view_state(&mut app), start);
         }
+        {
+            let w = app.world_mut();
+            let mut player = w
+                .query::<&mut FirstPersonController>()
+                .single_mut(w)
+                .unwrap();
+            player.lens.roll = 0.01;
+            player.lens.bob = Vec2::splat(0.01);
+            player.lens.boost = TUNE.boost;
+            player.lens.dip = -TUNE.dip;
+        }
         key(&mut app, KeyCode::Escape);
         assert_eq!(view_state(&mut app).0, UiOverlay);
         key(&mut app, KeyCode::Escape);
@@ -1023,3 +1076,7 @@ mod tests {
         assert_eq!(view_state(&mut app), station);
     }
 }
+
+#[cfg(test)]
+#[path = "movement_tests.rs"]
+mod movement_tests;

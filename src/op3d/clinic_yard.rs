@@ -39,8 +39,8 @@ fn facade(m: &mut Batch) {
                 );
             }
             if angle == 0. {
-                foundation(m, lo, -3.56);
-                foundation(m, -1.64, hi);
+                foundation(m, lo, -3.56 - JAMB_WIDTH);
+                foundation(m, -1.64 + JAMB_WIDTH, hi);
             } else {
                 foundation(m, lo, hi);
                 let x = lo + 0.25;
@@ -85,7 +85,7 @@ fn facade(m: &mut Batch) {
 
 fn foundation(m: &mut Batch, lo: f32, hi: f32) {
     for (y, rise, depth, c) in [
-        (0.39, 0.78, 0.016, OLIVE),
+        (0.45, 0.66, 0.020, OLIVE),
         (0.06, 0.12, 0.036, TRIM),
         (0.80, 0.04, 0.039, TRIM),
     ] {
@@ -137,36 +137,36 @@ fn grounds(m: &mut Batch) {
             }
         }
     }
-    m.block(vec3(-2.60, -0.046, 11.91), vec3(2.58, 0.08, 5.18), TRIM);
+    m.block(vec3(-2.60, -0.07, 11.91), vec3(2.38, 0.10, 5.18), TRIM);
     m.tiles(-3.79, -1.41, 9.32, b.max.z, 3, 6, PUTTY);
     for x in [-3.84, -1.36] {
         m.block(vec3(x, -0.018, 11.91), vec3(0.10, 0.036, 5.18), TILE);
     }
-    m.pad(
-        vec3(-2.6, 0.005, 9.88),
-        vec3(1.816, 0.01, 0.867),
-        0.061,
-        CHARCOAL,
-    );
-    for n in 0..8 {
+    // The mat's ribs are alternating strips, not decals over a second top face.
+    for i in 0..17 {
+        let c = if i % 2 == 0 { CHARCOAL } else { TRIM };
         m.block(
-            vec3(-2.6, 0.011, 9.558 + n as f32 * 0.091),
-            vec3(1.678, 0.002, 0.033),
-            TRIM,
+            vec3(-2.6, 0.01, 9.48 + i as f32 * 0.05),
+            vec3(1.816, 0.020, 0.05),
+            c,
         );
     }
 }
 
 fn fence(m: &mut Batch, width: f32) {
     let count = (width / 2.) as i32;
-    m.block(vec3(0., 0.183, 0.08), vec3(width, 0.366, 0.16), TILE);
+    m.block(vec3(0., 0.1715, 0.08), vec3(width, 0.343, 0.16), TILE);
     m.block(vec3(0., 0.374, 0.08), vec3(width, 0.062, 0.157), TRIM);
     for y in [0.526, 1.875] {
         m.block(vec3(0., y, 0.079), vec3(width, 0.084, 0.085), OLIVE);
     }
     for i in 0..count {
         let x = 2. * i as f32 - width * 0.5;
-        m.block(vec3(x + 0.08, 1.168, 0.08), vec3(0.125, 1.56, 0.125), SLATE);
+        m.block(
+            vec3(x + 0.08, 1.1765, 0.08),
+            vec3(0.125, 1.543, 0.125),
+            SLATE,
+        );
         m.pad(
             vec3(x + 0.08, 1.974, 0.08),
             vec3(0.156, 0.052, 0.156),
@@ -175,19 +175,26 @@ fn fence(m: &mut Batch, width: f32) {
         );
         for j in 1..8 {
             let at = x + 0.08 + j as f32 * 0.25;
-            m.block(vec3(at, 1.142, 0.08), vec3(0.033, 1.478, 0.035), TRIM);
+            m.block(vec3(at, 1.143, 0.08), vec3(0.033, 1.476, 0.035), TRIM);
         }
     }
 }
 
+#[test]
+fn fence_cap_meets_the_plinth_without_overlapping_it() {
+    let mut batch = Batch::default();
+    fence(&mut batch, 4.);
+    batch.assert_separated();
+}
+
 fn street(m: &mut Batch) {
     // Quiet side street with a dashed centreline and overgrown verges.
-    m.block(vec3(-1., -0.176, 3.5), vec3(90., 0.316, 80.), OLIVE);
-    m.block(vec3(-1., -0.009, 18.16), vec3(60., 0.018, 7.), SLATE);
+    m.block(vec3(-1., -0.216, 3.5), vec3(90., 0.316, 80.), OLIVE);
+    m.block(vec3(-1., -0.029, 18.16), vec3(60., 0.058, 7.), SLATE);
     for i in -10..10 {
         m.block(
-            vec3(i as f32 * 3., 0.004, 18.16),
-            vec3(1.408, 0.008, 0.088),
+            vec3(i as f32 * 3., 0.009, 18.16),
+            vec3(1.408, 0.018, 0.088),
             LINEN,
         );
     }
@@ -205,7 +212,7 @@ fn street(m: &mut Batch) {
         (-0.28, 23.12, 1.36),
         (9.45, 22.92, 0.94),
     ] {
-        tree(m, vec3(x, -0.018, z), scale);
+        tree(m, vec3(x, -0.058, z), scale);
     }
     for (p, yaw) in [
         (vec3(0., 0., 27.), PI),

@@ -9,7 +9,7 @@ use super::layout::{XRAY,monitor};
 const GLIDE: f32 = 0.38;
 const CLOSE_DISTANCE: f32 = 0.54;
 const CLOSE_FOV: f32 = 31.;
-const PATIENT_NEAR: f32 = 0.035;
+const PATIENT_NEAR: f32 = 0.05;
 const FULL: f32 = 0.;
 const CLOSE: f32 = 1.;
 const WHEEL_STEP: f32 = 0.16;

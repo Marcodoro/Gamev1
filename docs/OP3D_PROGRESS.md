@@ -1,10 +1,10 @@
-# Minor Complications · Stage 3A.5 · Minor_Complicationsv0.9.12.1 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
+# Minor Complications · Stage 3A.6 · Minor_Complicationsv0.9.12.2 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
 
 See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVED_TOOLS.md).
 
 ## Play
 
-- PLAY CLINIC and CONTINUE enter Reception. WASD walks, Shift hurries, mouse looks and E opens or closes the door in reach. Doors stay open. E on a seat admits that patient to Diagnose. E on the Diagnose table can call the next chart directly.
+- PLAY CLINIC and CONTINUE enter Reception. WASD walks, Shift sprints, Ctrl or C crouches, Space hops, mouse looks and E opens or closes the door in reach. Doors stay open. E on a seat admits that patient to Diagnose. E on the Diagnose table can call the next chart directly.
 - E at the Office PC reads intake and buys upgrades immediately. Esc closes the panel. The ledger and supply rack remain beside the south windows. E at the OP table starts practice without an admission.
 - Finish the referral in Diagnose. Walk to OP and use the actual table. Returning from a station releases the lens beside that table. Leaving an unfinished attempt keeps the chart and releases the blade reservation. Acknowledging a signed report refills the seat or opens day end. Esc pauses walking and M from pause returns to title.
 - F6 cycles External → Internal → Surface before signing or in direct OP practice. It clears the kit from the field, resets the case and returns to Overview. NEXT PATIENT is available in practice.
@@ -29,6 +29,10 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - cases.rs REGISTRY draws eligible nonempty templates by tier (55 / 30 / 15), then by weight. Age is rolled first.
 - Heat and shoulder rows have zero weight and no template until complete kits return. Scheduled cases can use min_age Some(60).
 - Rerolls reject the last case, zone and size combination. Object shape, angle, seating, budget and extra fragment vary by seed.
+
+## Stage 3A.6 · Movement and lighting
+
+See the [movement and camera bible](MOVEMENT_AND_CAMERA_BIBLE.md). The walking doctor and movement effects stop at station entry. The OP light stays anchored over the table throughout the visit. The surgical lens uses a 50 mm near plane.
 
 ## Stage 3A.5 · Continuous hospital
 

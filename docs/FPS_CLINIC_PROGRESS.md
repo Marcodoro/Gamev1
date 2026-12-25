@@ -1,4 +1,43 @@
-# Minor Complications · Stage 3A.5 · Continuous hospital
+# Minor Complications · Stage 3A.6 · Walking doctor
+
+Use the [movement and camera bible](MOVEMENT_AND_CAMERA_BIBLE.md) with the [floor plan](CLINIC_LAYOUT_AND_FPS_BIBLE.md) and [Office handoff](BLENDER_ASSET_HANDOFF.md). Previous coordinates and Stage 3A.5 test history follow below.
+
+## Rendering and camera
+
+- Window jambs filled part of the same volume as each wall end. Sill tops and header bottoms landed exactly on the cut faces at 1.20 and 2.28 m outside and 0.84 and 2.14 m in the observation opening. Ten-millimetre glass boxes also ended on those faces. The five openings now use one two-sided pane apiece. The wall owns the reveal, with separate casing outside each face. `Batch::rail` and `portal` divide adjoining courses. Door leaves use tiled colour regions. Tile beds sit 20 mm below finished Y 0. Walking and treatment near planes rose from 35 mm to 60 and 50 mm respectively.
+- `sync_room_lighting` used the walker’s X and a Z cut at 3.08 m to reparent one spotlight and two fills, also replacing ambient and clear colour. `lighting::spawn` now fixes three spots and six point fills to the three persistent roots. Only OP casts shadows. Legacy desk lights stay on the separate hidden root. Ambient brightness stays at 490 and sky RGB at 121/139/143. An 8 × 5 × 6 CPU cluster grid bounds per-pixel work. Only the lamp purchase redirects one bounce.
+
+## Movement and avatar
+
+`movement::TUNE` sets 4.25 / 6 / 2.10 m/s for walk, Shift and Ctrl or C. Exponential acceleration and braking rates are 18 and 26 per second. KCC radius 0.35 m, standing/crouched heights 1.80/1.20 m and foot clearance 0.012 m. The centre moves half the height change and standing requires an upward capsule sweep. Eye heights 1.65/1.05 m ease at 17/s. Space reaches 0.24 m with gravity 9.81, 100 ms of coyote time and a separate 100 ms buffer. Landing uses a 20/s critical spring with 33 mm reference dip. FOV 70–74°, bank up to 1.4°, lens rate 12/s. Gait advances 3.45 rad/m with a 34% crouch cadence increase. Figure-eight amplitudes at walk are 14 mm sideways and 11 mm vertical.
+
+`DoctorBodyRig` is a yaw-only, headless child of the walker. Eleven articulated parts use seven meshes and a shared matte material. The coat is offset 0.14 m back. A right-glove CarrySocket lives at local (−0.049, −0.347, −0.054). No part casts shadows or has a collider. Walking layer 2 accepts building layer 1. The KCC and analytical station rays stay separate. Station, menu, F9, lost focus and lens handoff suppress the local rig. No loose-item simulation or network runtime was added.
+
+## Stage 3A.6 audit and verification
+
+Pass 1 rechecked glazing, illumination, body visibility, picking, stance and camera isolation. It identified a 23 mm overlap on the garden fence with only 1.5 mm of face separation, shallow occupancy inserts and nearly flush lettering at Reception, RENT DUE and the Office board. The fence now meets its cap at Y 0.343 m. The posts and pickets begin at the top of that cap. The inserts project 20 mm, and the lettering clears its backing by at least 16 mm. Crouched elbows now raise the gloves above the knees.
+
+The timing test found a roughly 5 mm mismatch over the initial 60/120 Hz sprint. The solver was steering slightly into a broad box collider every tick. Level motion now casts tangent to a Rapier half-space with one stable normal. The four existing fence colliders still bound the walkable area. Predicted contact alone no longer consumes the buffered hop. Tests retain the 1 mm travel tolerance.
+
+Eight automated debug captures on Intel Iris Xe via DX12 showed Reception, standing and moving look-down poses, a crouch, the observation window, the OP approach and inner doorway, and the street facade. The test used scripted positions and input. The screenshot hook was removed before final verification. The stills predate the final polish. These stills cover selected angles. They cannot establish flicker-free motion or performance at every resolution.
+
+Pass 2 re-read the contracts and verified the corrected geometry, one fixed shadow key, support plane, 12 cm glove clearance test, masks and grip, and camera reset. The final sprint and braking test checks 30, 60, 120 and 144 Hz. All four sprint positions agree with the analytic result within 1 mm and stopping positions agree across rates within 1 mm.
+
+| Stage 3A.6 check | Outcome |
+|---|---|
+| `cargo check --offline --locked` twice | Both successful, no warnings |
+| `cargo test --offline --locked op3d::` | 150 passed, 60 filtered |
+| `cargo test --offline --locked` twice | Both runs passed 208 of 210. The two unchanged stock tests below failed both times |
+| `cargo build --offline --locked --release` twice | Both successful |
+| `cargo build --offline --locked` | Debug executable rebuilt without capture code |
+| `rustfmt --check` on the updated clinic modules and `git diff --check` | Passed |
+| Normal release startup | An isolated copy created the Minor Complications window via DX12 on Intel Iris Xe and remained running for 27 seconds without a logged error or panic. The test stopped that copy |
+
+The two outstanding failures are `tests::desktop_orders_physical_pack_and_consumes_it_once` (src/tests.rs:2004, 28 vs 10) and `tests::night_supply_has_deterministic_risk_expiry_and_disposal` (src/tests.rs:2082, (159, 2, 93) vs (165, 1, 83)). Both match Stage 3A.5. No stock code or tests were edited. Manual full-day play, motion comfort, an exhaustive moving-angle check, profiling of frame rate and heap allocation, and the artist's eventual Office mesh remain outside this verification.
+
+Playtest by strafing along both sides of the west Office glass and the street windows. Open OP and move back and forth while watching the table. Look down at the shoes during a Shift sprint. Hold C at the observation sill and release it. Try Space in Reception, then enter Diagnose and open F9. Check that gait, bank and the doctor disappear and the cursor is usable.
+
+# Stage 3A.5 · Continuous hospital
 
 This supersedes the earlier replica bay. Read the [floor plan](CLINIC_LAYOUT_AND_FPS_BIBLE.md), [Office modelling contract](BLENDER_ASSET_HANDOFF.md), [code map](CODE_MAP.md) and [future backlog](FUTURE_IDEAS.md). No gameplay dependency changes. Cargo.lock resolves Bevy 0.20.1, bevy_rapier3d 0.37.0 and Rapier 0.36.1.
 
@@ -22,8 +61,8 @@ Office_Root uses the northwest inside corner. Office_PC_Anchor is (6.32, 1.16, 5
 
 - `Rooms::show` keeps the treatment roots and building resident together. `scene::assemble` retains the actual OPSaalEXPUPDATED table, lamps, cart, viewer, prep and stool. The building supplies the architectural shell instead of double floors. Both room benches retain their local positions. The legacy desk scene is outside normal walking navigation.
 - `Room3d::offset` supplies the Exam root and final lens translation. `Room3d::local_ray` subtracts it for picking. The OP root remains identity. OP overview eye (0, 2.12, 2.74), Diagnose world eye (−5.80, 2.64, 2.644). The single shared Camera3d eases between walking and fixed lenses over 0.32 s. The separate Camera2d continues to present the HUD.
-- `FirstPersonController` keeps a separate PhysicsWorld. Its KinematicPositionBased capsule has half segment 0.55 and radius 0.35. Rapier move_shape uses a borrowed capsule, only_fixed queries and complementary walking/building masks. KinematicCharacterControllerOutput carries grounding and actual travel. No surgical ray or tool query can reach the walking world. Eye 1.65, walking 4.25 m/s, Shift 6, FOV 70°, pitch ±78°, gravity 9.81, step 0.12, snap 0.14, travel-only bob up to 12 mm.
-- E uses a fixed bank of 2.8 m ray tests. `CameraControlMode` chooses FirstPersonRoam, StationLocked or UiOverlay. CursorOptions locks the focused walking window only. AccumulatedMouseMotion ignores the first nonzero delta after a grab. F9 deliberately bypasses walking. The same key and two fill lights serve all zones.
+- `FirstPersonController` keeps a separate PhysicsWorld. Its KinematicPositionBased capsule has half segment 0.55 and radius 0.35. Rapier move_shape uses a borrowed capsule, only_fixed queries and complementary walking/building masks. KinematicCharacterControllerOutput carries grounding and actual travel. No surgical ray or tool query can reach the walking world. Current standing and crouched values appear in the movement contract above.
+- E uses a fixed bank of 2.8 m ray tests. `CameraControlMode` chooses FirstPersonRoam, StationLocked or UiOverlay. CursorOptions locks the focused walking window only. AccumulatedMouseMotion ignores the first nonzero delta after a grab. F9 deliberately bypasses walking. The permanent light rig above replaces the original room switch.
 - E at a seat admits that person to Diagnose without moving the player. The Diagnose table also takes the next chart. A validated referral releases the operator at the same spot. Walk to OP for surgery. An empty OP table allows practice. Only the assigned treatment bed shows the patient. The third receipt leads to the existing overview.
 - `terminal.rs` shows live funds, rent, heat, progress and the oldest waiting intake. Terminal and day-end upgrades share the once-only investment transaction and owned bits. A live purchase refreshes effects and solids while preserving the player's pose and doors. Supply orders and stash records remain offline.
 
@@ -36,14 +75,14 @@ Office_Root uses the northwest inside corner. Office_PC_Anchor is (6.32, 1.16, 5
 
 Stage 3B can extend InteractableKind at walkin_anchor (−7.64, 0, 4.78) and stock_shelf_anchor (−8.41, 1.30, 8.885). See FUTURE_IDEAS for the deferred dynamic clutter proposal.
 
-## Audit pass 1 and polish
+## Stage 3A.5 audit pass 1 and polish
 
 - Found terminal state leaking over an F9 jump. Restricted rendering to active walking sessions and isolated input behind overlays. Rejected admission to the wrong station after referral.
 - Kept station navigation and tool input blocked for the entire camera blend, hid stale station UI during it and moved final interpolation after input. The first frame using a new station ray now has a propagated pose. Physical monitors clear inactive cases and refresh on return from F9.
 - Used the monitor cart's plinth footprint to separate it from the table. Fitted a low linen box under the drawer travel in the blind west gap. Shifted the movable stool to open the prep approach. Restore a conflicting stool to its previous clear pose when returning to the parked walker.
 - The initial clearance test grazed the shredder with its safety margin. The measured route turns north earlier at Z 7.53. The walking tests exercise actual closed, opening and open shutters, ground contact, table contact, sliding and the exterior fence.
 
-## Verification
+## Stage 3A.5 verification
 
 An isolated debug build on Intel Iris Xe via DX12 captured eight automated views and exited 0. Inspection covered Reception, all three patients through the Office glass, the PC, exterior walls and entrance, both treatment bays and both locked overview lenses. Diagnostic camera positions were scripted. The capture hook was removed. These captures predate final polish.
 

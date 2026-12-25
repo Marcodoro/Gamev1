@@ -2,7 +2,8 @@
 //! coordinates are local to the finished northwest floor corner.
 use super::{
     clinic_architecture::{
-        Batch, CART, ENAMEL, LINEN, OAK, OCHRE, OLIVE, PUTTY, TAPE, TEAL, TILE, TRIM,
+        Batch, CART, ENAMEL, End::*, LINEN, OAK, OCHRE, OLIVE, PUTTY, TAPE, TEAL, TILE, TRIM,
+        WINDOW_TRIM,
     },
     clinic_world as world,
     style::{CHARCOAL, COTTON, DRAPE, MATTE, SLATE, STEEL},
@@ -107,81 +108,42 @@ fn furniture(m: &mut Batch) {
 
 // The floor and flat roof continue the reception slab right up to the facade.
 fn shell(m: &mut Batch) {
-    m.block(vec3(2.1, -0.063, 3.), vec3(4.52, 0.114, 6.32), TRIM);
+    m.block(vec3(2.1, -0.070, 3.), vec3(4.52, 0.100, 6.32), TRIM);
     m.tiles(0., 4.2, 0., 6., 7, 10, TILE);
     m.block(vec3(2.1, 3.06, 3.), vec3(4.52, 0.12, 6.32), PUTTY);
     m.place(Vec3::Z * -0.08, Quat::IDENTITY, |m| {
         m.wall(-0.16, 4.36);
-        m.rail(0., 4.2, 0.08, 3., ENAMEL);
+        m.rail(0., 4.2, 0.08, 3., ENAMEL, [Through, Through]);
     });
     m.place(Vec3::Z * 6.08, Quat::IDENTITY, |m| {
         m.wall(-0.16, 4.36);
-        m.rail(0., 4.2, -0.08, 3., ENAMEL);
+        m.rail(0., 4.2, -0.08, 3., ENAMEL, [Through, Through]);
     });
     let west = Quat::from_rotation_y(-FRAC_PI_2);
     m.place(Vec3::X * 4.28, west, |m| {
         m.wall(0., 3.32);
         m.window(3.32, 5.38);
         m.wall(5.38, 6.);
-        m.rail(0., 6., 0.08, 3., ENAMEL);
+        m.rail(0., 6., 0.08, 3., ENAMEL, [Return, Return]);
     });
     m.place(Vec3::X * DOOR.x, west, |m| {
         let w = world::OBSERVATION;
         let lo = w.min.z - ORIGIN.z;
         let hi = w.max.z - ORIGIN.z;
-        for (start, end) in [(0., lo), (hi, DOOR.z - 0.96), (DOOR.z + 0.96, 6.)] {
-            m.wall(start, end);
-            m.rail(start, end, -0.08, 3., ENAMEL);
-            m.rail(start, end, 0.08, 3., OLIVE);
-        }
+        m.wall(0., lo);
+        m.wall(hi, DOOR.z - 0.96);
+        m.wall(DOOR.z + 0.96, 6.);
         m.portal(DOOR.z, "OFFICE", "EXIT", TEAL);
-        // Lower the dado under the observation window to keep the whole pane clear.
-        let x = (lo + hi) * 0.5;
-        let width = hi - lo;
-        m.block(
-            vec3(x, w.min.y * 0.5, 0.),
-            vec3(width, w.min.y, 0.16),
-            PUTTY,
-        );
-        m.block(
-            vec3(x, (w.max.y + 3.) * 0.5, 0.),
-            vec3(width, 3. - w.max.y, 0.16),
-            PUTTY,
-        );
-        for at in [lo - 0.038, hi + 0.038] {
-            m.block(
-                vec3(at, w.center().y, 0.),
-                vec3(0.076, w.size().y, 0.224),
-                SLATE,
-            );
-        }
-        m.block(
-            vec3(x, w.max.y + 0.04, 0.),
-            vec3(width + 0.152, 0.08, 0.224),
-            SLATE,
-        );
-        m.block(
-            vec3(x, w.min.y - 0.025, 0.),
-            vec3(width + 0.188, 0.05, 0.285),
-            COTTON,
-        );
-        m.block(
-            vec3(x, w.min.y - 0.067, 0.),
-            vec3(width + 0.16, 0.034, 0.235),
-            TRIM,
-        );
-        for (side, paint) in [(-1., ENAMEL), (1., OLIVE)] {
-            m.block(
-                vec3(x, 0.378, side * 0.084),
-                vec3(width, 0.756, 0.008),
-                paint,
-            );
-            m.block(
-                vec3(x, 0.065, side * 0.0925),
-                vec3(width, 0.13, 0.025),
-                TRIM,
-            );
-            m.block(vec3(x, 2.948, side * 0.10), vec3(width, 0.104, 0.04), TRIM);
+        m.glazed_opening(lo, hi, w.min.y, w.max.y, COTTON);
+        // Return the lower chair rail into the observation sill.
+        for (face, paint) in [(-0.08, ENAMEL), (0.08, OLIVE)] {
+            let (left, right) = (lo - WINDOW_TRIM, hi + WINDOW_TRIM);
+            m.rail(0., left, face, 3., paint, [Return, Through]);
+            m.rail(right, DOOR.z - 0.96, face, 3., paint, [Through, Jamb]);
+            m.rail(DOOR.z + 0.96, 6., face, 3., paint, [Jamb, Return]);
+            m.facing(left, right, 0., 0.13, face, 0.036, TRIM);
+            m.facing(left, right, 0.13, w.min.y - 0.068, face, 0.020, paint);
+            m.facing(left, right, 2.896, 3., face, 0.040, TRIM);
         }
     });
     exterior(m);
@@ -200,8 +162,8 @@ fn fittings(m: &mut Batch) {
     ] {
         m.notice(vec3(x, y, 0.07), a);
     }
-    m.block(vec3(2.762, 2.028, 0.077), vec3(0.54, 0.176, 0.014), TEAL);
-    m.stencil(vec3(2.762, 2.028, 0.086), 0.02, "CLINIC", LINEN);
+    m.block(vec3(2.762, 2.028, 0.079), vec3(0.54, 0.176, 0.018), TEAL);
+    m.stencil(vec3(2.762, 2.028, 0.104), 0.02, "CLINIC", LINEN);
     // Return grille above the picture rail on the opposite wall.
     m.place(vec3(2.82, 2.38, 6.), Quat::from_rotation_y(PI), |m| {
         m.block(Vec3::Z * 0.025, vec3(1.24, 0.429, 0.05), SLATE);
@@ -237,11 +199,17 @@ fn exterior(m: &mut Batch) {
             for (y, rise, depth, c) in [
                 (3.055, 0.14, 0.065, TRIM),
                 (2.973, 0.024, 0.023, TAPE),
-                (0.39, 0.78, 0.016, OLIVE),
+                (0.45, 0.66, 0.020, OLIVE),
                 (0.06, 0.12, 0.036, TRIM),
                 (0.80, 0.04, 0.039, TRIM),
             ] {
-                m.block(vec3(0., y, depth * 0.5), vec3(width, rise, depth), c);
+                // The OP cornice owns the concave north-west corner.
+                let inset = if angle == PI { depth } else { 0. };
+                m.block(
+                    vec3(-inset * 0.5, y, depth * 0.5),
+                    vec3(width - inset, rise, depth),
+                    c,
+                );
             }
         });
     }

@@ -5,6 +5,8 @@ mod clinic_hub;
 mod clinic_world;
 mod clinic_architecture;
 mod clinic_fps;
+mod movement;
+mod doctor_body;
 mod hospital_doors;
 mod office_assets;
 mod terminal;
@@ -138,13 +140,13 @@ impl Plugin for OpRoomPlugin {
             .add_systems(Startup, setup)
             .add_systems(PreUpdate, (dev::input, clinic_fps::actions.run_if(dev::unblocked),
                 terminal::input.run_if(dev::unblocked), switch.run_if(dev::unblocked).run_if(clinic_fps::stable), clinic_fps::cursor, fund_build).chain().after(InputSystems))
-            .add_systems(Update, (resize, ui::resize, lighting::sync_room_lighting.before(camera::navigate)))
-            .add_systems(Update, ((clinic_fps::walk, hospital_doors::animate, camera::navigate).chain(),
+            .add_systems(Update, (resize, ui::resize))
+            .add_systems(Update, ((clinic_fps::walk, doctor_body::animate, hospital_doors::animate, lighting::sync_lamp, camera::navigate).chain(),
                 (cases::prepare.run_if(playing).run_if(dev::unblocked), station_patients).chain(),
                 (interact.run_if(clinic_fps::stable), patient::animate, garment::animate, ui::clipboard.run_if(clinic_fps::stable), ui::accounts, ui::update, ui::panels).chain().run_if(playing).run_if(dev::unblocked).run_if(|rig:Res<Rig>|rig.room!=Room3d::ClinicHub),
                 (sync_models, tools::hinge, tools::return_bays, collection::sync, loss::hand).chain().run_if(playing),
                 (fx::sync, fx::seam_view, fx::upload).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
-                lighting::field_shadows, (clinic_world::refresh,clinic_world::sync_props), patient::blink.run_if(playing), (clinic_fps::display,terminal::display).chain(), clinic_hub::day_overview::update, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, clinic_fps::handoff, cache_view)
+                (clinic_world::refresh,clinic_world::sync_props), patient::blink.run_if(playing), (clinic_fps::display,terminal::display).chain(), clinic_hub::day_overview::update, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, clinic_fps::handoff, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
         app.add_systems(Update, ui::fps.run_if(playing));
         if DEV_TEST_TOOLS_ENABLED {
@@ -185,11 +187,10 @@ fn canvas(size: UVec2) -> Image {
 fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Window>, mut images: ResMut<Assets<Image>>,
     mut clusters: ResMut<GlobalClusterSettings>,
     mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
-    // Give each pixel the active room’s short CPU light list.
+    // A small CPU grid bins the fixed pools instead of shading every room per pixel.
     clusters.gpu_clustering = None;
     let rooms = Rooms::spawn(&mut commands);
-    let lights = lighting::RoomLightRig::spawn(&mut commands);
-    commands.insert_resource(lights);
+    lighting::spawn(&mut commands, &rooms);
     let mut cache=style::MeshCache::new(&assets);
     let patient = patient::Kit::new(&mut cache,&mut meshes, &mut materials);
     let fx=fx::Kit::new(&mut cache,&mut meshes,&mut materials,&mut images,&patient);
@@ -200,7 +201,8 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
     let hub=clinic_hub::ClinicState::default();
     clinic_world::spawn(&mut commands,rooms.get(Room3d::ClinicHub).root,&mut meshes,&mut materials);
     office_assets::build(&mut commands,rooms.get(Room3d::ClinicHub).root,&assets,&mut meshes,&mut materials);
-    clinic_fps::spawn(&mut commands);
+    let walker=clinic_fps::spawn(&mut commands);
+    doctor_body::spawn(&mut commands,walker,&mut meshes,&mut materials);
     commands.insert_resource(hub);
     commands.insert_resource(fx);
     commands.insert_resource(patient);
@@ -213,10 +215,10 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
     commands.spawn((
         OpCamera,
         Camera3d::default(),
-        ClusterConfig::Single,
+        ClusterConfig::XYZ { dimensions: UVec3::new(8,5,6), z_config: default(), dynamic_resizing:false },
         bevy::render::view::NoIndirectDrawing,
         ShadowLodOrigin,
-        Camera { order: -1, is_active: false, ..default() },
+        Camera { order: -1, is_active: false, clear_color:ClearColorConfig::Custom(lighting::SKY), ..default() },
         RenderTarget::Image(target.clone().into()),
         Msaa::Off,
         bevy::core_pipeline::prepass::DepthPrepass,
@@ -224,7 +226,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
         Tonemapping::None,
         DebandDither::Disabled,
         ShadowFilteringMethod::Hardware2x2,
-        AmbientLight::default(),
+        lighting::ambient(),
         camera::overview(viewport(window.size()).size()),
     ));
 
@@ -291,7 +293,7 @@ fn cache_view(
     screens: Query<(), (Changed<displays::Screen>, With<Mesh3d>)>,
     dirty: Query<(), (
         Or<(With<scene::Highlight>, With<tools::Model>, With<tools::DrawerModel>, With<scene::Table>,
-            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>, With<loss::Glove>, With<fx::Seated>, With<tools::ReturnBay>, With<hospital_doors::Panel>, With<clinic_world::ClinicPropAnchor>)>,
+            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>, With<loss::Glove>, With<fx::Seated>, With<tools::ReturnBay>, With<hospital_doors::Panel>, With<clinic_world::ClinicPropAnchor>,Or<(With<doctor_body::DoctorPart>,With<doctor_body::DoctorBodyRig>,With<lighting::LampBounce>)>)>,
         Or<(Changed<Transform>, Changed<Visibility>, Changed<MeshMaterial3d<StandardMaterial>>, Changed<fx::Layer>)>,
     )>,
     mut resized: MessageReader<WindowResized>,

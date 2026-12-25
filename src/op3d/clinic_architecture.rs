@@ -26,8 +26,22 @@ pub(super) const LINEN: Color = Color::srgb_u8(212, 204, 182);
 pub(super) const CLAY: Color = Color::srgb_u8(138, 68, 59);
 use style::{CHARCOAL, COTTON, DRAPE, SLATE, STEEL};
 
+// Through bands own the corner. A perpendicular Return stops at their
+// face. Lower courses stop short of the portal casing, cornices continue.
+#[derive(Clone, Copy)]
+pub(super) enum End {
+    Through,
+    Return,
+    Jamb,
+}
+use End::*;
+const JAMB_WIDTH: f32 = 0.088;
+pub(super) const WINDOW_TRIM: f32 = 0.064;
+
 #[derive(Default)]
 pub(super) struct Batch {
+    #[cfg(test)]
+    faces: Vec<[Vec3; 4]>,
     surface: Surface,
     origin: Vec3,
     rotation: Quat,
@@ -42,8 +56,10 @@ impl Batch {
         (self.origin, self.rotation) = prev;
     }
 
-    fn quad(&mut self, corners: [Vec3; 4], color: Color) {
+    pub(super) fn quad(&mut self, corners: [Vec3; 4], color: Color) {
         let [a, b, c, d] = corners.map(|p| self.origin + self.rotation * p);
+        #[cfg(test)]
+        self.faces.push([a, b, c, d]);
         let rgb = color.to_linear();
         let tint = [rgb.red, rgb.green, rgb.blue, rgb.alpha];
         self.surface.patch(1, 1, |u, v| {
@@ -167,15 +183,58 @@ impl Batch {
         }
     }
 
+    // Inspect the exact quads emitted by the builders before triangulation.
+    // Opposite-facing butt joints and edges shared by adjacent bands are legal.
+    #[cfg(test)]
+    pub(super) fn assert_separated(&self) {
+        const EPS: f32 = 1e-5;
+        let patches: Vec<_> = self
+            .faces
+            .iter()
+            .map(|&face| {
+                let [a, b, _, d] = face;
+                let n = (b - a).cross(d - a).normalize();
+                let lo = face.into_iter().fold(a, Vec3::min);
+                let hi = face.into_iter().fold(a, Vec3::max);
+                (n, lo, hi)
+            })
+            .collect();
+        for (i, &(n, lo, hi)) in patches.iter().enumerate() {
+            let axis = if n.x.abs() > 0.99 {
+                0
+            } else if n.y.abs() > 0.99 {
+                1
+            } else {
+                2
+            };
+            for &(other, p, q) in &patches[..i] {
+                if n.dot(other) < 1. - EPS {
+                    continue;
+                }
+                let overlap = hi.min(q) - lo.max(p);
+                if overlap[(axis + 1) % 3] > EPS && overlap[(axis + 2) % 3] > EPS {
+                    assert!(
+                        (lo[axis] - p[axis]).abs() >= 0.015 - EPS,
+                        "overlapping finishes {lo}..{hi} and {p}..{q}"
+                    );
+                }
+            }
+        }
+    }
+
     pub(super) fn finish(self, meshes: &mut Assets<Mesh>) -> Mesh3d {
-        Mesh3d(meshes.add(self.surface.finish()))
+        Mesh3d(meshes.add(self.into_mesh()))
+    }
+
+    pub(super) fn into_mesh(self) -> Mesh {
+        self.surface.finish()
     }
 
     fn shell(&mut self) {
         // Building slab, room lids and lowered operating-room soffit.
         self.block(
-            vec3(-3.355, -0.063, 3.137),
-            vec3(12.01, 0.114, 12.366),
+            vec3(-3.355, -0.070, 3.137),
+            vec3(12.01, 0.100, 12.366),
             TRIM,
         );
         self.block(vec3(-3.355, 3.06, 3.137), vec3(12.01, 0.12, 12.366), PUTTY);
@@ -192,14 +251,14 @@ impl Batch {
         self.block(vec3(-3.275, 1.5, -2.966), vec3(11.85, 3., 0.16), PUTTY);
         self.block(vec3(2.73, 1.5, -0.023), vec3(0.16, 3., 6.046), PUTTY);
         self.block(vec3(2.73, 3.06, -0.023), vec3(0.16, 0.12, 6.046), PUTTY);
-        self.block(vec3(2.73, -0.063, -0.023), vec3(0.16, 0.114, 6.046), TRIM);
+        self.block(vec3(2.73, -0.07, -0.023), vec3(0.16, 0.100, 6.046), TRIM);
         self.block(vec3(-9.10, 1.5, 0.057), vec3(0.20, 3., 5.886), PUTTY);
         self.block(vec3(-2.5081, 1.5, 0.057), vec3(0.1838, 3., 5.886), PUTTY);
         self.place(Vec3::X * -9.28, Quat::from_rotation_y(FRAC_PI_2), |m| {
             m.wall(-9.32, -8.48);
             m.window(-8.48, -6.46);
             m.wall(-6.46, 3.046);
-            m.rail(-9.16, -3.16, 0.08, 3., OLIVE);
+            m.rail(-9.16, -3.16, 0.08, 3., OLIVE, [Return, Return]);
         });
 
         self.place(Vec3::Z * 9.24, Quat::IDENTITY, |m| {
@@ -210,8 +269,8 @@ impl Batch {
             m.wall(-1.64, -0.80);
             m.window(-0.80, 1.95);
             m.wall(1.95, 2.65);
-            m.rail(-9.2, -3.56, -0.08, 3., OLIVE);
-            m.rail(-1.64, 2.65, -0.08, 3., OLIVE);
+            m.rail(-9.2, -3.56, -0.08, 3., OLIVE, [Through, Jamb]);
+            m.rail(-1.64, 2.65, -0.08, 3., OLIVE, [Jamb, Through]);
         });
 
         self.place(Vec3::Z * 3.08, Quat::IDENTITY, |m| {
@@ -220,28 +279,26 @@ impl Batch {
             m.wall(0.96, 2.65);
             m.portal(-5.8, "DIAGNOSE", "EXIT", TEAL);
             m.portal(0., "OP", "EXIT", CLAY);
-            for (lo, hi) in [(-9.2, -6.76), (-4.84, -0.96), (0.96, 2.65)] {
-                m.rail(lo, hi, 0.08, 3., OLIVE);
-            }
-            for (lo, hi) in [(-9., -6.76), (-4.84, -2.6)] {
-                m.rail(lo, hi, -0.08, 3., ENAMEL);
-            }
-            for (lo, hi) in [(-2.4162, -0.96), (0.96, 2.65)] {
-                m.rail(lo, hi, -0.08, 2.537, ENAMEL);
+            m.rail(-9.2, -6.76, 0.08, 3., OLIVE, [Through, Jamb]);
+            m.rail(-4.84, -0.96, 0.08, 3., OLIVE, [Jamb, Jamb]);
+            m.rail(0.96, 2.65, 0.08, 3., OLIVE, [Jamb, Through]);
+            for (lo, center, hi, h) in [(-9., -5.8, -2.6, 3.), (-2.4162, 0., 2.65, 2.537)] {
+                m.rail(lo, center - 0.96, -0.08, h, ENAMEL, [Through, Jamb]);
+                m.rail(center + 0.96, hi, -0.08, h, ENAMEL, [Jamb, Through]);
             }
         });
 
         // Return each room's dado and base rail around the rear three walls.
         for (lo, hi, ceiling) in [(-9., -2.60, 3.), (-2.4162, 2.65, 2.537)] {
             self.place(Vec3::Z * -2.966, Quat::IDENTITY, |m| {
-                m.rail(lo, hi, 0.08, ceiling, ENAMEL);
+                m.rail(lo, hi, 0.08, ceiling, ENAMEL, [Through, Through]);
             });
             for (x, sign) in [(lo, 1.), (hi, -1.)] {
                 self.place(
                     Vec3::X * (x - 0.08 * sign),
                     Quat::from_rotation_y(FRAC_PI_2),
                     |m| {
-                        m.rail(-3., 2.886, 0.08 * sign, ceiling, ENAMEL);
+                        m.rail(-3., 2.886, 0.08 * sign, ceiling, ENAMEL, [Return, Return]);
                     },
                 );
             }
@@ -286,59 +343,113 @@ impl Batch {
         );
     }
 
-    pub(super) fn rail(&mut self, lo: f32, hi: f32, face: f32, h: f32, color: Color) {
-        for (y, rise, depth, c) in [
-            (0.53, 1.06, 0.008, color),
-            (0.065, 0.13, 0.025, TRIM),
-            (1.05, 0.065, 0.023, SLATE),
-            (1.103, 0.018, 0.012, TAPE),
-            (h - 0.052, 0.104, 0.04, TRIM),
+    // Side-by-side courses, never stacked coplanar sheets.
+    pub(super) fn rail(
+        &mut self,
+        lo: f32,
+        hi: f32,
+        face: f32,
+        h: f32,
+        color: Color,
+        ends: [End; 2],
+    ) {
+        for (bottom, top, depth, c) in [
+            (0., 0.13, 0.036, TRIM),
+            (0.13, 1.0175, 0.020, color),
+            (1.0175, 1.0825, 0.036, SLATE),
+            (1.094, 1.112, 0.020, TAPE),
+            (h - 0.104, h, 0.040, TRIM),
         ] {
-            self.block(
-                vec3((lo + hi) * 0.5, y, face + face.signum() * depth * 0.5),
-                vec3(hi - lo, rise, depth),
-                c,
-            );
+            let [l, r] = ends.map(|end| match end {
+                Return => depth,
+                Jamb if top < 2.30 => JAMB_WIDTH,
+                _ => 0.,
+            });
+            self.facing(lo + l, hi - r, bottom, top, face, depth, c);
         }
     }
 
+    // The solid cutout owns the entire reveal. Finish pieces start on the
+    // wall face and project outward. Their backs never cross the opening.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn facing(
+        &mut self,
+        lo: f32,
+        hi: f32,
+        bottom: f32,
+        top: f32,
+        face: f32,
+        depth: f32,
+        c: Color,
+    ) {
+        self.block(
+            vec3(
+                (lo + hi) * 0.5,
+                (bottom + top) * 0.5,
+                face + face.signum() * depth * 0.5,
+            ),
+            vec3(hi - lo, top - bottom, depth),
+            c,
+        );
+    }
+
     pub(super) fn window(&mut self, lo: f32, hi: f32) {
+        self.glazed_opening(lo, hi, 1.20, 2.28, TRIM);
+    }
+    pub(super) fn glazed_opening(&mut self, lo: f32, hi: f32, bottom: f32, top: f32, sill: Color) {
         let x = (lo + hi) * 0.5;
-        let w = hi - lo;
-        self.block(vec3(x, 0.60, 0.), vec3(w, 1.20, 0.16), PUTTY);
-        self.block(vec3(x, 2.64, 0.), vec3(w, 0.72, 0.16), PUTTY);
-        for at in [lo - 0.032, hi + 0.032] {
-            self.block(vec3(at, 1.74, 0.), vec3(0.064, 1.08, 0.207), SLATE);
+        let width = hi - lo;
+        self.block(vec3(x, bottom * 0.5, 0.), vec3(width, bottom, 0.16), PUTTY);
+        self.block(
+            vec3(x, (top + 3.) * 0.5, 0.),
+            vec3(width, 3. - top, 0.16),
+            PUTTY,
+        );
+        let (left, right) = (lo - WINDOW_TRIM, hi + WINDOW_TRIM);
+        for face in [-0.08, 0.08] {
+            self.facing(left, lo, bottom, top, face, 0.026, SLATE);
+            self.facing(hi, right, bottom, top, face, 0.026, SLATE);
+            self.facing(left, right, top, top + 0.078, face, 0.026, SLATE);
+            self.facing(left, right, bottom - 0.046, bottom, face, 0.036, sill);
+            self.facing(
+                left,
+                right,
+                bottom - 0.068,
+                bottom - 0.046,
+                face,
+                0.036,
+                TAPE,
+            );
         }
-        self.block(vec3(x, 2.319, 0.), vec3(w + 0.128, 0.078, 0.208), SLATE);
-        self.block(vec3(x, 1.166, 0.), vec3(w + 0.156, 0.068, 0.236), TRIM);
-        self.block(vec3(x, 1.147, 0.12), vec3(w + 0.112, 0.019, 0.012), TAPE);
     }
 
     pub(super) fn portal(&mut self, x: f32, front: &str, back: &str, band: Color) {
         self.block(vec3(x, 2.65, 0.), vec3(1.92, 0.70, 0.16), PUTTY);
-        self.block(vec3(x, -0.003, 0.), vec3(1.92, 0.006, 0.16), STEEL);
-        for s in [-1., 1.] {
-            self.block(vec3(x + s * 1.004, 1.15, 0.), vec3(0.088, 2.3, 0.24), SLATE);
-            self.block(
-                vec3(x + s * 1.004, 0.126, 0.),
-                vec3(0.088, 0.252, 0.252),
-                STEEL,
-            );
+        self.block(vec3(x, -0.01, 0.), vec3(1.92, 0.02, 0.16), STEEL);
+        for face in [-0.08, 0.08] {
+            for lo in [x - 0.96 - JAMB_WIDTH, x + 0.96] {
+                self.facing(lo, lo + JAMB_WIDTH, 0., 0.252, face, 0.046, STEEL);
+                self.facing(lo, lo + JAMB_WIDTH, 0.252, 2.30, face, 0.040, SLATE);
+            }
+            for (y, top, c) in [
+                (2.30, 2.329, SLATE),
+                (2.329, 2.361, band),
+                (2.361, 2.39, SLATE),
+            ] {
+                self.facing(x - 1.048, x + 1.048, y, top, face, 0.040, c);
+            }
         }
-        self.block(vec3(x, 2.345, 0.), vec3(2.096, 0.09, 0.24), SLATE);
-        self.block(vec3(x, 2.345, 0.), vec3(1.96, 0.032, 0.244), band);
         self.place(vec3(x, 2.629, 0.08), Quat::IDENTITY, |m| {
             m.block(Vec3::Z * 0.018, vec3(1.34, 0.353, 0.036), TRIM);
-            m.block(vec3(-0.48, 0., 0.042), vec3(0.313, 0.30, 0.012), band);
-            m.cross(vec3(-0.48, 0., 0.053), 0.206, LINEN);
+            m.block(vec3(-0.48, 0., 0.046), vec3(0.313, 0.30, 0.020), band);
+            m.cross(vec3(-0.48, 0., 0.071), 0.206, LINEN);
             let size = (0.90 / (front.len() * 4).saturating_sub(1) as f32).min(0.039);
-            m.stencil(vec3(0.151, 0., 0.038), size, front, COTTON);
+            m.stencil(vec3(0.151, 0., 0.052), size, front, COTTON);
         });
         // The reverse sign sits on the lintel to clear the lowered OP ceiling.
         self.place(vec3(x, 2.395, -0.132), Quat::from_rotation_y(PI), |m| {
             m.block(Vec3::ZERO, vec3(0.944, 0.185, 0.024), TRIM);
-            m.stencil(Vec3::Z * 0.014, 0.028, back, LINEN);
+            m.stencil(Vec3::Z * 0.028, 0.028, back, LINEN);
         });
     }
 
@@ -427,8 +538,8 @@ impl Batch {
         }
         for x in [-4.54, 1.26] {
             self.block(vec3(x, 1.406, 3.185), vec3(0.183, 0.285, 0.05), TRIM);
-            self.block(vec3(x, 1.464, 3.214), vec3(0.14, 0.099, 0.009), ENAMEL);
-            self.block(vec3(x, 1.356, 3.214), vec3(0.118, 0.054, 0.009), CART);
+            self.block(vec3(x, 1.464, 3.220), vec3(0.14, 0.099, 0.020), ENAMEL);
+            self.block(vec3(x, 1.356, 3.220), vec3(0.118, 0.054, 0.020), CART);
         }
     }
 
@@ -483,7 +594,7 @@ impl Batch {
                 ] {
                     m.notice(vec3(x, 0., 0.042), a);
                 }
-                m.stencil(vec3(0., 0.411, 0.004), 0.027, "RECEPTION", TRIM);
+                m.stencil(vec3(0., 0.411, 0.016), 0.027, "RECEPTION", TRIM);
             },
         );
         // A stopped analogue clock. Its hands never quite agree.
@@ -652,9 +763,9 @@ impl Batch {
                     m.block(vec3(x, 0.507, -0.034), vec3(0.058, 0.034, 0.088), STEEL);
                 }
                 m.block(Vec3::ZERO, vec3(0.984, 0.411, 0.043), TRIM);
-                m.block(Vec3::Z * 0.024, vec3(0.917, 0.354, 0.006), LINEN);
-                m.stencil(vec3(0., 0.03, 0.029), 0.025, "RENT DUE", CLAY);
-                m.block(vec3(0., -0.087, 0.03), vec3(0.771, 0.021, 0.006), CLAY);
+                m.block(Vec3::Z * 0.030, vec3(0.917, 0.354, 0.017), LINEN);
+                m.stencil(vec3(0., 0.03, 0.055), 0.025, "RENT DUE", CLAY);
+                m.block(vec3(0., -0.087, 0.047), vec3(0.771, 0.021, 0.017), CLAY);
             },
         );
     }
@@ -802,6 +913,74 @@ pub(super) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn window_reveals_have_one_owner_and_clear_the_pane() {
+        for b in world::WINDOWS {
+            let w = b.size().x.max(b.size().z);
+            let mut m = Batch::default();
+            m.wall(-1., 0.);
+            m.glazed_opening(0., w, b.min.y, b.max.y, TRIM);
+            m.wall(w, w + 1.);
+            m.assert_separated();
+            // Cast down the wall centreline. Only one reveal per edge may span the wall depth.
+            for (axis, edge) in [(0, 0.), (0, w), (1, b.min.y), (1, b.max.y)] {
+                let hits = m
+                    .faces
+                    .iter()
+                    .filter(|face| {
+                        let lo = face
+                            .iter()
+                            .fold(Vec3::splat(f32::INFINITY), |v, &p| v.min(p));
+                        let hi = face
+                            .iter()
+                            .fold(Vec3::splat(f32::NEG_INFINITY), |v, &p| v.max(p));
+                        let mid = if axis == 0 { b.center().y } else { w * 0.5 };
+                        (lo[axis] - edge).abs() < 1e-5
+                            && (hi[axis] - edge).abs() < 1e-5
+                            && lo[1 - axis] < mid
+                            && hi[1 - axis] > mid
+                            && lo.z < 0.
+                            && hi.z > 0.
+                    })
+                    .count();
+                assert_eq!(hits, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn frames_and_returning_courses_have_no_duplicate_finish_faces() {
+        let mut m = Batch::default();
+        m.wall(-3., -0.96);
+        m.wall(0.96, 3.);
+        m.portal(0., "OP", "EXIT", CLAY);
+        m.rail(-3., -0.96, 0.08, 3., OLIVE, [Through, Jamb]);
+        m.rail(0.96, 3., 0.08, 3., OLIVE, [Jamb, Through]);
+        m.place(Vec3::X * (-3.08), Quat::from_rotation_y(FRAC_PI_2), |m| {
+            m.rail(-3., -0.08, 0.08, 3., OLIVE, [Return, Return]);
+        });
+        m.assert_separated();
+    }
+
+    #[test]
+    fn clinic_tile_bed_and_apron_clear_their_walking_surfaces() {
+        let mut m = Batch::default();
+        m.shell();
+        yard::build(&mut m);
+        let mut slabs = 0;
+        for face in &m.faces {
+            let [a, b, _, d] = *face;
+            if (b - a).cross(d - a).y > 1e-5
+                && a.y < -1e-5
+                && face.iter().all(|p| (p.y - a.y).abs() < 1e-5)
+            {
+                assert!(a.y <= -0.015, "interfering floor at {a}");
+                slabs += 1;
+            }
+        }
+        assert!(slabs >= 3);
+    }
+
     #[test]
     fn fitted_props_stay_inside_their_world_envelopes() {
         for spec in crate::economy::UPGRADES {

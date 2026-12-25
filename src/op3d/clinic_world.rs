@@ -166,8 +166,10 @@ impl ClinicPropAnchor {
     }
 }
 
-// Physics layers stay local to walking. Instruments live in separate Rapier
-// worlds and station picking is analytic, never a query against this walker.
+// SCALABILITY (Future Physics Carry & Co-Op): Interaction layers 1 (building)
+// and 2 (walker) are reciprocal. Reserve group 3 for future cart contact. Push
+// by a bounded impulse outside KCC slide resolution. Held items ignore their
+// carrier. Station picking is analytic and uses separate instrument worlds.
 use super::hospital_doors::{self as doors, HospitalDoors};
 use bevy_rapier3d::rapier::prelude::{
     ColliderHandle, Group, InteractionGroups, InteractionTestMode,
@@ -180,6 +182,7 @@ pub(super) struct ClinicSpace {
     pub world: PhysicsWorld,
     pub player: RigidBodyHandle,
     pub owned: OwnedUpgrades,
+    pub capsule: ColliderHandle,
     shutters: [[ColliderHandle; doors::PANELS]; doors::COUNT],
     stools: [ColliderHandle; 2],
 }
@@ -200,10 +203,16 @@ impl ClinicSpace {
                 None,
             )
         };
-        for b in walls().chain(FENCE).chain([YARD]).chain(fixtures(owned)) {
+        // One exact horizontal support plane through the whole fenced yard.
+        // Tangential capsule casts against a very large cuboid accumulate
+        // small spurious contact normals at speed. A half-space has one normal.
+        let floor = bevy_rapier3d::rapier::parry::shape::SharedShape::halfspace(Vec3::Y);
+        // Keep the fence as the four finite lateral bounds.
+        for b in walls().chain(FENCE).chain(fixtures(owned)) {
             insert(b);
         }
         let shutters = doors::PORTALS.map(|d| std::array::from_fn(|i| insert(d.panel(i, 0.))));
+        world.insert_collider(ColliderBuilder::new(floor).collision_groups(BUILDING), None);
         let stools = [Vec3::ZERO, EXAM].map(|offset| {
             let p = offset + super::layout::STOOL;
             world.insert_collider(
@@ -213,16 +222,15 @@ impl ClinicSpace {
                 None,
             )
         });
-        let player = world
-            .insert(
-                RigidBodyBuilder::new(kind.into()).translation(position),
-                ColliderBuilder::new(capsule.raw.clone()).collision_groups(WALKER),
-            )
-            .0;
+        let (player, capsule) = world.insert(
+            RigidBodyBuilder::new(kind.into()).translation(position),
+            ColliderBuilder::new(capsule.raw.clone()).collision_groups(WALKER),
+        );
         world.step();
         Self {
             world,
             player,
+            capsule,
             owned,
             shutters,
             stools,

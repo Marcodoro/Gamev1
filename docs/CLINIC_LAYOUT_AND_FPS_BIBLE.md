@@ -1,6 +1,6 @@
 # Minor Complications · Clinic layout and first-person contract · Stage 3A.5
 
-Read the [art bible](LOW_POLY_ART_BIBLE.md), [style contract](STYLE_CONTRACT.md), [UI principles](UI_DESIGN_PRINCIPLES.md), [Blender handoff](BLENDER_ASSET_HANDOFF.md) and [verification record](FPS_CLINIC_PROGRESS.md). This plan supersedes the earlier single-room cutaway and compact replica table.
+Read the [movement and camera bible](MOVEMENT_AND_CAMERA_BIBLE.md), [art bible](LOW_POLY_ART_BIBLE.md), [style contract](STYLE_CONTRACT.md), [UI principles](UI_DESIGN_PRINCIPLES.md), [Blender handoff](BLENDER_ASSET_HANDOFF.md) and [verification record](FPS_CLINIC_PROGRESS.md). This plan supersedes the earlier single-room cutaway and compact replica table.
 
 ## One building, one camera
 
@@ -31,7 +31,7 @@ Openings are 1.92 wide by 2.30 high, with 0.16 thick walls. Retain at least 1.6 
 - The clipboard validates the referral. Signing releases the view at the same Diagnose station. Walk through the hall to OP. A chart awaiting diagnosis must not start surgery. E at the real OP table without an admission permits practice.
 - Keep OP in the original metric frame. The imported surgical table, lamps, cart, prep, wall viewer, instruments and all surgical physics stay at their real positions. The building supplies the architectural shell. Shift the Exam root once by (−5.80, 0, −1.136), translate its lens into world space and subtract that same offset from station rays. Preserve local sockets and tools.
 - Keep one active 3D camera. Its fixed overviews must fit inside the shell and see all work surfaces. Ease lens and pose into and out of treatment, freeze picking during handoff, and retain the parked walking body. Reports return to the same bay. Only a new session or day starts at Reception. F9 is the deliberate developer bypass.
-- Use isolated Rapier worlds for the capsule and instruments. The 1.80 m kinematic capsule has radius 0.35, eye height 1.65, gravity, snap, autostep and slide. Walk at 4.25 m/s or Shift at 6.0. Use a 70° lens, pitch ±78° and travel-only bob. Station rays only consider the fixed active work surfaces and tools.
+- Use isolated Rapier worlds for the capsule and instruments. The 1.80 m kinematic capsule has radius 0.35, eye height 1.65, gravity, snap, autostep and slide. Walk at 4.25 m/s or Shift at 6.0. Hold Ctrl or C for the foot-anchored 1.20 m capsule and 1.05 m eye. Space hops 0.24 m. Use a 70–74° lens, pitch ±78° and travel-only bob. Station rays only consider the fixed active work surfaces and tools.
 - Lock and hide the cursor only in focused FirstPersonRoam. Ignore the first nonzero delta after a grab. StationLocked and UiOverlay restore the mouse. Lost focus, F9, ledger, terminal, pause, day overview and shutdown must suppress walking and look. The 2.8 m centre ray stops at walls, glass and portals. Keep the dot and prompts exclusive to roaming.
 
 ## Fixtures, materials and extension points
