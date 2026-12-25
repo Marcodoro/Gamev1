@@ -352,6 +352,8 @@ fn pose(state: &PlayerMovementState, yaw: Quat) -> [Transform; PARTS] {
 
 pub(super) fn animate(
     view: Res<LocalView>,
+    carry: Option<ResMut<super::carry::CarryState>>,
+    socket: Single<&Transform, (With<CarrySocket>, Without<DoctorPart>)>,
     player: Single<(&PlayerMovementState, &Transform)>,
     mut rig: Single<&mut Visibility, With<DoctorBodyRig>>,
     mut parts: Query<(&DoctorPart, &mut Transform), Without<PlayerMovementState>>,
@@ -362,7 +364,25 @@ pub(super) fn animate(
     }
     rig.set_if_neq(Visibility::Inherited);
     let (state, transform) = *player;
-    let poses = pose(state, transform.rotation);
+    let mut poses = pose(state, transform.rotation);
+    if let Some(mut hand) = carry {
+        // Compute from current locals before PostUpdate transform propagation.
+        // Prepare the raised socket even on the first frame of a pickup.
+        for (i, side) in [(1, -1.), (6, 1.)] {
+            let shoulder = poses[i].translation;
+            let upper = Quat::from_rotation_z(side * 0.075) * Quat::from_rotation_x(0.90);
+            let elbow = shoulder + upper * Vec3::NEG_Y * 0.296;
+            let forearm =
+                Transform::from_translation(elbow).with_rotation(Quat::from_rotation_x(1.61));
+            if side > 0. {
+                hand.grip = transform.transform_point(forearm.transform_point(socket.translation));
+            }
+            if hand.carrying() {
+                poses[i].rotation = upper;
+                poses[i + 1] = forearm;
+            }
+        }
+    }
     for (part, mut local) in &mut parts {
         local.set_if_neq(poses[part.0]);
     }

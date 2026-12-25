@@ -1,4 +1,4 @@
-# Office handoff · Minor Complications · Stage 3A.5
+# Office handoff · Minor Complications · Stage 3B.1
 
 Deliver one binary glTF scene at `assets/models/office.glb`. Use the first scene (index 0). The game places the root once. Model the Office in **local coordinates**. Do not bake the hospital translation into the file.
 
@@ -16,10 +16,19 @@ Build 0.16 m walls and 0.12 m floor and roof. Finish both faces of the walls, re
 | Opening | Local cut | World cut | Width × height |
 |---|---|---|---|
 | West hospital door | X −0.16…0, Z 3.53…5.45, Y 0…2.30 | X 2.65…2.81, Z 6.69…8.61 | 1.92 × 2.30 |
+| **South staff door** | **X 1.14…3.06, Z 6.00…6.16, Y 0…2.30** | **X 3.95…5.87, Z 9.16…9.32, Y 0…2.30** | **1.92 × 2.30** |
 | West observation | X −0.16…0, Z 0.44…2.98, Y 0.84…2.14 | X 2.65…2.81, Z 3.60…6.14 | 2.54 × 1.30 |
 | East yard window | X 4.20…4.36, Z 3.32…5.38, Y 1.20…2.28 | X 7.01…7.17, Z 6.48…8.54 | 2.06 × 1.08 |
 
 Leave the moving door leaves, glazing and physics to Rust. The leaves telescope into 0.50 m pockets on each side inside the west wall. Avoid trim across the threshold. Stand just inside the west pane at local (0.8, 1.65, 1.94) and look west. All three waiting heads should be visible. Avoid opaque decals and deep mullions.
+
+## Second door · required change for Stage 3B
+
+Cut the **south (+Z) wall** all the way through. Keep the existing west door and both windows. The new opening has its bottom centre at local (2.10, 0, 6.08). Name the reference empty `Office_SecretDoor_Opening` and leave it unscaled. A legacy solid south wall would hide a working doorway. Re-export older models before use.
+
+The Office owns this wall and both header faces. Fit a matte STAFF ONLY plaque facing −Z into the Office and OFFICE facing +Z into storage. Keep 0.50 m clear inside the wall to either side for the sliding panels (local X 0.64…1.14 and 3.06…3.56). Interrupt the baseboard and trim at each jamb. Omit the old south exterior plinth, drain and vent across this wall. No glass, baked door leaves, colliders or floor lip in the opening. Leave the north corkboard in place.
+
+Rust owns the storage room beyond local Z 6.16, its racks, light, moving doors, interaction and collision. Keep the Office export envelope unchanged. Check the aisle straight south at local X 2.10 through both faces and confirm the west observation sightline after export.
 
 ## Optional reference empties
 
@@ -29,6 +38,7 @@ Leave the moving door leaves, glazing and physics to Rust. The leaves telescope 
 | Office_PC_Anchor | 3.51, 1.16, 1.94 | 6.32, 1.16, 5.10 |
 | Office_Desk | 3.55, 0, 1.94 | 6.36, 0, 5.10 |
 | Office_Door_Anchor | −0.08, 0, 4.49 | 2.73, 0, 7.65 |
+| Office_SecretDoor_Opening | 2.10, 0, 6.08 | 4.91, 0, 9.24 |
 | Office_Window_Opening | −0.08, 1.49, 1.71 | 2.73, 1.49, 4.87 |
 
 Face the monitor toward −X. Keep the desk body inside local X 2.96…4.14, Z 0.94…2.94, top Y 0.80. Keep the seat inside X 2.01…2.81, Z 1.59…2.29, height 1.02. Keep the route between the west door, glass and chair open. No new blocking furniture without matching bounds in `clinic_world.rs`.

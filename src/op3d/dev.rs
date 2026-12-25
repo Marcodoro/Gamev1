@@ -2,6 +2,7 @@
 //! below can change the career parked behind a test case.
 use super::{
     AMBER, CHARCOAL, Clinic, Mode, Rig, Room3d, Rooms, Station, TEAL, Workspace,
+    carry::DevAction,
     cases::{self, CaseDef, REGISTRY},
     patients::PATIENTS,
     procedure::Phase,
@@ -28,7 +29,13 @@ const ROWS: usize = if PATIENTS.len() > REGISTRY.len() {
     REGISTRY.len()
 };
 const ACTIONS: f32 = TOP + ROW * ROWS as f32 + 8.;
-const TRACK: f32 = ACTIONS + 126.;
+const DELIVERY: f32 = ACTIONS + 80.;
+const CARRY_ACTIONS: &[(DevAction, &str)] = &[
+    (DevAction::SpawnSed, "SPAWN SED-X CRATE OUTSIDE"),
+    (DevAction::SpawnCoag, "SPAWN COAG-V CRATE OUTSIDE"),
+    (DevAction::ToggleShelves, "TOGGLE SECRET SHELVES"),
+];
+const TRACK: f32 = DELIVERY + 86.;
 const HEIGHT: f32 = TRACK + 32.;
 const INK: Color = Color::srgb_u8(232, 230, 220);
 const CONTROL: Color = Color::srgb_u8(40, 54, 55);
@@ -65,6 +72,7 @@ impl DevTuneSettings {
 
 #[derive(Resource, Default)]
 pub(super) struct Panel {
+    pub(super) carry_request: Option<DevAction>,
     open: bool,
     consumed: bool,
     hover: Option<Action>,
@@ -85,6 +93,7 @@ pub(super) enum Action {
     FundClinic,
     Revive,
     ResetOverdue,
+    Carry(usize),
     Reset,
     Slider,
     Readout,
@@ -112,7 +121,11 @@ impl Action {
             Self::FundClinic => (GAP + 156., ACTIONS + 40., 160., ROW),
             Self::Revive => (GAP + 324., ACTIONS + 40., 240., ROW),
             Self::ResetOverdue => (GAP + 572., ACTIONS + 40., w - 572., ROW),
-            Self::Readout => (GAP, ACTIONS + 80., w, ROW),
+            Self::Carry(i) => {
+                let pitch = (w + 8.) / CARRY_ACTIONS.len() as f32;
+                (GAP + pitch * i as f32, DELIVERY, pitch - 8., ROW)
+            }
+            Self::Readout => (GAP, DELIVERY + 40., w, ROW),
             Self::Slider => (GAP, TRACK - 10., w, 24.),
             Self::Fill => (GAP, TRACK - 3., w, 10.),
         };
@@ -150,6 +163,7 @@ impl Action {
             Self::Slider,
         ]
         .into_iter()
+        .chain((0..CARRY_ACTIONS.len()).map(Self::Carry))
         .find(|a| a.rect().contains(point))
     }
 }
@@ -241,6 +255,9 @@ pub(super) fn spawn(commands: &mut Commands, parent: Entity) {
     row(Action::FundClinic, format!("+${TEST_CREDIT} CLINIC"));
     row(Action::Revive, "CLEAR SUSPICION / REVIVE".into());
     row(Action::ResetOverdue, "RESET OVERDUE".into());
+    for (i, &(_, label)) in CARRY_ACTIONS.iter().enumerate() {
+        row(Action::Carry(i), label.into());
+    }
     row(Action::Readout, String::with_capacity(48));
     row(Action::Slider, String::new());
     row(Action::Fill, String::new());
@@ -436,6 +453,7 @@ pub(super) fn input(
                     let live = panel.parked.as_deref_mut().unwrap_or(&mut work);
                     adjust_clinic(action, live, &mut clinic.game, &mut hub);
                 }
+                Action::Carry(i) => panel.carry_request = Some(CARRY_ACTIONS[i].0),
                 Action::Close => {
                     panel.open = false;
                     panel.consumed = true;
@@ -630,6 +648,13 @@ mod tests {
         };
         toggle(&mut app);
         assert!(app.world().resource::<Panel>().open);
+        for (i, &(request, _)) in CARRY_ACTIONS.iter().enumerate() {
+            click(&mut app, Action::Carry(i));
+            let mut panel = app.world_mut().resource_mut::<Panel>();
+            assert_eq!(panel.carry_request.take(), Some(request));
+            assert!(panel.open && panel.parked.is_none());
+            assert_eq!(panel.funds, 0);
+        }
         click(&mut app, Action::Credit);
         let row = REGISTRY
             .iter()

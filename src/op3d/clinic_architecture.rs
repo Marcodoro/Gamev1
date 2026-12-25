@@ -1,5 +1,7 @@
 //! Startup-only architectural batches. The same solid bounds feed Rapier and
 //! the joinery. All details are baked into flat vertex-coloured geometry.
+#[path = "clinic_storage.rs"]
+mod storage;
 #[path = "clinic_yard.rs"]
 mod yard;
 
@@ -123,9 +125,15 @@ impl Batch {
 
     // Tiny painted stencils on the front plane of an existing solid sign.
     pub(super) fn stencil(&mut self, at: Vec3, s: f32, word: &str, color: Color) {
+        self.lettering(at, s, word, color, None);
+    }
+
+    // Fill the unprinted cells too when the stencil forms part of the floor.
+    fn lettering(&mut self, at: Vec3, s: f32, word: &str, color: Color, background: Option<Color>) {
         let x = at.x - (word.len() * 4).saturating_sub(1) as f32 * s * 0.5;
         for (i, ch) in word.bytes().enumerate() {
             let rows = match ch {
+                b'-' => [0, 0, 7, 0, 0],
                 b'A' => [7, 5, 7, 5, 5],
                 b'B' => [6, 5, 6, 5, 6],
                 b'C' => [7, 4, 4, 4, 7],
@@ -162,13 +170,18 @@ impl Batch {
                 b'7' => [7, 1, 2, 2, 2],
                 b'8' => [7, 5, 7, 5, 7],
                 b'9' => [7, 5, 7, 1, 1],
-                _ => continue,
+                _ => [0; 5],
             };
             for (j, row) in rows.into_iter().enumerate() {
-                for k in 0..3 {
-                    if row & (4 >> k) == 0 {
+                let columns = if i + 1 == word.len() { 3 } else { 4 };
+                for k in 0..columns {
+                    let paint = if row & (4 >> k) != 0 {
+                        color
+                    } else if let Some(bg) = background {
+                        bg
+                    } else {
                         continue;
-                    }
+                    };
                     let o = vec3(
                         x + (i * 4 + k) as f32 * s,
                         at.y + (1.5 - j as f32) * s,
@@ -176,7 +189,7 @@ impl Batch {
                     );
                     self.quad(
                         [o, o + Vec3::X * s, o + vec3(s, s, 0.), o + Vec3::Y * s],
-                        color,
+                        paint,
                     );
                 }
             }
@@ -188,12 +201,36 @@ impl Batch {
     #[cfg(test)]
     pub(super) fn assert_separated(&self) {
         const EPS: f32 = 1e-5;
+        // Adjacent triangles in a fan share an edge but their axis-aligned
+        // boxes overlap. Check both polygons' edge normals in the face plane.
+        let disjoint = |a: &[Vec3; 4], b: &[Vec3; 4], normal: Vec3| {
+            [a, b].into_iter().any(|face| {
+                (0..4).any(|k| {
+                    let edge = face[(k + 1) % 4] - face[k];
+                    let Some(axis) = normal.cross(edge).try_normalize() else {
+                        return false;
+                    };
+                    let range = |f: &[Vec3; 4]| {
+                        let p = f.map(|v| v.dot(axis));
+                        (
+                            p.into_iter().fold(f32::INFINITY, f32::min),
+                            p.into_iter().fold(f32::NEG_INFINITY, f32::max),
+                        )
+                    };
+                    let (l, r) = range(a);
+                    let (u, v) = range(b);
+                    r <= u + EPS || v <= l + EPS
+                })
+            })
+        };
         let patches: Vec<_> = self
             .faces
             .iter()
             .map(|&face| {
-                let [a, b, _, d] = face;
-                let n = (b - a).cross(d - a).normalize();
+                let [a, b, c, d] = face;
+                // Bevel caps use triangles [a, b, c, a]. Using just the
+                // fourth corner gave NaN normals on legitimate butt joints.
+                let n = ((b - a).cross(c - a) + (c - a).cross(d - a)).normalize();
                 let lo = face.into_iter().fold(a, Vec3::min);
                 let hi = face.into_iter().fold(a, Vec3::max);
                 (n, lo, hi)
@@ -207,14 +244,15 @@ impl Batch {
             } else {
                 2
             };
-            for &(other, p, q) in &patches[..i] {
+            for (j, &(other, p, q)) in patches[..i].iter().enumerate() {
                 if n.dot(other) < 1. - EPS {
                     continue;
                 }
                 let overlap = hi.min(q) - lo.max(p);
                 if overlap[(axis + 1) % 3] > EPS && overlap[(axis + 2) % 3] > EPS {
                     assert!(
-                        (lo[axis] - p[axis]).abs() >= 0.015 - EPS,
+                        (lo[axis] - p[axis]).abs() >= 0.015 - EPS
+                            || disjoint(&self.faces[i], &self.faces[j], n),
                         "overlapping finishes {lo}..{hi} and {p}..{q}"
                     );
                 }
@@ -277,8 +315,8 @@ impl Batch {
             m.wall(-9.20, -6.76);
             m.wall(-4.84, -0.96);
             m.wall(0.96, 2.65);
-            m.portal(-5.8, "DIAGNOSE", "EXIT", TEAL);
-            m.portal(0., "OP", "EXIT", CLAY);
+            m.portal(-5.8, "DIAGNOSE", "RECEPTION", TEAL);
+            m.portal(0., "OP", "RECEPTION", CLAY);
             m.rail(-9.2, -6.76, 0.08, 3., OLIVE, [Through, Jamb]);
             m.rail(-4.84, -0.96, 0.08, 3., OLIVE, [Jamb, Jamb]);
             m.rail(0.96, 2.65, 0.08, 3., OLIVE, [Jamb, Through]);
@@ -442,14 +480,14 @@ impl Batch {
         self.place(vec3(x, 2.629, 0.08), Quat::IDENTITY, |m| {
             m.room_sign(front, 1.);
         });
-        // Only the street door is an exit. Interior doors lead to Reception.
-        let (height, depth, label, scale) = if front == "CLINIC" {
-            (2.629, -0.08, back, 1.)
+        // Keep the reverse reception signs below the treatment soffit.
+        let (height, depth, scale) = if back == "RECEPTION" {
+            (2.397, -0.120, 0.52)
         } else {
-            (2.397, -0.120, "RECEPTION", 0.52)
+            (2.629, -0.08, 1.)
         };
         self.place(vec3(x, height, depth), Quat::from_rotation_y(PI), |m| {
-            m.room_sign(label, scale)
+            m.room_sign(back, scale)
         });
     }
 
@@ -463,6 +501,7 @@ impl Batch {
         // Nine-cut silhouettes read at the native world resolution. The icon
         // and stencil share one print plane with disjoint footprints.
         let glyph = match label {
+            "STAFF ONLY" => [0o070, 0o104, 0o104, 0o376, 0o376, 0o356, 0o356, 0o376, 0],
             "OFFICE" => [0o070, 0o050, 0o777, 0o401, 0o777, 0o421, 0o401, 0o777, 0],
             "DIAGNOSE" => [0o020, 0o020, 0o050, 0o050, 0o747, 0o004, 0o004, 0, 0],
             "OP" => [
@@ -852,6 +891,7 @@ impl Batch {
     fn upgrade(&mut self, anchor: ClinicPropAnchor) {
         use ClinicPropAnchor::*;
         match anchor {
+            SecretShelves => storage::shelves(self),
             Thread => self.place(
                 world::THREAD.center().with_y(world::THREAD.min.y),
                 Quat::from_rotation_y(PI),
@@ -935,6 +975,7 @@ pub(super) fn build(
         metallic: 0.,
         ..default()
     });
+    storage::light(commands, root);
     let mut spawn = |batch: Batch, upgrade: Option<ClinicPropAnchor>| {
         let mut entity = commands.spawn((
             ChildOf(root),
@@ -949,6 +990,9 @@ pub(super) fn build(
     let mut shell = Batch::default();
     shell.shell();
     spawn(shell, None);
+    let mut annex = Batch::default();
+    storage::build(&mut annex);
+    spawn(annex, None);
     let mut furnishings = Batch::default();
     furnishings.reception();
     furnishings.ledger();
@@ -1007,7 +1051,7 @@ mod tests {
         let mut m = Batch::default();
         m.wall(-3., -0.96);
         m.wall(0.96, 3.);
-        m.portal(0., "OP", "EXIT", CLAY);
+        m.portal(0., "OP", "RECEPTION", CLAY);
         m.rail(-3., -0.96, 0.08, 3., OLIVE, [Through, Jamb]);
         m.rail(0.96, 3., 0.08, 3., OLIVE, [Jamb, Through]);
         m.place(Vec3::X * (-3.08), Quat::from_rotation_y(FRAC_PI_2), |m| {
@@ -1038,7 +1082,7 @@ mod tests {
     #[test]
     fn directional_plaques_have_unique_pictograms_on_one_clear_plane() {
         let mut seen = Vec::new();
-        for label in ["OFFICE", "OP", "DIAGNOSE", "EXIT", "CLINIC"] {
+        for label in ["OFFICE", "OP", "DIAGNOSE", "EXIT", "CLINIC", "STAFF ONLY"] {
             let mut m = Batch::default();
             m.room_sign(label, 1.);
             m.assert_separated();
@@ -1076,6 +1120,7 @@ mod tests {
                 .as_float3()
                 .unwrap();
             let bounds = match spec.prop {
+                ClinicPropAnchor::SecretShelves => world::SECRET_RACK,
                 ClinicPropAnchor::Lamp => world::LAMP,
                 ClinicPropAnchor::Thread => world::THREAD,
                 ClinicPropAnchor::Shredder => world::SHREDDER,

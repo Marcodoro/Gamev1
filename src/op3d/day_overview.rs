@@ -270,7 +270,7 @@ pub(in crate::op3d) fn spawn(commands: &mut Commands, parent: Entity) {
             ChildOf(root),
             Block::Shop,
             Node {
-                row_gap: px(10.),
+                row_gap: px(8.),
                 ..column
             },
         ))
@@ -300,8 +300,8 @@ pub(in crate::op3d) fn spawn(commands: &mut Commands, parent: Entity) {
             Node {
                 border: UiRect::left(px(4.)),
                 width: percent(100),
-                height: px(64.),
-                padding: UiRect::axes(px(12.), px(11.)),
+                height: px(60.),
+                padding: UiRect::axes(px(12.), px(9.)),
                 ..default()
             },
         ));

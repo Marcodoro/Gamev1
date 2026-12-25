@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use std::fmt::Write;
 
 const W: f32 = 888.;
-const ROW: f32 = 60.;
+const ROW: f32 = 54.;
 const LIST: f32 = 168.;
 const H: f32 = LIST + ROW * UPGRADES.len() as f32 + 48.;
 const LIGHT: Color = Color::srgb_u8(232, 230, 220);
@@ -96,11 +96,26 @@ pub(super) fn spawn(commands: &mut Commands, parent: Entity) {
                 top: px(r.min.y),
                 width: px(r.width()),
                 height: px(r.height()),
-                padding: UiRect::axes(px(12.), px(7.)),
+                padding: UiRect::axes(px(12.), px(4.)),
                 border: UiRect::left(px(if action { 4. } else { 0. })),
                 ..default()
             },
         ));
+    }
+}
+
+#[test]
+fn all_equipment_rows_are_reachable_in_the_compact_terminal() {
+    for size in [vec2(640., 360.), vec2(1280., 720.), vec2(1920., 810.)] {
+        let bounds = viewport(size);
+        let scale = ui::scale(bounds.size());
+        assert!(W * scale <= bounds.width() && H * scale <= bounds.height());
+        for i in 0..UPGRADES.len() {
+            let row = Line::Item(i);
+            let point = bounds.center() + (row.rect().center() - vec2(W, H) * 0.5) * scale;
+            assert!(hit(size, point) == Some(row));
+            assert!(row.rect().max.y < Line::Services.rect().min.y);
+        }
     }
 }
 pub(super) fn input(
@@ -195,7 +210,7 @@ pub(super) fn display(
                     PAPER
                 };
                 if owned {
-                    s.push_str("INSTALLED    ");
+                    s.push_str("OWNED        ");
                 } else if u.price > cash {
                     color = AMBER;
                     let _ = write!(s, "SHORT ${:<6} ", u.price - cash);

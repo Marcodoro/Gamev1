@@ -1,6 +1,7 @@
 //! Local movement and presentation only. Admissions remain in ClinicState::visit.
 use super::{
     CHARCOAL, Clinic, Mode, OpCamera, Rig, Room3d, Workspace,
+    carry::{self, CarryState},
     clinic_hub::{ClinicState, PATIENTS_PER_DAY, Target},
     clinic_world::{self as world, ClinicSpace, InteractableKind as Hit},
     dev,
@@ -126,6 +127,7 @@ pub(super) fn actions(
     work: Res<Workspace>,
     mut view: ResMut<LocalView>,
     mut hub: ResMut<ClinicState>,
+    hand: Option<Res<CarryState>>,
 ) {
     if view.gliding() || !mode.playing() || !window.focused || work.test_cash.is_some() {
         return;
@@ -160,6 +162,9 @@ pub(super) fn actions(
         return;
     }
     if view.mode != CameraControlMode::FirstPersonRoam {
+        return;
+    }
+    if hand.as_deref().is_some_and(CarryState::rack_targeted) {
         return;
     }
     match view.focus {
@@ -338,6 +343,7 @@ pub(super) fn walk(
     time: Res<Time>,
     motion: Res<AccumulatedMouseMotion>,
     mut doors: ResMut<super::hospital_doors::HospitalDoors>,
+    hand: Option<Res<CarryState>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut player: Single<
         (
@@ -362,23 +368,31 @@ pub(super) fn walk(
     }
     let career = work.career(&clinic.game);
     let key = Some((career.seed, career.day));
+    let owned = carry::equipment(hub.owned(), hand.as_deref());
     if view.session != key {
         **shape = capsule();
         **state = default();
-        **walker = FirstPersonController::new(hub.owned(), world::SPAWN, **kind, shape);
+        **walker = FirstPersonController::new(owned, world::SPAWN, **kind, shape);
         **out = default();
-        *doors = default();
+        if let Some(hand) = hand.as_deref() {
+            hand.reset_clear_doors(&mut doors);
+        } else {
+            *doors = default();
+        }
         view.session = key;
         view.skip_delta = true;
-    } else if walker.space.owned != hub.owned() {
+    } else if walker.space.owned != owned {
         // Installing equipment must not move the PC user or reset the doors.
-        walker.space = Box::new(ClinicSpace::build(hub.owned(), walker.at(), **kind, shape));
+        walker.space = Box::new(ClinicSpace::build(owned, walker.at(), **kind, shape));
     }
     let position = walker.at();
     if let Some(i) = view.toggle.take() {
         doors.toggle(i, position);
     }
     if view.mode == CameraControlMode::FirstPersonRoam {
+        if let Some(hand) = hand {
+            hand.guard_doors(&mut doors);
+        }
         doors.tick(time.delta_secs().min(0.05), position);
     }
     if view.gliding() {
@@ -535,6 +549,7 @@ pub(super) struct Labels {
         (u32, u32, i32, i32, i32, bool),
         bool,
         bool,
+        carry::Prompt,
     )>,
 }
 pub(super) fn display(
@@ -547,6 +562,7 @@ pub(super) fn display(
     mut labels: Query<(&Readout, &mut Node, Option<&mut Text>)>,
     mut cache: Local<Labels>,
     panel: Res<dev::Panel>,
+    hand: Res<CarryState>,
 ) {
     let inside =
         mode.playing() && rig.room == Room3d::ClinicHub && !hub.day_complete() && !panel.blocking();
@@ -577,6 +593,7 @@ pub(super) fn display(
         ledger,
         has_notice,
         admitted,
+        hand.prompt,
     ));
     if new == cache.last {
         return;
@@ -606,6 +623,7 @@ pub(super) fn display(
         match line {
             Readout::Dot => {}
             Readout::Notice => s.push_str(hub.notice(0.)),
+            Readout::Prompt if hand.prompt.write(s, view.focus) => {}
             Readout::Prompt => match view.focus {
                 Some(Hit::ExamineOrOperatePatient(t)) => match t {
                     Target::Op if !admitted => {
@@ -646,10 +664,10 @@ pub(super) fn display(
             },
             Readout::Panel => match overlay {
                 Overlay::Pause => {
-                    s.push_str("CLINIC PAUSED\n\nWASD    WALK     SHIFT    SPRINT\nCTRL/C  CROUCH   SPACE    HOP\nE       INTERACT\n\nESC     RESUME\nM       MAIN MENU");
+                    s.push_str("CLINIC PAUSED\n\nWASD    WALK     SHIFT    SPRINT\nCTRL/C  CROUCH   SPACE    HOP\nE       INTERACT / RACK\nF       GRAB / DROP    RMB  TOSS\n\nESC     RESUME\nM       MAIN MENU");
                 }
                 Overlay::Supply => {
-                    s.push_str("SUPPLY SHELF\n\nSTOCK ACCESS — STAGE 3B\n\nESC  CLOSE")
+                    s.push_str("SUPPLY SHELF\n\nSTOCK ACCESS — STEP 2\n\nESC  CLOSE")
                 }
                 Overlay::Ledger => {
                     let _ = write!(
@@ -741,7 +759,7 @@ mod tests {
             assert!(!doors.0[i].open);
             doors.tick(0.1, d.center);
             assert!(doors.0[i].open);
-            if d.center.z > 8. {
+            if i == super::super::hospital_doors::STREET {
                 push(&mut f, 140);
                 assert!((14.10..14.16).contains(&f.at().z));
             }

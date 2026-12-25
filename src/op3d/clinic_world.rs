@@ -23,11 +23,11 @@ impl Bounds {
     pub fn size(self) -> Vec3 {
         self.max - self.min
     }
-    fn hit(self, ray: &RayCast3d) -> Option<f32> {
+    pub(super) fn hit(self, ray: &RayCast3d) -> Option<f32> {
         ray.aabb_intersection_at(&Aabb3d::new(self.center(), self.size() * 0.5))
     }
 }
-const fn area(x: f32, x1: f32, z: f32, z1: f32, y: f32, y1: f32) -> Bounds {
+pub(super) const fn area(x: f32, x1: f32, z: f32, z1: f32, y: f32, y1: f32) -> Bounds {
     Bounds {
         min: Vec3::new(x, y, z),
         max: Vec3::new(x1, y1, z1),
@@ -70,7 +70,7 @@ pub(super) const WINDOWS: [Bounds; 5] = [
 pub(super) const WALKIN_ANCHOR: Vec3 = Vec3::new(-7.64, 0., 4.78);
 pub(super) const STOCK_SHELF_ANCHOR: Vec3 = Vec3::new(-8.41, 1.30, 8.885);
 pub(super) const YARD: Bounds = area(-14., 12., -7.5, 14.5, -0.12, 0.);
-const FENCE: [Bounds; 4] = [
+pub(super) const FENCE: [Bounds; 4] = [
     area(-14.16, -14., -7.50, 14.50, 0., 2.),
     area(12., 12.16, -7.50, 14.50, 0., 2.),
     area(-14., 12., -7.66, -7.5, 0., 2.),
@@ -93,7 +93,26 @@ const WALLS: [Bounds; 14] = [
     area(2.81, 7.17, 3., 3.16, 0., 3.),
     area(7.01, 7.17, 3.16, 9.32, 0., 3.),
 ];
-const OFFICE_BACK: Bounds = area(2.81, 7.01, 9.16, 9.32, 0., 3.);
+pub(super) const STORAGE: Bounds = area(2.81, 7.01, 9.32, 12.52, 0., 3.);
+pub(super) const SECRET_RACK: Bounds = area(3.71, 6.11, 11.90, 12.46, 0., 1.94);
+
+// SCALABILITY (Step 2 Stock-Pricing & Concealment): sample each crate's
+// physical centre for future inventory and visibility rules, on or off racks.
+pub(super) fn is_inside_secret_room(pos: Vec3) -> bool {
+    pos.cmpge(STORAGE.min).all() && pos.cmple(STORAGE.max).all()
+}
+
+fn storage_walls() -> [Bounds; 5] {
+    let d = doors::PORTALS[doors::STORAGE].opening();
+    let s = STORAGE;
+    [
+        area(s.min.x, d.min.x, d.min.z, d.max.z, 0., 3.),
+        area(d.max.x, s.max.x, d.min.z, d.max.z, 0., 3.),
+        area(2.65, s.min.x, s.min.z, s.max.z, 0., 3.),
+        area(s.max.x, 7.17, s.min.z, s.max.z, 0., 3.),
+        area(2.65, 7.17, s.max.z, 12.68, 0., 3.),
+    ]
+}
 const RACK: [Bounds; 5] = [
     area(-8.88, -7.94, 8.65, 9.12, 0., 1.68),
     area(-8.88, -8.82, 8.65, 9.12, 1.68, 2.03),
@@ -136,10 +155,10 @@ fn exam_tray() -> Bounds {
     let p = EXAM + super::exam::TRAY_TOP;
     area(p.x - 0.34, p.x + 0.34, p.z - 0.30, p.z + 0.30, 0., p.y)
 }
-fn walls() -> impl Iterator<Item = Bounds> {
-    WALLS.into_iter().chain([OFFICE_BACK])
+pub(super) fn walls() -> impl Iterator<Item = Bounds> {
+    WALLS.into_iter().chain(storage_walls())
 }
-fn fixtures(owned: OwnedUpgrades) -> impl Iterator<Item = Bounds> {
+pub(super) fn fixtures(owned: OwnedUpgrades) -> impl Iterator<Item = Bounds> {
     FURNITURE
         .into_iter()
         .chain(RACK)
@@ -153,12 +172,13 @@ fn fixtures(owned: OwnedUpgrades) -> impl Iterator<Item = Bounds> {
         )
 }
 impl ClinicPropAnchor {
-    fn bounds(self) -> Bounds {
+    pub(super) fn bounds(self) -> Bounds {
         match self {
             Self::Thread => THREAD,
             Self::Cooler => COOLER,
             Self::Lamp => LAMP,
             Self::Shredder => SHREDDER,
+            Self::SecretShelves => SECRET_RACK,
         }
     }
     pub(super) fn owned(self, owned: OwnedUpgrades) -> bool {
@@ -211,6 +231,8 @@ impl ClinicSpace {
         for b in walls().chain(FENCE).chain(fixtures(owned)) {
             insert(b);
         }
+        // Keep the low hop out of the utility ceiling, too.
+        insert(area(2.81, 7.01, 9.32, 12.52, 3., 3.12));
         let shutters = doors::PORTALS.map(|d| std::array::from_fn(|i| insert(d.panel(i, 0.))));
         world.insert_collider(ColliderBuilder::new(floor).collision_groups(BUILDING), None);
         let stools = [Vec3::ZERO, EXAM].map(|offset| {
@@ -308,8 +330,9 @@ pub(super) fn sync_props(
     hub: Res<ClinicState>,
     mut props: Query<(&ClinicPropAnchor, &mut Visibility)>,
     mut last: Local<Option<OwnedUpgrades>>,
+    carry: Option<Res<super::carry::CarryState>>,
 ) {
-    let owned = hub.owned();
+    let owned = super::carry::equipment(hub.owned(), carry.as_deref());
     if *last != Some(owned) {
         for (prop, mut v) in &mut props {
             v.set_if_neq(if prop.owned(owned) {

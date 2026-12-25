@@ -1,3 +1,42 @@
+# Minor Complications · Stage 3B.1 · Staff storage
+
+Read the [handling guide](BLACK_MARKET_AND_CARRY_BIBLE.md), [floor plan](CLINIC_LAYOUT_AND_FPS_BIBLE.md) and [Office handoff](BLENDER_ASSET_HANDOFF.md). Earlier sections are historical.
+
+## Shared wall and delivery route
+
+The explorer identified the windowless Office south wall, former grille and drain, lawn overlap and the old assumption that the last portal led outside. The new opening centres on (4.91, 0, 9.24) or local (2.10, 0, 6.08). Cut X 3.95…5.87, Y 0…2.30 through Z 9.16…9.32. Retain the west entrance and west observation pane. Storage is X 2.81…7.01, Z 9.32…12.52 with a 3 m ceiling. The shell ends at Z 12.68 and the fence at Z 14.50. The utility fill is unshadowed.
+
+Start at the flush DELIVERY pad (X −1.20…0.90, Z 9.62…11.32). Walk through Reception and the Office into STAFF ONLY. The $80 rack at X 3.71…6.11, Z 11.90…12.46 has two rows of three. An Office GLB must include the new opening before it replaces the placeholder.
+
+## Dynamics
+
+The doctor and OP tools keep their existing worlds. CargoWorld shares structural bounds and portal positions without advancing on walker substeps or resets. Group 3 hits group 1 and group 3. The walking capsule is group 2. CarryableProp drives the raised glove target, 8.5 m/s linear and 7 rad/s angular limits, 2.8 m pickup, 2.2 m release and 90 Hz CCD solver. F drops, RMB tosses, E operates the environment or seats a box after a clearance check. SupplyCrateData starts at 4/4. ShelfSlot reserves an entity until retrieval. Dev deliveries are bounded and day rollover preserves the pile. Ownership persists on disk. Individual items remain session-local. Step 2 can use is_inside_secret_room and the physical centres.
+
+## Independent review and polish
+
+- Pass 1 confirmed the Office cut, yard clearance, sightline and player masks. It caught an ambiguous OpCamera query. Both the HUD lens and scene lens have that marker. Require Camera3d on the cargo ray and include both lenses in the regression scene. The original diagnostic capture showed an empty delivery mat. The repeated capture showed both starter crates, the correct 4/4 prompt and the carried box between the gloves.
+- Keep package straps and printed geometry inside the contact envelope (0.472 × 0.316 × 0.370 m). Test the actual mesh vertices. Use both triangles when computing face normals so triangular bevel caps have a valid facing. F9 delivery checks rotated extents. A 5 m cargo fence catches high throws above the existing 2 m hedge. An occupied threshold stays open through a shift reset.
+- Allow at most 0.20 s to pull a distant centre into grip range after touching its near face. Release on loss of control even if the 3D mode stops. Sweep the slot from the real approach point. At the final rack detent match both kinematic poses to prevent a spurious launch. Segment the front lip to show all six bays. Show OWNED separately from F9 preview and prompt to clear an obstructed footprint. Add the controls to pause.
+- Visual check used a temporary, removed debug camera script, isolated from normal saves. Captured the outdoor labels, raised gloves, south plaque, bare storage and preview rack on Intel Iris Xe with DX12. Shifted the delivery rows forward to keep the printed pad clear and refined the rack lips and package trim after capture. No human full-shift walkthrough, allocation profile or imported Office GLB check.
+
+## Verification
+
+Pass 2 re-read the contracts and verified the camera filter, door reset, pickup, cargo containment, package fit, overlay controls and rack safeguards in source. The separation helper now checks actual polygon edges when neighbouring triangles share bounding rectangles.
+
+| Final check | Observed result |
+|---|---|
+| `cargo check --offline --locked` twice | Both passed without warnings |
+| `cargo test --offline --locked op3d::` | 177 passed, including 11 carry tests |
+| `cargo test --offline --locked` twice | 236 passed and 2 failed on both runs |
+| `cargo build --offline --locked --release` twice | Both passed |
+| `cargo build --offline --locked` | Normal debug build restored after removing the temporary camera script |
+| Release startup | Isolated copy of target/release/Hospitalv1.exe opened the Bevy window on Intel Iris Xe, DX12. Still running after 27 seconds without a logged error or panic. Test process then stopped and temporary files removed. |
+| Source checks | Focused rustfmt check and git diff --check passed |
+
+The two unchanged stock-pricing failures are `desktop_orders_physical_pack_and_consumes_it_once` (src/tests.rs line 2004, 28 versus 10) and `night_supply_has_deterministic_risk_expiry_and_disposal` (line 2082, (159, 2, 93) versus (165, 1, 83)). Neither path was edited. Startup establishes successful launch only. Scripted debug captures and simulated inputs do not establish end-to-end manual play.
+
+---
+
 # Minor Complications · Stage 3A.7 · First shift
 
 See [onboarding and visual goals](ONBOARDING_AND_VISUAL_GOALS.md) and the [movement contract](MOVEMENT_AND_CAMERA_BIBLE.md). Older pass notes below describe their original builds.

@@ -6,6 +6,7 @@ use super::{
         WINDOW_TRIM,
     },
     clinic_world as world,
+    hospital_doors::{HALF, PORTALS, STORAGE},
     style::{CHARCOAL, COTTON, DRAPE, MATTE, SLATE, STEEL},
 };
 use bevy::{asset::io::file::FileAssetReader, prelude::*};
@@ -73,10 +74,15 @@ const DESK: Vec3 = Vec3::new(3.55, 0., 1.94);
 const CHAIR: Vec3 = Vec3::new(2.41, 0., 1.94);
 const DOOR: Vec3 = Vec3::new(-0.08, 0., 4.49);
 
+fn storage_door() -> Vec3 {
+    PORTALS[STORAGE].center - ORIGIN
+}
+
 fn sockets(commands: &mut Commands, root: Entity) {
     for (name, p) in [
         ("Office_Desk", DESK),
         ("Office_Door_Anchor", DOOR),
+        ("Office_SecretDoor_Opening", storage_door()),
         (
             "Office_Window_Opening",
             world::OBSERVATION.center() - ORIGIN,
@@ -115,10 +121,7 @@ fn shell(m: &mut Batch) {
         m.wall(-0.16, 4.36);
         m.rail(0., 4.2, 0.08, 3., ENAMEL, [Through, Through]);
     });
-    m.place(Vec3::Z * 6.08, Quat::IDENTITY, |m| {
-        m.wall(-0.16, 4.36);
-        m.rail(0., 4.2, -0.08, 3., ENAMEL, [Through, Through]);
-    });
+    partition(m);
     let west = Quat::from_rotation_y(-FRAC_PI_2);
     m.place(Vec3::X * 4.28, west, |m| {
         m.wall(0., 3.32);
@@ -133,7 +136,7 @@ fn shell(m: &mut Batch) {
         m.wall(0., lo);
         m.wall(hi, DOOR.z - 0.96);
         m.wall(DOOR.z + 0.96, 6.);
-        m.portal(DOOR.z, "OFFICE", "EXIT", TEAL);
+        m.portal(DOOR.z, "OFFICE", "RECEPTION", TEAL);
         m.glazed_opening(lo, hi, w.min.y, w.max.y, COTTON);
         // Return the lower chair rail into the observation sill.
         for (face, paint) in [(-0.08, ENAMEL), (0.08, OLIVE)] {
@@ -148,6 +151,21 @@ fn shell(m: &mut Batch) {
     });
     exterior(m);
     fittings(m);
+}
+
+// The office owns this entire shared wall, including the door reveal.
+fn partition(m: &mut Batch) {
+    let center = storage_door();
+    let (left, right) = (center.x - HALF, center.x + HALF);
+    m.place(Vec3::Z * center.z, Quat::IDENTITY, |m| {
+        m.wall(-0.16, left);
+        m.wall(right, 4.36);
+        m.portal(center.x, "OFFICE", PORTALS[STORAGE].name, OCHRE);
+        for (face, color) in [(-0.08, ENAMEL), (0.08, OLIVE)] {
+            m.rail(0., left, face, 3., color, [Through, Jamb]);
+            m.rail(right, 4.2, face, 3., color, [Jamb, Through]);
+        }
+    });
 }
 
 fn fittings(m: &mut Batch) {
@@ -165,14 +183,14 @@ fn fittings(m: &mut Batch) {
     m.block(vec3(2.762, 2.028, 0.079), vec3(0.54, 0.176, 0.018), TEAL);
     m.stencil(vec3(2.762, 2.028, 0.104), 0.02, "CLINIC", LINEN);
     // Return grille above the picture rail on the opposite wall.
-    m.place(vec3(2.82, 2.38, 6.), Quat::from_rotation_y(PI), |m| {
-        m.block(Vec3::Z * 0.025, vec3(1.24, 0.429, 0.05), SLATE);
+    m.place(vec3(3.676, 2.38, 6.), Quat::from_rotation_y(PI), |m| {
+        m.block(Vec3::Z * 0.025, vec3(0.82, 0.429, 0.05), SLATE);
         for i in -2..=2 {
             m.place(
                 vec3(0., i as f32 * 0.073, 0.072),
                 Quat::from_rotation_x(-0.41),
                 |m| {
-                    m.block(Vec3::ZERO, vec3(1.14, 0.035, 0.068), CART);
+                    m.block(Vec3::ZERO, vec3(0.738, 0.035, 0.068), CART);
                 },
             );
         }
@@ -191,7 +209,6 @@ fn fittings(m: &mut Batch) {
 fn exterior(m: &mut Batch) {
     // Match the clinic cornice and plinth, returning at the north service wall.
     for (p, angle, width) in [
-        (vec3(2.1, 0., 6.16), 0., 4.52),
         (vec3(4.36, 0., 3.), FRAC_PI_2, 6.32),
         (vec3(2.18, 0., -0.16), PI, 4.36),
     ] {
@@ -212,11 +229,6 @@ fn exterior(m: &mut Batch) {
                 );
             }
         });
-    }
-    let outlet = vec3(3.96, 0., 6.228);
-    m.pipe(outlet, outlet.with_y(3.012), 0.054, SLATE);
-    for y in [0.27, 1.66, 2.88] {
-        m.block(outlet.with_y(y), vec3(0.143, 0.042, 0.138), STEEL);
     }
 }
 
@@ -443,6 +455,7 @@ mod tests {
             ("Office_Desk", vec3(6.36, 0., 5.10)),
             ("Office_PC_Anchor", vec3(6.32, 1.16, 5.10)),
             ("Office_Door_Anchor", vec3(2.73, 0., 7.65)),
+            ("Office_SecretDoor_Opening", vec3(4.91, 0., 9.24)),
             ("Office_Window_Opening", vec3(2.73, 1.49, 4.87)),
         ] {
             let (_, local, pc) = query
@@ -451,6 +464,31 @@ mod tests {
                 .unwrap();
             assert!((ORIGIN + local.translation).abs_diff_eq(p, 0.0001));
             assert_eq!(pc, name == "Office_PC_Anchor");
+        }
+    }
+
+    #[test]
+    fn storage_reveal_and_grille_clear_the_whole_doorway() {
+        let mut m = Batch::default();
+        partition(&mut m);
+        m.assert_separated();
+        fittings(&mut m);
+        let mesh = m.into_mesh();
+        let bounds = PORTALS[STORAGE].opening();
+        for &p in mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap()
+        {
+            let v = ORIGIN + Vec3::from(p);
+            if v.z > bounds.min.z - 0.18 && v.x > bounds.min.x + 0.001 && v.x < bounds.max.x - 0.001
+            {
+                assert!(
+                    v.y <= 0.001 || v.y >= bounds.max.y - 0.001,
+                    "intrusion at {v}"
+                );
+            }
         }
     }
 

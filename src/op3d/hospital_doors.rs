@@ -6,10 +6,11 @@ use super::{
 };
 use bevy::prelude::*;
 
-pub(super) const COUNT: usize = 4;
+pub(super) const COUNT: usize = 5;
 pub(super) const PANELS: usize = 4;
 // The innermost leaf runs on the Reception-facing track.
-pub(super) const STREET: usize = COUNT - 1;
+pub(super) const STREET: usize = 3;
+pub(super) const STORAGE: usize = 4;
 pub(super) const POSTED_LEAF: usize = 0;
 pub(super) const HALF: f32 = 0.96;
 const HEIGHT: f32 = 2.30;
@@ -40,6 +41,11 @@ pub(super) const PORTALS: [Portal; COUNT] = [
         center: Vec3::new(-2.60, 0., 9.24),
         along_z: false,
         name: "OUTSIDE",
+    },
+    Portal {
+        center: Vec3::new(4.91, 0., 9.24),
+        along_z: false,
+        name: "STAFF ONLY",
     },
 ];
 impl Portal {

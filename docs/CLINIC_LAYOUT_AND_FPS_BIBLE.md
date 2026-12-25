@@ -10,6 +10,7 @@ All distances are metres. +Y is up, north is −Z. Floor Y is zero. Keep the sho
 |---|---|---|---|
 | Reception and waiting | −9.20…2.65 | 3.16…9.16 | 3.00 |
 | Private Office | 2.81…7.01 | 3.16…9.16 | 3.00 |
+| Staff storage | 2.81…7.01 | 9.32…12.52 | 3.00 |
 | Diagnose | −9.00…−2.60 | −2.886…3.00 | 3.00 |
 | OP | −2.4162…2.65 | −2.886…3.00 | 2.537 |
 | Yard inside fence | −14…12 | −7.50…14.50 | Open sky |
@@ -21,9 +22,16 @@ Start at (−1.05, 0, 8.26) looking north. The waiting row faces east at X −2.
 | Diagnose | −5.80, 3.08 | X −6.76…−4.84 |
 | OP | 0, 3.08 | X −0.96…0.96 |
 | Office | 2.73, 7.65 | Z 6.69…8.61 |
+| Staff storage | 4.91, 9.24 | X 3.95…5.87 |
 | Exterior | −2.60, 9.24 | X −3.56…−1.64 |
 
 Openings are 1.92 wide by 2.30 high, with 0.16 thick walls. Retain at least 1.6 m of finished door width, 1.2 m usable aisles and 0.875 m from the walking centreline to either jamb. E toggles paired two-stage sliding leaves. Render and collide from the same panel positions. Never time a door shut. A capsule in the threshold blocks or reverses a close. Keep E available on the empty portal so an open door can be closed from either side.
+
+## Staff storage and delivery
+
+The new south Office opening leads into a 4.20 × 3.20 m utility room. The rear wall ends at Z 12.68, leaving 1.82 m before the fence. The outside delivery pad spans X −1.20…0.90, Z 9.62…11.32. Walk from it through the street door and Reception, turn into the Office, then turn south. The private observation window remains clear.
+
+Use the [carry guide](BLACK_MARKET_AND_CARRY_BIBLE.md) and [Office handoff](BLENDER_ASSET_HANDOFF.md). The optional rack occupies X 3.71…6.11, Z 11.90…12.46, height 1.94. Keep loose parcels dynamic, use F to take and release, RMB to toss and E for doors or a clear shelf bay. Preserve the doctor's independent grounding and station input.
 
 ## Admission and treatment
 
@@ -37,7 +45,7 @@ Openings are 1.92 wide by 2.30 high, with 0.16 thick walls. Retain at least 1.6 
 ## Fixtures, materials and extension points
 
 - The Office terminal shows live cash, rent, heat, progress and the next waiting chart. Upgrade purchases use the same persistent ownership and ledger as day end, without resetting the player. Close or Esc returns control. The Blender mesh replaces only the Office visual assembly.
-- Mount sealed thread on the supply rack, shredder beside the ledger, cooler by the OP cart, auxiliary lamp clear of the main light. Drive all four from the upgrade registry. Keep walkin_anchor and stock_shelf_anchor reserved. Keep camera state local, separate from settlement and future shared play.
+- Mount sealed thread on the supply rack, shredder beside the ledger, cooler by the OP cart, auxiliary lamp clear of the main light. Mount the fifth upgrade on the staff storage back wall. Drive all five from the upgrade registry. Keep walkin_anchor and stock_shelf_anchor reserved. Keep camera state local, separate from settlement and future shared play.
 - The exterior has finished walls and roof, transparent windows, a level apron, sage and moss ground, perimeter fence and distant low-poly silhouettes. Reception south glass spans X −8.80…−5 and −0.80…1.95, west glass spans Z 6.46…8.48 and Office east glass spans Z 6.48…8.54. Exterior panes run from Y 1.20 to 2.28. Collide the entire glazed wall.
 - Use matte charcoal #0E1314 UI, restrained lettering and chunky wall returns, trims, floor bands, conduits, brackets and grounded clutter. Preserve native HUD over the nearest-sampled world, one shadow key and bounded non-shadow fills. No neon, floating arrows, added AA or bloom.
 - On every layout pass verify open and closed doors, lens clearance, model sockets, physical purchases, sightlines, input focus, F9, day rollover and clinical regression tests. Record which checks used a real GPU or manual controls.

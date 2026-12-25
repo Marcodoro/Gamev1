@@ -8,7 +8,7 @@ Give the player a short physical preparation round. Install the day's purchased 
 
 ## More Interactive Physics Objects & Tactile Clinic Clutter
 
-Future work can let the player grab, nudge, knock over or throw objects in every room. Start with rolling carts, clipboards, pill bottles, chairs, trash bins, trays and desk clutter. Keep the current pass static.
+Stage 3B Step 1 implements the first carryable boxes in the [carry guide](BLACK_MARKET_AND_CARRY_BIBLE.md). Future work can extend the physical interaction to rolling carts, clipboards, bottles, chairs, trash bins, trays and desk clutter.
 
 Use the current ClinicPropAnchor and furniture bounds as placement and reset data. Split an individual moving mesh from its startup batch when needed, replace its static blocker with a Rapier3d RigidBody::Dynamic and matched simple shapes, then drive the rendering from that body. Give carts constrained wheels and use a damped grip, speed limits and sleep thresholds. Preserve the walking collision mask and keep clutter out of surgical picking. Test a blocked door and a dropped item before expanding the set.
 

@@ -105,9 +105,14 @@ fn grounds(m: &mut Batch) {
         (b.min.x, b.max.x, b.min.z, -3.046),
         (b.min.x, -9.36, -3.046, 9.32),
         (2.81, b.max.x, -3.046, 3.),
-        (7.17, b.max.x, 3., 9.32),
+        (7.17, b.max.x, 3., b.max.z),
+        (2.65, 7.17, 12.68, b.max.z),
         (b.min.x, -3.89, 9.32, b.max.z),
-        (-1.31, b.max.x, 9.32, b.max.z),
+        // Leave the actual delivery rectangle out of the lawn.
+        (-1.31, -1.20, 9.32, b.max.z),
+        (-1.20, 0.90, 9.32, 9.62),
+        (-1.20, 0.90, 11.32, b.max.z),
+        (0.90, 2.65, 9.32, b.max.z),
     ] {
         let width = (hi - lo) / 6.;
         let depth = (f - n) / 4.;
@@ -137,6 +142,7 @@ fn grounds(m: &mut Batch) {
             }
         }
     }
+    delivery_mat(m);
     m.block(vec3(-2.60, -0.07, 11.91), vec3(2.38, 0.10, 5.18), TRIM);
     m.tiles(-3.79, -1.41, 9.32, b.max.z, 3, 6, PUTTY);
     for x in [-3.84, -1.36] {
@@ -151,6 +157,65 @@ fn grounds(m: &mut Batch) {
             c,
         );
     }
+}
+
+// +X on the print reads to the right as the player comes out of Reception.
+// All ink is inlay. The pad, lettering, bands and lawn each own their area on Y=0.
+fn delivery_mat(m: &mut Batch) {
+    m.place(
+        vec3(-0.15, 0., 10.47),
+        Quat::from_rotation_y(PI) * Quat::from_rotation_x(-FRAC_PI_2),
+        |m| {
+            let rect = |m: &mut Batch, x0: f32, x1: f32, y0: f32, y1: f32, c| {
+                m.quad(
+                    [
+                        vec3(x0, y0, 0.),
+                        vec3(x1, y0, 0.),
+                        vec3(x1, y1, 0.),
+                        vec3(x0, y1, 0.),
+                    ],
+                    c,
+                );
+            };
+            // Painted loading zone with a broken amber perimeter.
+            for i in 0..15 {
+                let lo = -1.05 + 0.14 * i as f32;
+                let col = if i % 2 == 0 { OCHRE } else { TRIM };
+                rect(m, lo, lo + 0.14, -0.85, -0.78, col);
+                rect(m, lo, lo + 0.14, 0.78, 0.85, col);
+            }
+            rect(m, -1.05, -0.98, -0.78, 0.78, TRIM);
+            rect(m, 0.98, 1.05, -0.78, 0.78, TRIM);
+            rect(m, -0.98, 0.98, -0.35, 0.78, SLATE);
+            let pitch = 0.046;
+            let half = 0.5 * (4 * "DELIVERY".len() - 1) as f32 * pitch;
+            let y = -0.565;
+            rect(m, -0.98, 0.98, -0.78, y - 2.5 * pitch, TRIM);
+            rect(m, -0.98, 0.98, y + 2.5 * pitch, -0.35, TRIM);
+            rect(m, -0.98, -half, y - 2.5 * pitch, y + 2.5 * pitch, TRIM);
+            rect(m, half, 0.98, y - 2.5 * pitch, y + 2.5 * pitch, TRIM);
+            m.lettering(Vec3::Y * y, pitch, "DELIVERY", LINEN, Some(TRIM));
+        },
+    );
+}
+
+#[test]
+fn mat_is_one_flush_surface_with_no_overlay() {
+    let mut m = Batch::default();
+    delivery_mat(&mut m);
+    m.assert_separated();
+    let mut area = 0.;
+    for [a, b, c, d] in m.faces {
+        for p in [a, b, c, d] {
+            assert!(
+                p.y.abs() < 1e-5
+                    && (-1.201..0.901).contains(&p.x)
+                    && (9.619..11.321).contains(&p.z)
+            );
+        }
+        area += (b - a).cross(d - a).y;
+    }
+    assert!((area - 2.1 * 1.7).abs() < 0.0001);
 }
 
 fn fence(m: &mut Batch, width: f32) {

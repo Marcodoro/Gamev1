@@ -45,6 +45,7 @@ enum Effect {
     Bleed(u8),
     Trauma(u8),
     Paperwork(i32),
+    Storage,
 }
 
 #[derive(bevy::prelude::Component, Debug, Copy, Clone, PartialEq, Eq)]
@@ -53,6 +54,7 @@ pub enum ClinicPropAnchor {
     Cooler,
     Lamp,
     Shredder,
+    SecretShelves,
 }
 
 // SCALABILITY (Future Physical Upgrades & Stage 3 Black Market): bind a prop
@@ -105,6 +107,15 @@ pub const UPGRADES: &[ClinicUpgradeSpec] = &[
         price: 145,
         effect: Effect::Paperwork(1),
     },
+    ClinicUpgradeSpec {
+        id: "secret_shelves",
+        prop: ClinicPropAnchor::SecretShelves,
+        bit: 16,
+        name: "Secret Room Storage Racks",
+        description: "Rack six crates behind STAFF ONLY.",
+        price: 80,
+        effect: Effect::Storage,
+    },
 ];
 
 #[derive(Default, Debug, Copy, Clone, Eq, PartialEq)]
@@ -116,6 +127,18 @@ impl OwnedUpgrades {
     pub fn count(self) -> u32 {
         self.0.count_ones()
     }
+    // F9 may preview the physical installation on a copy. Only a paid
+    // purchase writes ownership back to the clinic and its save.
+    pub(crate) fn with_prop(mut self, prop: ClinicPropAnchor, enabled: bool) -> Self {
+        if let Some(spec) = UPGRADES.iter().find(|spec| spec.prop == prop) {
+            if enabled {
+                self.0 |= spec.bit;
+            } else {
+                self.0 &= !spec.bit;
+            }
+        }
+        self
+    }
     pub fn modifiers(self) -> Modifiers {
         let mut m = Modifiers::default();
         for spec in UPGRADES.iter().filter(|s| self.has(s)) {
@@ -124,6 +147,7 @@ impl OwnedUpgrades {
                 Effect::Bleed(n) => m.bleed_discount_pct += n,
                 Effect::Trauma(n) => m.trauma_discount_pct += n,
                 Effect::Paperwork(n) => m.incident_relief += n,
+                Effect::Storage => {} // Physical slots only.
             }
         }
         m
@@ -387,6 +411,29 @@ mod tests {
         assert_eq!(game.c.survival.ledger.tools, paid);
         assert_eq!(game.c.cash, opening - paid - DAILY_RENT_BASE);
         assert_eq!(game.c.daily.daily_cash_delta, game.c.cash - opening);
+    }
+
+    #[test]
+    fn shelf_preview_is_local_and_purchase_preserves_procedure_costs() {
+        let u = UPGRADES
+            .iter()
+            .find(|u| u.prop == ClinicPropAnchor::SecretShelves)
+            .unwrap();
+        let mut c = crate::career::Career::new(false);
+        c.begin_survival();
+        let owned = c.survival.owned_upgrades;
+        let preview = owned.with_prop(u.prop, true);
+        assert!(preview.has(u));
+        assert_eq!(preview.with_prop(u.prop, false), owned);
+        assert_eq!(c.survival.owned_upgrades, owned);
+        c.cash = u.price;
+        assert!(c.purchase_equipment(u.id));
+        assert_eq!(c.cash, 0);
+        assert_eq!(c.survival.owned_upgrades, preview);
+        assert_eq!(preview.modifiers(), owned.modifiers());
+        c.cash = u.price;
+        assert!(!c.purchase_equipment(u.id));
+        assert_eq!(c.cash, u.price);
     }
 
     #[test]
