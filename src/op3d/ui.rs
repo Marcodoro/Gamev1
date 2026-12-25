@@ -176,6 +176,7 @@ pub(super) enum Button {
 impl Button {
     fn visible(self, rig: &Rig, case:&super::cases::Case) -> bool {
         let done=case.done();
+        if done && case.record.receipt.is_some() && case.active(rig.room) { return self == Self::Back; }
         match self {
             Self::Back => true,
             Self::Overview => rig.zoomed(),
@@ -382,7 +383,7 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
     commands.spawn((ChildOf(cues),Field::Tier,Text::new(""),small.clone(),TextColor(INK),
         BackgroundColor(TEAL),Node { display: Display::None, padding: UiRect::axes(px(8),px(4)), ..default() }));
     for (field, key) in [(Field::Turn,"Q/E"), (Field::Transfer,"T"), (Field::Zoom,"SCROLL"),
-        (Field::Close,"Z"), (Field::Exit,"ESC / RMB")] {
+        (Field::Close,"Z"), (Field::Exit,"ESC")] {
         commands.spawn((
             ChildOf(cues), field, Keycap, Text::new(key), small.clone(), TextColor(INK),
             BackgroundColor(Color::srgb_u8(63, 66, 65)),
@@ -486,6 +487,7 @@ fn panel_rect(kind: Overlay, size: Vec2, rig: &Rig) -> Rect {
 }
 
 pub(super) fn panels(window: Single<&Window>, rig: Res<Rig>, work: Res<Workspace>,
+    hub: Res<super::clinic_hub::ClinicState>,
     mut overlays: Query<(&Overlay,&mut Node)>, mut labels: Query<(&Caption,&mut Text)>) {
     let active = work.case.active(rig.room);
     let patient = rig.station==Station::Patient;
@@ -514,6 +516,7 @@ pub(super) fn panels(window: Single<&Window>, rig: Res<Rig>, work: Res<Workspace
     }
     for (label,mut text) in &mut labels {
         let value = match label.0 {
+            Button::Back if hub.day_complete() && work.test_cash.is_none() => "TOTALS",
             Button::Back => if rig.zoomed() { "CLINIC" } else { "RETURN TO CLINIC" },
             Button::Chart => if rig.expanded { "COMPACT" } else { "EXPANDED" },
             Button::Shirt => if work.case.garment.raising { "REPLACE SHIRT" } else { "LIFT SHIRT" },
@@ -758,7 +761,7 @@ pub(super) fn accounts(work: Res<Workspace>, clinic: Res<Clinic>, rig: Res<Rig>,
     let show = rig.room != Room3d::Op && !rig.zoomed() && !work.case.done();
     let visible = |v| if v { Display::Flex } else { Display::None };
     if ledger.display != visible(show) { ledger.display = visible(show); }
-    let due = if c.cases == 3 { 0 } else { c.bills() + c.story.as_ref().map_or(0, |s| s.debt.min(100)) };
+    let due = if c.day_complete() { 0 } else { c.bills() + c.story.as_ref().map_or(0, |s| s.debt.min(100)) };
     let preview = work.preview.is_some();
     let key = (c.cash,due,c.heat,c.cases,preview);
     if *previous == Some(key) { return; }

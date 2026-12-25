@@ -341,8 +341,8 @@ pub(super) fn navigate(
         if rig.room != Room3d::Office && keys.just_pressed(KeyCode::KeyR) {
             bench.reset_floor();
         }
-        if keys.just_pressed(KeyCode::Escape) || mouse.just_pressed(MouseButton::Right)
-            || (click && button == Some(ui::Button::Overview))
+        if wants_overview(rig.room, keys.just_pressed(KeyCode::Escape), mouse.just_pressed(MouseButton::Right),
+            click && button == Some(ui::Button::Overview))
         {
             bench.drop_floor();
             rig.go(Station::Overview, &table);
@@ -415,6 +415,18 @@ pub(super) fn navigate(
         p.near = near;
         projection.set_changed();
     }
+}
+
+fn wants_overview(room: Room3d, escape: bool, right: bool, overview: bool) -> bool {
+    escape || overview || (room != Room3d::Op && right)
+}
+
+#[test]
+fn operating_room_reserves_right_mouse_for_the_jaws() {
+    assert!(!wants_overview(Room3d::Op,false,true,false));
+    assert!(wants_overview(Room3d::Op,true,false,false));
+    assert!(wants_overview(Room3d::Op,false,false,true));
+    assert!(wants_overview(Room3d::Exam,false,true,false));
 }
 
 #[cfg(test)]

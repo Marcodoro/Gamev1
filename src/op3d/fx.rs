@@ -730,7 +730,7 @@ pub(super) fn exam_site(
         let root = commands
             .spawn((
                 ChildOf(parent),
-                object.shape.def().pose(false, object.scale(), 0.),
+                object.shape.def().pose(false, object.scale()),
                 Visibility::Inherited,
             ))
             .id();
@@ -1012,19 +1012,16 @@ pub(super) fn field_frame(site: &super::patient::Socket) -> Transform {
 
 pub(super) fn seated_pose(plan: &super::procedure::ProcedurePlan, second: bool) -> Transform {
     let obj = plan.object;
-    let moving = second == plan.fragment;
     let prop = obj.prop(second);
-    let pos = if moving {
-        plan.position() - Vec2::from_angle(-obj.angle).rotate(prop.seat.xz())
-    } else {
-        obj.origin(second)
-    };
+    let pos = obj.origin(second);
     let scale = obj.piece_scale(second);
     let c = &plan.closure.site;
     let angle = if second && !c.profile.reveal.progressive() { -0.5 } else { obj.angle };
     let frame = Transform::from_xyz(pos.x, geometry::facet(pos.y, c.radius), pos.y)
         .with_rotation(Quat::from_rotation_y(angle));
-    frame * prop.pose(c.profile.reveal.progressive(), scale, if moving { plan.grip } else { 0. })
+    let mut pose = frame * prop.pose(c.profile.reveal.progressive(), scale);
+    pose.translation += plan.displacement(second);
+    pose
 }
 
 #[derive(Component)]

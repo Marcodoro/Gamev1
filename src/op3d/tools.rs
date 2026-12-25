@@ -656,14 +656,22 @@ pub(super) fn furnish(
                     vec3(0.,half.y,-0.75*half.z),vec3(half.x*0.68,0.002,half.z*0.28),Quat::IDENTITY);
                 commands.entity(stain).insert((Residue(id),Visibility::Hidden));
             }
+            let def = id.def();
+            let jaws = (def.design == Design::Forceps).then(|| [-1.,1.].map(|side| {
+                commands.spawn((ChildOf(root),Jaw(id,side),super::patient::Motion,Transform::from_translation(HINGE),Visibility::Inherited)).id()
+            }));
             // Dimensions and offsets on the modelling bench are millimetres, relative to the body centre.
             let mut piece = |shape, mat, pos: [f32; 3], size: [f32; 3], yaw| {
                 let unit = if kind == Room3d::Exam { EXAM_SCALE } else { 1. } * 0.001;
-                let detail = part(commands, root, shape, mat, Vec3::from_array(pos) * unit,
+                let (parent,origin) = if let Some(joints) = jaws && pos[0]!=0. {
+                    // Cross the handles at the pin, so finger rings close with the tips.
+                    let jaw = (pos[0]>0.) ^ (pos[2]>0.);
+                    (joints[usize::from(jaw)],HINGE)
+                } else { (root, Vec3::ZERO) };
+                let detail = part(commands, parent, shape, mat, Vec3::from_array(pos) * unit - origin,
                     Vec3::from_array(size) * unit, Quat::from_rotation_y(yaw));
                 commands.entity(detail).insert(bevy::light::NotShadowCaster);
             };
-            let def = id.def();
             let shape = cache.resolve(def.source, meshes);
             if let MeshSource::Gltf(_) = def.source {
                 part(commands, root, &shape, &steel, Vec3::ZERO, Vec3::ONE, Quat::IDENTITY);
@@ -735,6 +743,24 @@ pub(super) fn furnish(
                 _ => continue,
             };
             piece(&cylinder, &amber, tag, [19.,3.,19.], 0.);
+        }
+    }
+}
+
+const HINGE: Vec3 = Vec3::new(0.,0.,-0.011);
+#[derive(Component)]
+pub(super) struct Jaw(ToolId,f32);
+
+pub(super) fn hinge(work:Res<super::Workspace>, mouse:Res<ButtonInput<MouseButton>>,
+    time:Res<Time>,mut jaws:Query<(&Jaw,&mut Transform)>) {
+    let held = work.bench.held();
+    let t = 1.-(-36.*time.delta_secs()).exp();
+    for (&Jaw(id,side),mut pivot) in &mut jaws {
+        let clamped = held == Some(id) && mouse.pressed(MouseButton::Right);
+        let target = Quat::from_rotation_y(if clamped {side*0.017} else {-side*0.135});
+        if pivot.rotation != target {
+            pivot.rotation = if pivot.rotation.dot(target).abs()>0.999999 {target}
+                else {pivot.rotation.slerp(target,t)};
         }
     }
 }

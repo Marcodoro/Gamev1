@@ -16,6 +16,35 @@ pub struct SiteDef {
     pub regions: &'static [TreatmentZone],
     pub profile: SiteProfile,
 }
+// SCALABILITY: a case resolves its treatment socket once. New regions add a
+// socket mapping, vessel vocabulary and film layout in radiograph.rs. Keep
+// targets and vessels in the same site-local metres for both views.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum AnatomyRegion { LeftArm, LeftShoulder, Torso }
+
+impl From<TreatmentZone> for AnatomyRegion {
+    fn from(zone: TreatmentZone) -> Self {
+        match zone {
+            Forearm => Self::LeftArm,
+            Shoulder => Self::LeftShoulder,
+            Torso => Self::Torso,
+        }
+    }
+}
+
+impl AnatomyRegion {
+    fn localize(self, hazard: &mut SurgicalHazardSpec) {
+        let HazardKind::MajorVessel { .. } = hazard.kind;
+        let (label, patched, aborted) = match self {
+            Self::LeftArm => ("BRACHIAL ARTERY", "BRACHIAL NICK — PATCHED", "BRACHIAL NICK — ABORTED"),
+            Self::LeftShoulder => ("AXILLARY ARTERY", "AXILLARY NICK — PATCHED", "AXILLARY NICK — ABORTED"),
+            Self::Torso => ("AORTA", "Aorta nick — patched", "Aorta nick — aborted"),
+        };
+        // The sensor ID is stable across presentations and never a display label.
+        (hazard.label, hazard.patched_note, hazard.aborted_note) = (label, patched, aborted);
+    }
+}
+
 pub(super) type HazardId = &'static str;
 
 // SCALABILITY: register a hazard in the site profile. Its ID joins the Rapier
@@ -57,6 +86,7 @@ pub(super) struct TargetZone {
 // moving socket. Add landmarks, target footprints and hazard rows here. Film,
 // contact and world models consume this same plane, never separate pixel offsets.
 pub(super) struct CaseAnatomySpec {
+    pub region: AnatomyRegion,
     pub half: Vec2,
     pub landmarks: [Vec2; 3],
     pub target_zone: TargetZone,
@@ -65,19 +95,20 @@ pub(super) struct CaseAnatomySpec {
 }
 
 impl CaseAnatomySpec {
-    pub fn resolve(profile: SiteProfile, object: procedure::Object, seed: u64) -> Self {
+    pub fn resolve(profile: SiteProfile, object: procedure::Object, seed: u64, region: AnatomyRegion) -> Self {
         let half = vec2(profile.half.x, 0.018);
         let mut rng = Dice(seed ^ 0x7d1d_78da);
         let center = if profile.reveal.progressive() {
             vec2((rng.next() % 21) as f32 - 10., (rng.next() % 9) as f32 - 4.) * 0.001
         } else { Vec2::ZERO };
         let mut hazards = profile.hazards.to_vec();
+        for h in &mut hazards { region.localize(h); }
         // Flip the layout as a unit so the lower and upper approaches vary.
         if rng.next() & 1 != 0 {
             for hazard in &mut hazards { hazard.center.z *= -1.; }
         }
         Self {
-            half,
+            region, half,
             landmarks: [vec2(-0.88, -0.8), vec2(0.82, -0.67), vec2(-0.62, 0.84)].map(|p| p * half),
             target_zone: TargetZone { center, radius: 0.0045 },
             hazards,
@@ -131,7 +162,7 @@ impl CaseDef {
     pub fn site(&self) -> SiteDef {
         self.sites[0]
     }
-    fn plan(&self, seed: u64, mut object: procedure::Object) -> ProcedurePlan {
+    fn plan(&self, seed: u64, mut object: procedure::Object, zone: TreatmentZone) -> ProcedurePlan {
         let profile = self.site().profile;
         object.angle += profile.reveal.axis();
         if profile.reveal.progressive() && object.second {
@@ -145,7 +176,7 @@ impl CaseDef {
             object,
             self.time_budget_secs,
             self.risk_weight,
-            profile,
+            CaseAnatomySpec::resolve(profile,object,seed,zone.into()),
         );
         plan.wash.exclude((!profile.reveal.progressive()).then_some(plan.closure.site));
         if self.modifiers.require_prep {
@@ -410,7 +441,7 @@ impl Case {
             object.angle=0.;
             object.second=false;
         }
-        let plan=def.plan(seed,object);
+        let plan=def.plan(seed,object,zone);
         let mut exam=Exam::new(seed);
         exam.kind=def.id;
         Self {
@@ -545,7 +576,7 @@ impl Case {
             rep -= (i32::from(p.errors) + skips + (p.overdue()/12.).ceil() as i32
                 + 2*i32::from(p.critical)).min(15);
             bill.complaint |= p.critical || p.errors>=8;
-            bill = super::clinic_hub::resolve_procedure_outcome(bill, &p.summary);
+            bill = super::clinic_hub::score_procedure(bill, &p.summary);
         }
         // Room penalties are posted once, with the signed invoice.
         if self.wrong_room { bill.supplies += 28; bill.risk += 18; }
@@ -554,16 +585,6 @@ impl Case {
         (bill,rep)
     }
 
-    pub fn settle(&mut self, c: &mut crate::career::Career, fees: Fees) -> bool {
-        if !self.done() || !self.exam.submitted || self.record.receipt.is_some() || c.cases>=3 { return false; }
-        let (invoice,rep) = self.report(fees);
-        let before = c.heat;
-        invoice.post(c);
-        self.record.reputation = c.adjust_reputation(rep);
-        self.record.suspicion = c.heat-before;
-        self.record.receipt = Some(invoice);
-        true
-    }
 
     pub fn quick_tool(&self) -> Option<ToolId> {
         let s = self.plan.current();
@@ -652,7 +673,7 @@ impl Case {
 
 #[expect(clippy::too_many_arguments, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
 pub(super) fn prepare(
-    mut commands: Commands, mut clinic: ResMut<super::Clinic>, rooms: Res<Rooms>, mut rig: ResMut<Rig>, mut work: ResMut<Workspace>,
+    mut commands: Commands, clinic: Res<super::Clinic>, rooms: Res<Rooms>, mut rig: ResMut<Rig>, mut work: ResMut<Workspace>,
     kit: Res<patient::Kit>, fx: Res<super::fx::Kit>, mut hub: ResMut<super::clinic_hub::ClinicState>,
     mut meshes: ResMut<Assets<Mesh>>, table: Res<TablePlacement>, old: Query<Entity, With<PatientRoot>>,
     window: Single<&Window>, mouse: Res<ButtonInput<MouseButton>>,
@@ -668,7 +689,6 @@ pub(super) fn prepare(
         let previous = work.case.record.seed;
         let mut seed = next_seed(previous);
         if signed {
-            work.advance_day(&mut clinic.game);
             if work.preview.is_none() { seed = distinct_after(previous, admission(&clinic.game.c),false); }
             rig.pending = Some(Station::ExamDoor);
         }
@@ -818,12 +838,12 @@ pub(super) mod tests {
             let before=(c.slot_open(),c.prop_present());
             let mut effects=Vec::new();
             for point in [vec2(-0.09,-0.014),vec2(0.09,-0.014),vec2(0.09,0.014),vec2(-0.09,0.014)] {
-                c.plan.tick(0.02,Some(procedure::Contact{id:ToolId::Swab,point,speed:0.1}),1,&mut effects);
+                c.plan.tick(0.02,Some(procedure::Contact {pinch:false, id:ToolId::Swab,point,speed:0.1}),1,&mut effects);
                 if c.plan.wash.complete(){break;}
             }
             assert!(c.plan.wash.complete());
             for i in 0..180 {
-                let held=(i<30).then_some(procedure::Contact{id:ToolId::Swab,point:Vec2::ZERO,speed:0.});
+                let held=(i<30).then_some(procedure::Contact {pinch:false, id:ToolId::Swab,point:Vec2::ZERO,speed:0.});
                 c.plan.tick(1./60.,held,1,&mut effects);
                 assert_eq!((c.slot_open(),c.prop_present()),before);
                 assert_eq!((c.plan.loss.value,c.plan.loss.trace_end,c.plan.errors),(0.,0.,0));
@@ -894,7 +914,7 @@ pub(super) mod tests {
         c.def = &VARIANT;
         c.record.true_zone = c.def.site().regions[0];
         let object = Object { offset: Vec2::ZERO, angle: 0., ..Object::new(81, 1, false, c.def.props) };
-        c.plan = c.def.plan(81, object);
+        c.plan = c.def.plan(81, object, c.zone());
         assert_eq!((c.zone(), c.plan.object.shape), (Shoulder, Shape::Ring));
         assert_eq!(c.plan.closure.site.profile.pairs, 3);
         assert_eq!(c.plan.closure.site.angle, 0.12);
@@ -920,9 +940,9 @@ pub(super) mod tests {
             let obj=c.plan.object;
             let mut effects=vec![];
             for point in [obj.offset,vec2(-0.09,-0.014),vec2(0.09,-0.014),vec2(0.09,0.014),vec2(-0.09,0.014)] {
-                c.plan.tick(0.02,Some(procedure::Contact{id:ToolId::Swab,point,speed:0.1}),1,&mut effects);
+                c.plan.tick(0.02,Some(procedure::Contact {pinch:false, id:ToolId::Swab,point,speed:0.1}),1,&mut effects);
                 assert!(c.prop_present() && c.slot_open());
-                assert_eq!(c.plan.position(),obj.offset);
+                assert_eq!(c.plan.object.offset,obj.offset);
                 if c.plan.wash.complete(){break;}
             }
             assert!(c.plan.wash.coverage()>=0.9);
@@ -1068,7 +1088,7 @@ pub(super) mod tests {
         assert!(c.plan.active_interrupt.is_none() && c.plan.summary.complications.is_empty() && c.plan.blade_fee() == 0);
         assert_eq!(c.plan.summary.shortcuts, Default::default());
         assert_eq!(c.plan.closure.count(), 0);
-        assert_eq!((c.plan.incision.path.mask, c.plan.incision.spread, c.plan.grip), (0, 0., 0.));
+        assert_eq!((c.plan.incision.path.mask, c.plan.incision.spread, c.plan.displacement(false)), (0, 0., Vec3::ZERO));
         assert_eq!(world.resource::<Rig>().zoom, 0.);
         assert!(!world.resource::<Rig>().zoomed());
     }
@@ -1113,7 +1133,7 @@ pub(super) mod tests {
             assert_eq!(id, if path == Path::Cheap { ToolId::Wipe } else { ToolId::Swab });
             let p = &mut c.plan;
             for _ in 0..120 {
-                p.tick(0.03, Some(procedure::Contact { id, point: Vec2::ZERO, speed: 0. }), 1, &mut vec![]);
+                p.tick(0.03, Some(procedure::Contact {pinch:false,  id, point: Vec2::ZERO, speed: 0. }), 1, &mut vec![]);
                 if p.wash.coverage() > 0. {
                     break;
                 }
@@ -1242,9 +1262,9 @@ pub(super) mod tests {
             assert!(after<rep && bill.net()<before.net());
             let mut career = crate::career::Career::new(false);
             let cash = career.cash;
-            assert!(c.settle(&mut career,fees));
+            assert!(super::super::clinic_hub::resolve_procedure_outcome(&mut c,&mut career,fees));
             let once = career.clone();
-            assert!(!c.settle(&mut career,fees));
+            assert!(!super::super::clinic_hub::resolve_procedure_outcome(&mut c,&mut career,fees));
             assert_eq!(career,once);
             assert_eq!(career.cash,cash+bill.net());
         }

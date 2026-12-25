@@ -115,7 +115,7 @@ impl Career {
         self.progress.stars >= stars && self.cash >= price && !self.progress.has(i)
     }
     pub fn repayment(&self) -> i32 {
-        if self.cases != 3 || self.lost() {
+        if !self.day_complete() || self.lost() {
             return 0;
         }
         self.story

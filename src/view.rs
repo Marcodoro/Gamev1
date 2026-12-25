@@ -1104,7 +1104,7 @@ fn menu(c: &mut Canvas, g: &Game) {
                     TEAL,
                 );
                 c.right(R, 125, &format!("Nacht {:02}", saved.day), INK);
-                let info = if saved.ending().is_some() || saved.lost() && saved.cases == 3 {
+                let info = if saved.ending().is_some() || saved.lost() && saved.day_complete() {
                     "Schlussbericht öffnen".to_owned()
                 } else if let Some(story) = &saved.story {
                     format!("Restschuld   {} €", story.debt)
@@ -1625,7 +1625,7 @@ fn bill(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
     if next.ending().is_none() {
         forecast.finish_day();
     }
-    let danger = next.ending().is_some() || (next.cases == 3 && forecast.lost());
+    let danger = next.ending().is_some() || (next.day_complete() && forecast.lost());
     let audit = forecast.fines > 0;
     let complaint = next.complaints > g.c.complaints;
     c.r(57, 42, 536, 272, NIGHT);
@@ -1766,7 +1766,7 @@ fn bill(c: &mut Canvas, g: &Game, p: Vec2, t: f32) {
         if danger || audit { CORAL } else { PAPER },
     );
     grade_stamp(c, 472, 45, 104, 34, grade, grade_style(grade).2, t);
-    let last = next.cases == 3 || next.rep == 0;
+    let last = next.day_complete() || next.rep == 0;
     let limit = next.risk_limit() as f32;
     animated_bar(c,
         473,

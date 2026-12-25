@@ -68,7 +68,7 @@ impl Game {
     }
 
     pub fn can_choose(&self) -> bool {
-        self.c.seed != 0 && !self.training() && self.c.paid == 0 && self.c.cases < 3
+        self.c.seed != 0 && !self.training() && self.c.paid == 0 && !self.c.day_complete()
     }
 
     pub fn available(&self, slot: i32) -> bool {

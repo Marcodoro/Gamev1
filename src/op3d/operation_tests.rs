@@ -88,6 +88,78 @@ fn only_a_real_cut_reserves_the_fee_and_a_broke_clinic_can_always_cut() {
 }
 
 #[test]
+fn signed_invoices_drive_the_day_once_and_only_start_day_opens_a_new_queue() {
+    let (mut game, mut work, mut hub) = access_case();
+    let initial = work.career(&game).clone();
+    let mut previous_seed = 0;
+    for patient in 1..=PATIENTS_PER_DAY {
+        if patient == 1 {
+            let p = &mut work.case.plan;
+            p.choose_blade(CHEAP.tool);
+            let h = p.spec.anatomy.half.x;
+            let z = p.spec.anatomy.hazards[0].center.z;
+            trace(&mut hub, p, z, h);
+            trace(&mut hub, p, z, h);
+            assert!(p.interrupted());
+            p.sew_pair(0);
+            trace(&mut hub, p, 0., h);
+            p.finish();
+            for pair in 0..p.closure.site.profile.minimum() {
+                p.sew_pair(pair);
+            }
+            p.finish_seal().unwrap();
+        } else {
+            hub.visit(Target::Next, &mut work);
+            work.case.exam.zone = work.case.zone();
+            work.case.exam.located = true;
+            work.case.submit();
+        }
+        while !work.case.done() {
+            work.case.plan.finish();
+        }
+        previous_seed = work.case.record.seed;
+        let quote = work.case.fees(&game, work.career(&game));
+        let _ = work.case.report(quote);
+        assert_eq!(hub.day.patients_completed_today, patient - 1);
+        work.test_cash = Some(500);
+        hub.settle(&mut work, &mut game);
+        assert!(work.case.record.receipt.is_none());
+        work.test_cash = None;
+        hub.settle(&mut work, &mut game);
+        let once = hub.day;
+        hub.settle(&mut work, &mut game);
+        assert_eq!(hub.day, once);
+        let c = work.career(&game);
+        assert_eq!(once.patients_completed_today, patient);
+        assert_eq!(once.totals.daily_cash_delta, c.cash - initial.cash);
+        assert_eq!(once.totals.daily_suspicion_delta, c.heat - initial.heat);
+        assert_eq!(once.totals.daily_shortcuts_taken, 1);
+        assert_eq!(once.totals.daily_complications_count, 1);
+        assert_eq!(hub.day_complete(), patient == PATIENTS_PER_DAY);
+        hub.arrive(&mut work, &mut game);
+    }
+    assert!(hub.day_complete() && hub.visit(Target::Next, &mut work).is_none());
+    assert_eq!(work.career(&game).day, 1);
+    hub.start_day(&mut work, &mut game);
+    assert_eq!(
+        (hub.day.day_number, hub.day.patients_completed_today),
+        (2, 0)
+    );
+    assert_ne!(work.case.record.seed, previous_seed);
+    assert_eq!(hub.day.totals, Default::default());
+    assert!(hub.queue.iter().all(Option::is_some) && hub.active_patient.is_none());
+    pristine(&work.case.plan);
+    hub.start_day(&mut work, &mut game);
+    assert_eq!(hub.day.day_number, 2);
+    work.session = None;
+    work.enter(&game);
+    hub.arrive(&mut work, &mut game);
+    assert_eq!(hub.day.day_number, 1);
+    assert_eq!(hub.day.patients_completed_today, 0);
+    assert_eq!(hub.day.totals, Default::default());
+}
+
+#[test]
 fn film_landmarks_match_the_seated_prop_and_rapier_plane() {
     use super::super::{displays::film_point, fx::seated_pose};
     for def in cases::REGISTRY
@@ -211,7 +283,7 @@ fn vessel_contact_interrupts_access_until_the_last_repair_eyelet() {
         assert!(!p.interrupted() && p.incision.mark == 1.);
         trace(&mut hub, p, z, h);
         assert!(p.interrupted() && p.summary.complications[0].state == ComplicationState::Active);
-        assert_eq!(p.current().label, cases::AORTA.label);
+        assert_eq!(p.current().label, p.spec.anatomy.hazards[0].label);
         assert!(p.patient_line().unwrap().contains("Fix that"));
         assert!(p.cutting() && p.stitching() && p.finish_seal().is_err());
         assert_eq!(p.stitches().site.profile.pairs, expected);
@@ -273,7 +345,7 @@ fn unpatched_nick_times_out_to_one_aborted_invoice() {
     hub.settle(&mut work, &mut game);
     assert_eq!(work.career(&game), &once);
     hub.arrive(&mut work, &mut game);
-    assert!(hub.notice.contains("Aorta nick — aborted"));
+    assert!(hub.notice.to_uppercase().contains("NICK — ABORTED"));
     pristine(&work.case.plan);
 }
 
@@ -307,7 +379,7 @@ fn partial_seal_and_patch_are_scored_together_and_reset_on_retirement() {
         risk: 0,
         complaint: false,
     };
-    let scored = resolve_procedure_outcome(quote, &p.summary);
+    let scored = score_procedure(quote, &p.summary);
     assert_eq!(
         scored.payout,
         100 - chart::EARLY_CLOSE_DEDUCTION - PATCH_DEDUCTION - scored.lines.trauma
@@ -330,7 +402,7 @@ fn partial_seal_and_patch_are_scored_together_and_reset_on_retirement() {
     hub.arrive(&mut work, &mut game);
     assert!(
         hub.notice.contains("2/5 pairs — optimistic")
-            && hub.notice.contains("Aorta nick — patched")
+            && hub.notice.to_uppercase().contains("NICK — PATCHED")
     );
     pristine(&work.case.plan);
     hub.visit(Target::Next, &mut work);

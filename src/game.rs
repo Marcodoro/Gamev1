@@ -667,7 +667,7 @@ impl Game {
     }
     pub fn variant(&self) -> usize {
         if self.c.seed == 0 {
-            return ((self.c.day - 1) * 3 + self.c.cases) as usize;
+            return ((self.c.day - 1) * crate::career::PATIENTS_PER_DAY as i32 + self.c.cases) as usize;
         }
         12 + crate::shift::draw(self.c.seed, self.c.day, 41 + self.file(self.c.cases) as u32)
             % 60000
@@ -1273,7 +1273,7 @@ impl Game {
         self.page = Desk;
         if self.c.ending().is_some() {
             self.page = Ending;
-        } else if self.c.cases == 3 || self.c.rep == 0 {
+        } else if self.c.day_complete() || self.c.rep == 0 {
             self.c.finish_day();
             self.page = if self.c.ending().is_some() {
                 Ending
@@ -1615,7 +1615,7 @@ impl Game {
                     self.c = c;
                     self.page = if self.c.ending().is_some() {
                         Ending
-                    } else if self.c.cases == 3 || self.c.rep == 0 {
+                    } else if self.c.day_complete() || self.c.rep == 0 {
                         Report
                     } else if self.c.assigned {
                         Desk

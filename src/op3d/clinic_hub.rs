@@ -14,11 +14,56 @@ const ABORT_SUSPICION: i32 = 8;
 const TRAUMA_MAX: i32 = 12;
 const TRAUMA_PER_RISK: i32 = 3;
 
-// SCALABILITY: one pure settlement calculation serves both previews and the
-// guarded signed invoice. Apply Step 2 character modifiers here. Post the day
-// ledger and Step 3 walk-in/economy effects at ClinicState::settle, after the
-// receipt guard succeeds. Field systems never write to the clinic.
-pub(super) fn resolve_procedure_outcome(mut bill: chart::Invoice, summary: &ProcedureSummary) -> chart::Invoice {
+pub(super) use crate::career::PATIENTS_PER_DAY;
+
+#[path="day_overview.rs"]
+pub(super) mod day_overview;
+
+// SCALABILITY: day length is independent of the number of waiting chairs.
+// The HUD mirrors the career's signed data, never a second running ledger.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct DayCycleState {
+    day_number: u32,
+    patients_completed_today: u32,
+    totals: crate::career::DailyTotals,
+}
+impl DayCycleState {
+    fn read(c: &crate::career::Career) -> Self {
+        Self { day_number: c.day as u32, patients_completed_today: c.cases as u32, totals: c.daily }
+    }
+    fn complete(self) -> bool { self.patients_completed_today >= PATIENTS_PER_DAY }
+}
+
+// SCALABILITY: previews only call score_procedure. Step 2 character tells
+// affect the signed quote before post. Any future rent belongs in the existing
+// end-of-day close. Step 3 walk-ins and undercover cases post through this same
+// receipt guard, with no ledger writes from input, report views or F9.
+pub(super) fn resolve_procedure_outcome(case:&mut cases::Case, c:&mut crate::career::Career, fees:chart::Fees) -> bool {
+    if !case.done() || !case.exam.submitted || case.practice || case.record.receipt.is_some() || c.day_complete() {
+        return false;
+    }
+    let (invoice,rep) = case.report(fees);
+    let cash = c.cash;
+    let heat = c.heat;
+    invoice.post(c);
+    case.record.reputation = c.adjust_reputation(rep);
+    case.record.suspicion = c.heat-heat;
+    case.record.receipt = Some(invoice);
+    if c.day_complete() && c.ending().is_none() { c.finish_day(); }
+    let notes = invoice.shortcuts;
+    let d = &mut c.daily;
+    // The test build may top up its wallet between patients. Only real
+    // transaction deltas, including previously paid tools, enter the totals.
+    d.daily_cash_delta += c.cash - cash - case.record.purchases;
+    d.daily_suspicion_delta += c.heat - heat + case.record.purchase_risk;
+    d.daily_shortcuts_taken += u32::from(notes.early()) + u32::from(notes.office_prep)
+        + notes.dirty_count() as u32 + case.plan.spec.steps.iter().filter(|s|s.skipped).count() as u32;
+    d.daily_complications_count += case.plan.summary.complications.len() as u32;
+    true
+}
+
+
+pub(super) fn score_procedure(mut bill: chart::Invoice, summary: &ProcedureSummary) -> chart::Invoice {
     let notes = summary.shortcuts;
     bill.shortcuts = notes;
     if let Some(result) = notes.closure.filter(|r| r.early()) {
@@ -72,7 +117,7 @@ struct ClinicRoomSlot {
     seats: &'static [Vec2],
 }
 
-const SEATS: [Vec2; 3] = [
+const SEATS: &[Vec2] = &[
     Vec2::new(-4.75, 2.1),
     Vec2::new(-3.55, 2.1),
     Vec2::new(-2.35, 2.1),
@@ -87,7 +132,7 @@ fn floor_plan() -> [ClinicRoomSlot; 5] {
         door: vec2(door_x, bounds.max.y),
         unlocked: kind != Expansion,
         tier: u8::from(kind != Expansion),
-        seats: if kind == Waiting { &SEATS } else { &[] },
+        seats: if kind == Waiting { SEATS } else { &[] },
     };
     [
         bay(0, "WAITING", Waiting, Rect::new(-6., 1., 2.8, 4.), 0.),
@@ -152,10 +197,11 @@ pub(super) enum Target {
 pub(super) struct ClinicState {
     cash: i32,
     suspicion: i32,
-    day: i32,
+    day: DayCycleState,
+    pub start_requested: bool,
     cases_completed: i32,
     rooms: [ClinicRoomSlot; 5],
-    queue: [Option<PatientQueueEntry>; 3],
+    queue: [Option<PatientQueueEntry>; SEATS.len()],
     active_patient: Option<PatientQueueEntry>,
     session: Option<(bool, bool, u32, i32)>,
     pub pending: Option<Target>,
@@ -169,10 +215,11 @@ impl Default for ClinicState {
         Self {
             cash: 0,
             suspicion: 0,
-            day: 1,
+            day: DayCycleState {day_number:1,patients_completed_today:0,totals:default()},
+            start_requested: false,
             cases_completed: 0,
             rooms: floor_plan(),
-            queue: [None; 3],
+            queue: [None; SEATS.len()],
             active_patient: None,
             session: None,
             pending: None,
@@ -186,12 +233,25 @@ impl Default for ClinicState {
 impl ClinicState {
 
     pub fn settle(&mut self, work: &mut Workspace, game: &mut Game) {
-        if work.case.record.receipt.is_some() { return; }
+        if work.test_cash.is_some() || work.case.record.receipt.is_some() { return; }
         work.settle(game);
         if work.case.record.receipt.is_some() {
             let c = work.career(game);
             (self.cash, self.suspicion) = (c.cash, c.heat);
+            self.day = DayCycleState::read(c);
         }
+    }
+
+    pub fn day_complete(&self) -> bool { self.day.complete() }
+
+    pub fn start_day(&mut self, work:&mut Workspace,game:&mut Game) {
+        if !self.day_complete() || work.test_cash.is_some() { return; }
+        work.return_kit();
+        work.advance_day(game);
+        let seed=cases::admission(work.career(game));
+        Self::load(work,PatientQueueEntry::new(seed,0,0));
+        *self=Self::default();
+        self.arrive(work,game);
     }
 
     fn next(&self) -> Option<PatientQueueEntry> {
@@ -235,16 +295,25 @@ impl ClinicState {
         self.pending = None;
         if self.session != work.session || self.queue.iter().all(Option::is_none) {
             *self = Self::default();
-            self.cases_completed = (work.career(game).day - 1).max(0) * 3 + work.career(game).cases;
+            self.cases_completed = (work.career(game).day - 1).max(0) * PATIENTS_PER_DAY as i32 + work.career(game).cases;
             let mut seed = work.case.record.seed;
-            for seat in 0..3 {
+            for seat in 0..SEATS.len() {
                 self.queue[seat] = Some(PatientQueueEntry::new(seed, seat, seat as u64));
-                if seat < 2 {
+                if seat+1 < SEATS.len() {
                     let next = cases::cycle_seed(seed);
                     let def = cases::select(next, super::chart::PatientChart::new(next).age).0;
                     seed = self.refill(next, def);
                 }
             }
+        }
+        let c = work.career(game);
+        self.day = DayCycleState::read(c);
+        if self.day_complete() {
+            self.session = work.session;
+            self.active_patient = None;
+            self.pending = None;
+            (self.cash, self.suspicion) = (c.cash,c.heat);
+            return;
         }
         // Workspace owns the transaction, including all scan, stock and risk adjustments.
         if let Some(bill) = work.case.record.receipt
@@ -266,9 +335,8 @@ impl ClinicState {
             self.queue[entry.seat] = Some(PatientQueueEntry::new(
                 self.refill(entry.seed, entry.def),
                 entry.seat,
-                3 + self.cases_completed as u64,
+                SEATS.len() as u64 + self.cases_completed as u64,
             ));
-            work.advance_day(game);
             Self::load(work, self.next().unwrap());
         } else if self.active_patient.is_none() && work.case.practice {
             Self::load(work, self.next().unwrap());
@@ -285,7 +353,7 @@ impl ClinicState {
         }
         self.session = work.session;
         let c = work.career(game);
-        (self.cash, self.suspicion, self.day) = (c.cash, c.heat, c.day);
+        (self.cash, self.suspicion) = (c.cash, c.heat);
     }
     pub fn refresh_funds(&mut self, work: &Workspace, game: &Game) {
         self.cash = work.career(game).cash;
@@ -298,6 +366,7 @@ impl ClinicState {
     }
 
     pub fn visit(&mut self, target: Target, work: &mut Workspace) -> Option<Room3d> {
+        if self.day_complete() {return None;}
         let target = match target {
             Target::Room(index) => {
                 let room = self.rooms.get(index)?;
@@ -447,6 +516,7 @@ pub(super) fn occupants(
 pub(super) struct Tint(Target, Handle<StandardMaterial>, Handle<StandardMaterial>);
 
 pub(super) fn hud(commands: &mut Commands, backdrop: Entity) {
+    day_overview::spawn(commands,backdrop);
     let root = commands
         .spawn((
             ChildOf(backdrop),
@@ -532,7 +602,7 @@ pub(super) fn update(
     mut tints: Query<(&Tint, &mut MeshMaterial3d<StandardMaterial>)>,
     mut previous: Local<Option<(Option<Target>, i32, i32, bool, bool, usize)>>,
 ) {
-    let show = mode.playing() && rig.room == Room3d::ClinicHub;
+    let show = mode.playing() && rig.room == Room3d::ClinicHub && !state.day_complete();
     let display = if show { Display::Flex } else { Display::None };
     let entered = hud.display != display;
     if entered {
@@ -598,12 +668,12 @@ pub(super) fn update(
             Readout::Ledger => {
                 let _ = write!(
                     line,
-                    "CLINIC   /   DAY {}     CASH {} EUR     SUSPICION {}     QUEUE {}     CASES {}",
-                    state.day,
+                    "CLINIC   /   DAY {}     CASH {} EUR     SUSPICION {}     QUEUE {}     TODAY {}/{PATIENTS_PER_DAY}",
+                    state.day.day_number,
                     state.cash,
                     state.suspicion,
                     state.queue.iter().flatten().count(),
-                    state.cases_completed
+                    state.day.patients_completed_today
                 );
             }
             Readout::Notice => {

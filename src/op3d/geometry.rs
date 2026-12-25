@@ -1031,7 +1031,14 @@ mod tests {
                 case.plan.access(None, false, false, 0.016);
             }
             assert!(halfway > 0 && halfway < previous && case.prop_present());
-            case.plan.grip = 0.8;
+            for n in 0..=45 {
+                let grip = super::super::procedure::Contact {
+                    id: super::super::tools::ToolId::Forceps, pinch:true, speed:0.1,
+                    point:seat.translation.xz() + Vec2::X * n as f32 * 0.0015,
+                };
+                case.plan.tick(1./60.,Some(grip),0,&mut Vec::new());
+                if case.plan.extracted { break; }
+            }
             let lifted = seated_pose(&case.plan, false);
             assert!(lifted.translation.y > 0. && lifted.translation.x > seat.translation.x);
         }

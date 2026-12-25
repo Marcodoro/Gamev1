@@ -8,6 +8,7 @@ mod displays;
 mod exam;
 mod fx;
 mod field;
+mod extraction;
 mod dev;
 mod garment;
 mod lighting;
@@ -131,9 +132,9 @@ impl Plugin for OpRoomPlugin {
             .add_systems(PreUpdate, (dev::input, switch.run_if(dev::unblocked), fund_build).chain().after(InputSystems))
             .add_systems(Update, (resize, ui::resize, lighting::sync_room_lighting.before(camera::navigate)))
             .add_systems(Update, (camera::navigate.run_if(dev::unblocked),
-                (cases::prepare, interact, sync_models, tools::return_bays, patient::animate, garment::animate, ui::clipboard, ui::accounts, ui::update, ui::panels).chain().run_if(playing).run_if(dev::unblocked).run_if(|rig:Res<Rig>|rig.room!=Room3d::ClinicHub),
+                (cases::prepare, interact, sync_models, tools::hinge, tools::return_bays, patient::animate, garment::animate, ui::clipboard, ui::accounts, ui::update, ui::panels).chain().run_if(playing).run_if(dev::unblocked).run_if(|rig:Res<Rig>|rig.room!=Room3d::ClinicHub),
                 (fx::sync, collection::sync, fx::seam_view, fx::upload, loss::hand).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
-                lighting::field_shadows, clinic_hub::occupants, patient::blink.run_if(playing), clinic_hub::update.run_if(dev::unblocked), displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
+                lighting::field_shadows, clinic_hub::occupants, patient::blink.run_if(playing), clinic_hub::update.run_if(dev::unblocked), clinic_hub::day_overview::update.run_if(dev::unblocked), displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
         app.add_systems(Update, ui::fps.run_if(playing));
         if DEV_TEST_TOOLS_ENABLED {
@@ -345,6 +346,21 @@ fn switch(
         work.enter(&clinic.game);
     } else if !window.focused {
         return;
+    } else if mode.playing() && hub.day_complete() && work.test_cash.is_none() {
+        if rig.room != Room3d::ClinicHub {
+            // Posting the last receipt makes its report visible. Leave it on
+            // screen until the player acknowledges it, even in close-up.
+            if work.case.record.receipt.is_some() && work.case.active(rig.room) && !back && !escape {
+                return;
+            }
+            work.leave_room(rig.room);
+            hub.arrive(&mut work,&mut clinic.game);
+            rig.enter(Room3d::ClinicHub);
+            rooms.show(&mut commands,Some(rig.room));
+        } else if hub.start_requested {
+            hub.start_day(&mut work,&mut clinic.game);
+        }
+        return;
     } else if mode.in_panel() {
         if !toggle && matches!(clinic.game.page, Page::Computer | Page::Storage | Page::Market) {
             return;
@@ -387,7 +403,7 @@ fn switch(
                 let game = &mut clinic.game;
                 game.page = Page::Start;
                 game.choose(3);
-                if game.page == Page::Report { game.choose(2); }
+                if game.page == Page::Report && !game.c.day_complete() { game.choose(2); }
                 work.enter(game);
                 hub.arrive(&mut work,game);
                 rig.enter(Room3d::ClinicHub);
@@ -480,6 +496,7 @@ impl Workspace {
     fn leave_room(&mut self, room: Room3d) {
         self.case.plan.stitches_mut().cancel();
         self.case.plan.incision.cancel();
+        self.case.plan.drop_forceps();
         let bench = self.bench_mut(room);
         bench.release();
         bench.drop_floor();
@@ -515,9 +532,9 @@ impl Workspace {
 
     fn enter(&mut self, game: &Game) {
         // A title-screen visit must never replace a saved hospital.
-        let closed = game.page == Page::Report && self.case.record.receipt.is_some();
+        let closed = game.page == Page::Report;
         let preview = game.training() || game.parked.is_some() || game.c.paid != 0
-            || (game.c.cases >= 3 && !closed)
+            || (game.c.day_complete() && !closed)
             || !matches!(game.page, Page::Desk | Page::Computer | Page::Office | Page::Lobby
                 | Page::Storage | Page::Projects | Page::Ledger | Page::Report);
         let key = (preview, game.training(), game.c.seed, game.c.day);
@@ -655,11 +672,10 @@ impl Workspace {
         if !self.case.exam.submitted || self.case.record.receipt.is_some() { return; }
         let fees = self.case.fees(game,self.career(game));
         let c = self.preview.as_mut().unwrap_or(&mut game.c);
-        if !self.case.settle(c, fees) { return; }
-        if c.cases == 3 && c.ending().is_none() { c.finish_day(); }
+        if !clinic_hub::resolve_procedure_outcome(&mut self.case,c,fees) { return; }
         if self.preview.is_none() {
             if game.c.ending().is_some() { game.page = Page::Ending; }
-            else if game.c.cases == 3 { game.page = Page::Report; }
+            else if game.c.day_complete() { game.page = Page::Report; }
             game.save();
         }
     }
@@ -669,7 +685,7 @@ impl Workspace {
             self.enter(game);
             return;
         }
-        if self.career(game).cases < 3 { return; }
+        if !self.career(game).day_complete() { return; }
         if let Some(c) = &mut self.preview {
             if c.lost() {
                 self.session = None;
@@ -907,6 +923,9 @@ fn interact(
         }
         return;
     }
+    let pinch = room == Room3d::Op && window.focused && mouse.pressed(MouseButton::Right)
+        && work.bench.held().is_some_and(|id|id.def().allows(procedure::Action::Extract));
+    let carrying = mouse.pressed(MouseButton::Left) || pinch;
     if !window.focused || !(prep || patient) || overlay {
         work.bench_mut(room).release();
     } else if closing || cutting {
@@ -949,7 +968,7 @@ fn interact(
             if stash {
                 work.hint = if over_drawer { "RELEASE / DIRTY DRAWER  RISK" } else { "CLEAN RETURN   /   LEFT DRAWER TO SKIP" };
             }
-            if !mouse.pressed(MouseButton::Left) {
+            if !carrying {
                 if over_drawer {
                     work.return_tool(tool.id,true);
                 } else if patient && !exam {
@@ -1048,7 +1067,7 @@ fn interact(
     if let Some((bump, speed)) = caster {
         game.effects.push((if bump { 1015 } else { 1014 }, (speed * 0.20).clamp(0.09, 0.42)));
     }
-    let held = if patient && rig.locked() && mouse.pressed(MouseButton::Left)
+    let held = if patient && rig.locked() && carrying
         && aim.is_some() && pointer.is_none() && window.focused { work.bench(room).in_hand() } else { None };
     if exam {
         let case = &mut work.case;
@@ -1080,26 +1099,25 @@ fn interact(
         p.missing=missing;
         if missing>0 { p.spec.steps[p.index].progress=0.; }
     }
-    if !window.focused { return; }
+    if !window.focused { work.case.plan.drop_forceps(); return; }
     let site = sockets.get(work.case.zone());
     let contact = held.and_then(|(tool,pos,speed)| {
-        if aim?.xz().distance(pos.xz())>0.065 { return None; }
+        if aim?.xz().distance(pos.xz())>0.065 && !pinch { return None; }
         let local = site.frame.inverse()*(pos-site.world_pos);
-        (local.y.abs()<0.125).then_some(procedure::Contact { id:tool.id,point:local.xz(),speed })
+        (local.y.abs()<0.125).then_some(procedure::Contact { id:tool.id,point:local.xz(),speed,pinch })
     });
     let plan = &mut work.case.plan;
     let prev = plan.index;
     let piece = plan.fragment;
-    let held_piece =
-        (room == Room3d::Op && plan.current().kind == procedure::Action::Extract && plan.engaged())
-            .then(|| fx::seated_pose(plan, piece));
+    let extracting = room == Room3d::Op && plan.current().kind == procedure::Action::Extract;
     if patient || plan.elapsed > 0. {
         plan.tick(dt.min(0.1), contact, missing, &mut game.effects);
     }
     if closing && plan.dressing {
         rig.go(Station::Overview, &table);
     }
-    let released = held_piece.filter(|_| plan.extracted || plan.fragment != piece);
+    let released = (extracting && (plan.extracted || plan.fragment != piece))
+        .then(|| fx::seated_pose(plan, piece));
     if plan.errors > 0 && plan.warning == "WRONG TOOL / CHECK STEP" {
         work.hint = "! WRONG TOOL";
     }
@@ -1157,7 +1175,8 @@ fn sync_models(
                 if plan.current().kind==procedure::Action::Extract && plan.engaged()
                     && tool.id.def().allows(procedure::Action::Extract)
                     && let Ok(root)=seam_root.single() {
-                    let seat=fx::seated_pose(plan,plan.fragment);
+                    let mut seat=fx::seated_pose(plan,plan.fragment);
+                    if let Some(grasp) = plan.grip_point() { seat.translation += grasp-plan.displacement(plan.fragment); }
                     let local=plan.closure.site.frame().compute_affine().inverse().transform_point3(seat.translation);
                     tip=root.transform_point(local);
                 }

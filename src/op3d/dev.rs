@@ -253,6 +253,7 @@ pub(super) fn input(
         panel.consumed = true;
         work.case.plan.stitches_mut().cancel();
         work.case.plan.incision.cancel();
+        work.case.plan.drop_forceps();
     }
     if panel.open {
         let viewport = viewport(window.size());

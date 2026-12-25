@@ -6,8 +6,19 @@ use std::{
     path::Path,
 };
 
+pub const PATIENTS_PER_DAY: u32 = 3;
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DailyTotals {
+    pub daily_cash_delta: i32,
+    pub daily_suspicion_delta: i32,
+    pub daily_shortcuts_taken: u32,
+    pub daily_complications_count: u32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Career {
+    pub daily: DailyTotals,
     pub hard: bool,
     pub progress: crate::progress::Progress,
     pub story: Option<crate::story::Story>,
@@ -54,6 +65,8 @@ pub struct Career {
 }
 
 impl Career {
+    pub fn day_complete(&self) -> bool { self.cases >= PATIENTS_PER_DAY as i32 }
+
     pub fn needs_refill(&self) -> bool {
         self.unfunded_cash.is_none() || self.cash != Self::BUILD_CASH
     }
@@ -76,6 +89,7 @@ impl Career {
             tomorrow: None,
             day: 1,
             cases: 0,
+            daily: DailyTotals::default(),
             cash: if hard { 110 } else { 165 },
             unfunded_cash: None,
             rep: 65,
@@ -348,6 +362,7 @@ impl Career {
         self.embargo = self.deal && self.audit_heat >= self.risk_limit();
         self.day += 1;
         self.cases = 0;
+        self.daily = DailyTotals::default();
         self.receipts = 0;
         self.expenses = 0;
         self.stock.spent = 0;
@@ -427,6 +442,13 @@ impl Career {
             line.push(' ');
             line.push_str(&story.fields().map(|n| n.to_string()).join(" "));
         }
+        // Optional terminal block. Older checkpoints have neither OP totals
+        // nor any extra tokens after the optional story fields.
+        if self.daily != DailyTotals::default() {
+            let d = self.daily;
+            line.push_str(&format!(" OP1 {} {} {} {}",d.daily_cash_delta,d.daily_suspicion_delta,
+                d.daily_shortcuts_taken,d.daily_complications_count));
+        }
         line.push('\n');
         line
     }
@@ -489,7 +511,7 @@ impl Career {
             crate::stock::Stock::starter(v[1].min(100_000_000))
         };
         let story = if matches!(version, "KLEMM-5" | "KLEMM-6" | "KLEMM-7" | "KLEMM-8")
-            && words.clone().next().is_some()
+            && words.clone().next().is_some_and(|s| s != "OP1")
         {
             let mut fields = [0; 8];
             for n in &mut fields {
@@ -499,11 +521,26 @@ impl Career {
         } else {
             None
         };
+        let mut daily = DailyTotals::default();
+        if words.clone().next() == Some("OP1") {
+            words.next();
+            daily = DailyTotals {
+                daily_cash_delta: words.next()?.parse().ok()?,
+                daily_suspicion_delta: words.next()?.parse().ok()?,
+                daily_shortcuts_taken: words.next()?.parse().ok()?,
+                daily_complications_count: words.next()?.parse().ok()?,
+            };
+            if daily.daily_cash_delta.unsigned_abs() > 100_000_000
+                || daily.daily_suspicion_delta.unsigned_abs() > 100_000
+                || daily.daily_shortcuts_taken > 100_000 || daily.daily_complications_count > 100_000 {
+                return None;
+            }
+        }
         if words.next().is_some()
             || v.iter().any(|&i| !(-2000..=100_000_000).contains(&i))
             || v.iter().enumerate().any(|(i, &n)| i != 3 && n < 0)
             || v[1] == 0
-            || v[2] > 3
+            || v[2] > PATIENTS_PER_DAY as i32
             || v[4] > 100
             || v[5] > 200
             || v[16] > v[2]
@@ -529,6 +566,7 @@ impl Career {
             tomorrow: visits[1],
             day: v[1],
             cases: v[2],
+            daily,
             cash: v[3],
             unfunded_cash: None,
             rep: v[4],
@@ -590,4 +628,23 @@ fn build_cash_refills_without_changing_checkpoint_balance() {
     assert!(!c.needs_refill());
     assert_eq!(c.cash, 99_999);
     assert_eq!(Career::parse(&c.encode()).unwrap().cash, 3);
+}
+
+#[test]
+fn signed_day_totals_survive_resume_and_reset_with_a_new_career() {
+    let mut c = Career::new(false);
+    assert_eq!(Career::parse(&c.encode()).unwrap(), c);
+    c.assigned = true;
+    c.cases = 1;
+    c.daily = DailyTotals {
+        daily_cash_delta: -19,
+        daily_suspicion_delta: 4,
+        daily_shortcuts_taken: 2,
+        daily_complications_count: 1,
+    };
+    let mut resumed = Career::parse(&c.encode()).unwrap();
+    assert_eq!(resumed, c);
+    resumed.next_day();
+    assert_eq!(resumed.daily, DailyTotals::default());
+    assert_eq!(Career::new(false).daily, DailyTotals::default());
 }

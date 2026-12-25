@@ -4,14 +4,12 @@ use bevy::{asset::RenderAssetUsages, image::ImageSampler, prelude::*,
 use super::{Room3d, Workspace, camera::{Rig, Station}, cases::{Case, Film, Finding},
     exam::{self, Kind, Reading, Vitals}, patient::TreatmentZone, tools::ToolTier};
 use Kind::*;
-use TreatmentZone::*;
 
 const FILM_SIZE: (u32,u32) = (160,120);
-const FILM_HALF: Vec2 = Vec2::new(70., 34.);
-
-pub(super) fn film_point(a: &super::cases::CaseAnatomySpec, p: Vec2) -> Vec2 {
-    vec2(10., 25.) + a.normalized(p) * FILM_HALF * 2.
-}
+#[path = "radiograph.rs"]
+mod radiograph;
+#[cfg(test)]
+pub(super) use radiograph::film_point;
 const EXAM_SIZE: (u32,u32) = (224,168);
 const CART_SIZE: (u32,u32) = (160,50); // One live face spans both monitor mounts.
 const SAMPLE_HZ: f64 = 10.;
@@ -25,10 +23,7 @@ const DIM: Ink = [51,65,66,255];
 const GRID: Ink = [26,39,41,255];
 const CHALK: Ink = [232,230,220,255];
 const DARK: Ink = [14,19,20,255];
-const FILM: Ink = [13,21,24,255];
-const TISSUE: Ink = [49,67,74,255];
-const CORTEX: Ink = [204,219,218,255];
-const CORE: Ink = [121,149,157,255];
+
 
 pub(super) struct Canvas<'a>(&'a mut [u8], i32);
 impl Canvas<'_> {
@@ -338,145 +333,6 @@ impl Canvas<'_> {
             self.disk((a.0+(b.0-a.0)*i/n,a.1+(b.1-a.1)*i/n),radius,ink);
         }
     }
-
-    fn bone(&mut self, a: (i32,i32), b: (i32,i32), r: i32) {
-        self.stroke(a,b,r,CORTEX);
-        self.stroke(a,b,r-1,CORE);
-        for p in [a,b] {
-            self.disk(p,r+1,CORTEX);
-            self.disk(p,r,CORE);
-        }
-    }
-
-    fn planning_film(&mut self, a: &super::cases::CaseAnatomySpec) {
-        let project = |p: Vec2| {
-            let at = film_point(a, p);
-            (at.x.round() as i32, at.y.round() as i32)
-        };
-        self.rect(10,25,140,68,TISSUE);
-        self.outline(10,25,140,68,CORE);
-        for (i,&mark) in a.landmarks.iter().enumerate() {
-            self.disk(project(mark), 3, CORE);
-            self.disk(project(mark), 1 + (i & 1) as i32, CORTEX);
-        }
-        let px = FILM_HALF.x / a.half.x;
-        for h in &a.hazards {
-            let ends = [-h.half_length,h.half_length].map(|x| project(h.center.xz() + Vec2::X * x));
-            let radius = (h.radius * px).round() as i32;
-            self.stroke(ends[0],ends[1],radius,CORE);
-            self.stroke(ends[0],ends[1],(radius - 1).max(1),PALE);
-            self.line(ends[0],ends[1],TEAL);
-        }
-        let center = project(a.target_zone.center);
-        let radius = (a.target_zone.radius * px).round() as i32;
-        self.disk(center, radius, HOT);
-        self.disk(center, (radius-2).max(1), FILM);
-        self.disk(center, 1, CHALK);
-        self.ink_label("O TARGET",43,101,HOT);
-        if let Some(h) = a.hazards.first() {
-            self.ink_label(h.label,114,101,PALE);
-        }
-    }
-
-    fn film(&mut self, film: Film, distant: bool,site:Option<&super::cases::CaseAnatomySpec>) {
-        self.rect(0,0,160,120,FILM);
-        self.rect(3,3,154,114,[19,32,38,255]);
-        self.outline(3,3,154,114,DIM);
-        self.frame(160,120,CORE);
-        let affected = match film.finding { Finding::Affected(kind) => Some(kind), _ => None };
-        if distant {
-            // At overview scale a full film header would be three pixels tall.
-            self.rect(8,8,24,6,CORE);
-            self.rect(37,8,9,6,CORTEX);
-            self.rect(133,8,17,6,if affected.is_some() { HOT } else { TEAL });
-        } else {
-            self.label("X-RAY",24,8);
-            self.label(film.zone.label(),76,8);
-            let tag = match film.finding {
-                Finding::NoScan => "NO SCAN",
-                Finding::Normal => "NORMAL",
-                Finding::Resolved(Align) => "ALIGNED",
-                Finding::Resolved(_) => "CLEAR",
-                Finding::Affected(kind) => match kind {
-                    Align => "OFFSET", Seam => "SEAM", Object => "OBJECT", Heat => "HEAT",
-                },
-            };
-            self.ink_label(tag,131,8, if affected.is_some() {HOT} else {CHALK});
-        }
-        self.rect(7,19,146,1,DIM);
-        for x in [9,150] { self.disk((x,110),2,CORE); }
-        if affected.is_some() && let Some(a) = site {
-            self.planning_film(a);
-            return;
-        }
-        let offset = if affected==Some(Align) { 5 } else { 0 };
-        match film.zone {
-            Forearm => {
-                self.stroke((26,82),(94,61),19,TISSUE);
-                self.stroke((94,61),(120,53),17,TISSUE);
-                for i in 0..4 {
-                    let a = (110+i*4,42+i*7);
-                    let b = (127+i*5,30+i*8);
-                    let c = (b.0+6,b.1-4);
-                    self.stroke(a,c,4,TISSUE);
-                    self.bone(a,b,2);
-                    self.bone((b.0+3,b.1-2),c,1);
-                }
-                self.bone((107,41),(111,28),2);
-                for i in 0..3 {
-                    self.bone((96+i*3,55+i*6),(101+i*3,51+i*6),2);
-                }
-                self.bone((21,94),(93,70),3);
-                if offset == 0 { self.bone((19,76),(87,55),4); }
-                else {
-                    self.bone((19,76),(51,66),4);
-                    self.bone((59,63-offset),(87,55),4);
-                }
-            }
-            Shoulder => {
-                self.stroke((42,53),(97,53),26,TISSUE);
-                self.stroke((100,55),(123,97),16,TISSUE);
-                self.bone((25,45),(56,36),3);
-                self.bone((56,36),(83,42),3);
-                for i in 0..4 {
-                    let y = 55+i*11;
-                    self.line((26,y),(49,y-5),CORE);
-                    self.line((49,y-5),(62,y+2),CORE);
-                }
-                self.stroke((66,47),(83,54),3,CORTEX);
-                self.stroke((83,54),(82,64),3,CORTEX);
-                self.stroke((82,64),(55,92),3,CORE);
-                self.stroke((55,92),(66,47),2,CORE);
-                self.bone((102+offset,62),(123,100),6);
-                self.disk((98+offset,55),11,CORTEX);
-                self.disk((98+offset,55),9,CORE);
-            }
-            Torso => {
-                self.stroke((65,66),(95,66),39,TISSUE);
-                for i in 0..10 {
-                    self.rect(75,28+i*8,11,7,CORTEX);
-                    self.rect(77,29+i*8,7,5,CORE);
-                }
-                for side in [-1,1] {
-                    self.bone((80+side*7,38),(80+side*38,30),3);
-                    self.bone((80+side*39,30),(80+side*50,34),2);
-                    for i in 0..6 {
-                        let y = 46+i*9;
-                        let w = 36+(3-(3i32-i).abs())*3;
-                        let dx = if side==1 && i==2 { offset } else { 0 };
-                        let rib = [(7,y),(w-9,y-4),(w,y),(w-2,y+5+dx),(16+i*2,y+10+dx)];
-                        for segment in rib.windows(2) {
-                            let [a,b] = [segment[0],segment[1]].map(|(x,y)| (80+side*x,y));
-                            self.stroke(a,b,1,CORTEX);
-                            self.line(a,b,CORE);
-                        }
-                    }
-                }
-            }
-        };
-
-    }
-
 }
 
 fn arrow(trend: i32) -> &'static str { match trend { 1 => "↑", -1 => "↓", _ => "-" } }
@@ -486,13 +342,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn healthy_and_resolved_films_have_no_amber_pixels() {
+    fn films_have_no_amber_pixels() {
         let mut pixels = vec![0;160*120*4];
         for zone in exam::ZONES {
             for finding in [Finding::NoScan,Finding::Normal,Finding::Resolved(Heat),Finding::Affected(Heat)] {
                 for distant in [true,false] {
                     Canvas(&mut pixels,160).film(Film { zone,finding },distant,None);
-                    assert_eq!(pixels.as_chunks::<4>().0.contains(&HOT),matches!(finding,Finding::Affected(_)));
+                    assert!(!pixels.as_chunks::<4>().0.contains(&HOT));
                 }
             }
         }
@@ -732,7 +588,7 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clin
                 let film = if !exam && p.cutting() && p.located {
                     Film { zone: case.zone(), finding: Finding::Affected(case.record.true_kind) }
                 } else { f.film };
-                canvas.film(film,f.distant,Some(&p.spec.anatomy));
+                canvas.film(film,f.distant,Some((&p.spec.anatomy,&p.object)));
             }
             Signal if !f.distant => canvas.rect(0,0,160,50,DARK),
             Signal => canvas.cart(case,f),
@@ -862,7 +718,7 @@ impl Canvas<'_> {
         } else {
             let action = if step.kind==Extract {
                 let d = p.object.direction(p.fragment).y;
-                if !p.engaged() { if p.fragment { "GRIP FRAGMENT" } else { "GRIP OBJECT" } }
+                if !p.engaged() { if p.fragment { "RMB / PINCH FRAGMENT" } else { "RMB / PINCH OBJECT" } }
                 else if d < -0.21 { "PULL SLOWLY UP RIGHT" } else if d>0.21 { "PULL SLOWLY DOWN RIGHT" } else { "PULL SLOWLY RIGHT" }
             } else if step.kind==Clean && c.prop_present() { "WASH AROUND OBJECT" } else { step.instruction };
             self.label(action,168,10);
@@ -881,7 +737,7 @@ impl Canvas<'_> {
                 } else if p.towel_prompt() {
                     self.button(AUX,if p.loss.soak>=100. { "! SWAP SURGICAL TOWEL" } else { "! USE SURGICAL TOWEL" },true);
                 } else {
-                    self.ink_label(if step.kind==Extract && p.engaged() { "GRIPPED" } else { "HOLD TOOL AND DRAG" },168,29,PALE);
+                    self.ink_label(if step.kind==Extract && p.engaged() { "RELEASE RMB TO DROP" } else { "HOLD LMB AND DRAG" },168,29,PALE);
                 }
             }
         }

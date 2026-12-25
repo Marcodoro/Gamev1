@@ -1,4 +1,4 @@
-# Minor Complications · Stage 5D.2 · Minor_Complicationsv0.9.10.2 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
+# Minor Complications · Stage 5D.2 · Minor_Complicationsv0.9.10.3 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
 
 See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVED_TOOLS.md).
 
@@ -13,14 +13,14 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - Use the clipboard to interview, select the treatment site and kit, then SEND TO OP. Keep billing and age checks intact.
 - Direct OP opens practice with a borrowed kit. PREVIEW has a separate ledger. Clinic invoices post once.
 - Hold the tool on the top strip and drag it to the site, or pick one from the prep table and hold T to transfer.
-- The left handle exposes the cheap drawer. Q/E turn, T carries back. Esc/RMB returns to Overview. Debug N rerolls.
+- The left handle exposes the cheap drawer. Q/E turn, T carries back. Esc or OVERVIEW returns to Overview in OP. Debug N rerolls.
 - SCROLL and Z keep anchored zoom. The default 360P canvas follows the full window aspect. Shift+F9 toggles native and 360P with dev tools enabled. Settings also offers 270P. FPS / ms is on by default in debug and release.
 - Keep UNLIMITED_CASH enabled in both builds until explicitly disabled by the user. €99,999 refills without replacing saved cash.
 
 ## Active case and equipment
 
-- Internal cases require matching imaging and a matching clipboard site. Practice uses X-RAY AND VERIFY. Read the film by matching the three skin landmarks, target ring and vessel stripe. X toggles the film during Access.
-- Drag freely on the skin for at least 12 mm and lift. CLEAR MARK works until the first cut. Select a blade and cut through the target. Lift to expose it. A miss remains visible and can be extended in any direction. Grip with forceps and drag slowly right. Select the suture kit and join matching edges.
+- Internal cases require matching imaging and a matching clipboard site. Practice uses X-RAY AND VERIFY. Use the bones, ruler and side marks to locate the bright object and thin vessel trace. X toggles the film during Access.
+- Drag freely on the skin for at least 12 mm and lift. CLEAR MARK works until the first cut. Select a blade and cut through the target. Lift to expose it. A miss remains visible and can be extended in any direction. Carry the forceps with LMB, hold RMB over the object and pull slowly right or up. Select the suture kit and join matching edges.
 - Surface Closure restores the torso Seal protocol from commit 20fdf5e. The night-cart archive is a different design. The restored case uses the current prep, suture, dressing and count flow without extraction.
 - Both scalpels rest in the tray’s centre channel beside the swab, forceps, suture kit and sterile dressing. Hold T while carrying a blade or use its strip button after marking. Both routes move the same tool.
 - The drawer has the office glass, loose pliers, budget kit and off-brand pad. The two kits reuse the Strip and Tape inventory slots.
@@ -28,6 +28,12 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - cases.rs REGISTRY draws eligible nonempty templates by tier (55 / 30 / 15), then by weight. Age is rolled first.
 - Heat and shoulder rows have zero weight and no template until complete kits return. Scheduled cases can use min_age Some(60).
 - Rerolls reject the last case, zone and size combination. Object shape, angle, seating, budget and extra fragment vary by seed.
+
+## Pass 1C · Film, extraction and day close
+
+- Exam and Access use the same four-layer film. Matte air surrounds a tissue contour with bright cortex, dimmer marrow and joint gaps. The dense object and thin contrast trace share the OP site transform. Left arm, shoulder and torso use BRACHIAL ARTERY, AXILLARY ARTERY and AORTA respectively.
+- Forceps rest open. RMB pinches and joins the tip to a dynamic CCD specimen in range. Release RMB early to drop and regrip. Tissue resistance releases at 12 mm of lift. At 24 mm the held piece transfers to the collection pan. Fast pulls across the vessel or rim can cause minor trauma. Tune each piece in `procedure::PROPS` and the joint in `extraction.rs`.
+- After `PATIENTS_PER_DAY` signed clinic cases (currently three), read the final report and press TOTALS or Esc. The overview shows daily net changes, shortcuts, complications and totals. START DAY advances and clears the daily counters. New Game starts at day one. F9 practice does not count. Existing saves retain their day and patient count and start recording daily totals on the next settlement.
 
 ## Step 1B · OP test mode
 
@@ -38,7 +44,7 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 ## OP shortcuts
 
 - Access uses your blade choice independently of the signed kit. RUSTY costs $0 and has a faster, wider, deeper cut. PROPER reserves $35 on first cutting contact. Lifting, marking and switching are free. The signed invoice includes the fee once. The existing unlimited build balance remains enabled.
-- On internal sites, sweeping across the vessel stripe can nick the conduit. A fast slash adds reach even with PROPER. TAKE SUTURE and drag between matching eyes within 60 seconds. Resume the unfinished cut. The default repair needs one pair and costs 6 payout and 1 suspicion. A timeout ends the case with zero payout, a complaint and 8 extra suspicion.
+- On internal sites, sweeping across the thin vessel trace can nick the conduit. A fast slash adds reach even with PROPER. TAKE SUTURE and drag between matching eyes within 60 seconds. Resume the unfinished cut. The default repair needs one pair and costs 6 payout and 1 suspicion. A timeout ends the case with zero payout, a complaint and 8 extra suspicion.
 - Seal counts only its own stitches. FINISH (2/5) [RISK] keeps the two real bridges and leaves the other eyes open through dressing and report. This costs 12 payout and 1 suspicion. The report shows “2/5 pairs — optimistic”. A full set finishes automatically without the shortcut penalty.
 - The budget kit retains its existing prep risk. Blade wear and loss follow actual cutting contact.
 - At tool count choose CLEAN RETURN (included in the quoted kit) or DRAWER on a used tool (+€1 saved, +1 suspicion per occupied bay). For a manual return, hold the tool, press T and release over the open drawer. Unwashed instruments settle in the drawer and block their bay for the rest of the case.
@@ -86,7 +92,7 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - The old loss timer started when Clean advanced into Extract or Seal. That step check alone could spawn drops above an untouched site. Clean now parks the swab and completes only the amber skin wash. Loss requires blade contact or a procedure mistake. Only advancing blade contact can leave the muted rim traces in LOSS FX MILD.
 - Historical 5C controls, superseded in 5D. The internal template sets AccessMode::ScalpelIncision. Once prepped, trace the mark left to right with the marker, release, then repeat with the automatically selected scalpel. Pause and resume on the existing stroke. Off-axis movement pauses progress. The partial recess follows the blade and the pass completes at 95%. Only then can the object appear and be extracted. Overview cancels pointer capture and preserves both passes.
 - The access and closure cameras share SiteAnchor framing and a 35 mm near plane. geometry.rs builds the curved skin, bound surgical drape opening, folded surgical towel, beveled recess, marker, scalpel and turned props at startup. Baked vertex shading adds contact and depth. Filtered mip levels support the wash, fabric and brushed metal. One shadow key is shared between rooms.
-- clinic_hub.rs holds five ClinicRoomSlot records with kind, tier, bounds, doors and seats. Three queue entries cover the playable registry presentations. Admission transfers one entry to active_patient. On return a signed receipt updates the completed count, advances the day if needed, replaces the vacated seat at the end of the queue and mirrors Career cash and suspicion. The session queue has no separate save file.
+- clinic_hub.rs holds five ClinicRoomSlot records with kind, tier, bounds, doors and seats. Three queue entries cover the playable registry presentations. Admission transfers one entry to active_patient. On return a signed receipt updates the completed count, replaces the vacated seat at the end of the queue and mirrors Career cash and suspicion. The session queue has no separate save file.
 
 ## Stage 5B.2
 
@@ -103,8 +109,8 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - OP uses a 384×120 wide face with an independent 384×36 trace. Exam retains the 224×20 trace. Site bars pair NORMAL, ! CHECK and !! URGENT with distinct fills.
 - Verify stays idle while reading, choosing a site or checking film. Only skippable prep steps offer SKIP.
 - Sweep both sides with the swab. The 64×20 Wash counts only reachable cells. At 90% it fills the skin layer. The prop and beveled rim use separate opaque meshes.
-- Hold forceps on the prop and pull slowly right. Repeat for a second fragment if present.
-- Closure frames the seat automatically. Select SUTURE KIT or BUDGET KIT. Click either rim dot and its opposite or drag between them. Invalid pairs reset selection. Esc / RMB returns to Overview and retains finished stitches. Select Patient to resume.
+- Hold LMB to carry the forceps. Hold RMB on the prop and pull slowly right or up. Repeat for a second fragment if present.
+- Closure frames the seat automatically. Select SUTURE KIT or BUDGET KIT. Click either rim dot and its opposite or drag between them. Invalid pairs reset selection. Esc returns to Overview and retains finished stitches. Select Patient to resume.
 - seam.rs uses direct pair indexing and a bit mask. fx.rs pools six links per pair, the preview and the holder at spawn. The rims draw together as links follow. After the last stitch the view holds for 0.78 s and returns to Overview. Select Patient and hold the dressing over the centre.
 - Tools avoid the head. Releasing across the field sets tools aside at the foot end until they are returned.
 - Tool count reads outstanding items from the bench. Dashed bays mark tools out, solid bays mark returns.
