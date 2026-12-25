@@ -1,8 +1,8 @@
 //! Local hand ownership, bounded parcel pool and visual mirrors.
 //! The cargo world advances independently of the KCC and instrument worlds.
 use super::{
-    Mode, OpCamera,
-    clinic_fps::{FirstPersonController, LocalView},
+    Mode,
+    clinic_fps::{FirstPersonController, LocalView, PlayerMovementState},
     clinic_hub::ClinicState,
     clinic_world::{self as world, ClinicPropAnchor, InteractableKind},
     dev,
@@ -12,7 +12,7 @@ use crate::economy::OwnedUpgrades;
 use bevy::prelude::*;
 use bevy_rapier3d::{
     prelude::{CollisionGroups, RigidBody},
-    rapier::prelude::{RigidBodyHandle, RigidBodyType},
+    rapier::prelude::RigidBodyHandle,
 };
 use std::fmt::Write;
 
@@ -21,6 +21,10 @@ mod art;
 #[path = "carry_physics.rs"]
 mod physics;
 use physics::CargoWorld;
+#[path = "carry_motion.rs"]
+mod motion;
+pub(super) use motion::CarryVisuals;
+use motion::{GripFrame, mix, smooth};
 #[cfg(test)]
 #[path = "carry_tests.rs"]
 mod tests;
@@ -51,30 +55,141 @@ pub(super) struct SupplyCrateData {
     doses: u32,
 }
 
-// SCALABILITY (Future Physics Clutter): the hand only sees this component.
-// A bin, carton or mop needs no SKU, inventory code or special input path.
+// Ergonomics are independent of inventory. New grips can share the same
+// ownership and collision rules and supply their own local contact frames.
+#[derive(Clone, Copy)]
+enum GripStyle {
+    TwoHandedCrate,
+}
+
+#[derive(Clone, Copy)]
+struct CarryProfile {
+    grip_style: GripStyle,
+    hold_local_offset: Vec3,
+    left_hand_local: Transform,
+    right_hand_local: Transform,
+    pickup_duration: f32,
+    mass_feel: f32,
+    sway_scale: f32,
+    toss_speed: f32,
+    toss_up_boost: f32,
+    toss_spin: Vec3,
+}
+
+impl CarryProfile {
+    fn package(carton: bool) -> Self {
+        let grip = |side: f32| {
+            let (y, z) = if carton {
+                (-0.05, 0.07)
+            } else {
+                (0.024, 0.090)
+            };
+            Transform::from_xyz(side * HALF.x, y, z)
+                .with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2 + 0.32))
+        };
+        Self {
+            grip_style: GripStyle::TwoHandedCrate,
+            hold_local_offset: vec3(0., -0.420, -0.682),
+            left_hand_local: grip(-1.),
+            right_hand_local: grip(1.),
+            pickup_duration: if carton { 0.125 } else { 0.140 },
+            mass_feel: if carton { 0.78 } else { 1. },
+            sway_scale: if carton { 0.75 } else { 1. },
+            toss_speed: if carton { 7.3 } else { 6. },
+            toss_up_boost: 1.55,
+            toss_spin: vec3(-2.1, 0.64, 0.4),
+        }
+    }
+}
+
 #[derive(Component, Clone, Copy)]
 pub(super) struct CarryableProp {
     item_label: &'static str,
-    upright_torque: f32,
-    carry_distance: f32,
     can_rack_on_shelf: bool,
-    throw_impulse: f32,
+    profile: CarryProfile,
 }
 impl CarryableProp {
     fn new(data: Option<SupplyCrateData>) -> Self {
-        let supply = data.map(|s| s.sku);
-        let item_label = match supply {
-            Some(Supply::Sed) => "SED-X CRATE",
-            Some(Supply::Coag) => "COAG-V CRATE",
-            None => "EMPTY CARTON",
-        };
         Self {
-            item_label,
-            upright_torque: if supply.is_some() { 10. } else { 6. },
-            carry_distance: 0.23,
-            can_rack_on_shelf: supply.is_some(),
-            throw_impulse: if supply.is_some() { 8.4 } else { 3.4 },
+            item_label: match data.map(|s| s.sku) {
+                Some(Supply::Sed) => "SED-X CRATE",
+                Some(Supply::Coag) => "COAG-V CRATE",
+                None => "EMPTY CARTON",
+            },
+            can_rack_on_shelf: data.is_some(),
+            profile: CarryProfile::package(data.is_none()),
+        }
+    }
+}
+
+const RACK_TIME: f32 = 0.16;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Release {
+    Drop,
+    Toss,
+}
+
+impl Release {
+    fn duration(self) -> f32 {
+        match self {
+            Self::Drop => 0.08,
+            Self::Toss => 0.07,
+        }
+    }
+    fn launch(self, p: CarryProfile, frame: GripFrame) -> (Vec3, Vec3) {
+        match self {
+            Self::Drop => ((frame.velocity * 0.23).clamp_length_max(1.35), Vec3::ZERO),
+            Self::Toss => (
+                frame.velocity + frame.forward * p.toss_speed + Vec3::Y * p.toss_up_boost,
+                frame.root.rotation * p.toss_spin,
+            ),
+        }
+    }
+}
+
+// One authoritative state per pooled parcel. Its ECS mirror exposes the
+// transition for observers. A future host can map holder entities to peers.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub(super) enum PropCarryState {
+    FreeDynamic,
+    PickupPull {
+        holder: Entity,
+        elapsed: f32,
+        duration: f32,
+        start_world_pos: Vec3,
+        start_world_rot: Quat,
+        from_shelf: bool,
+    },
+    Held {
+        holder: Entity,
+    },
+    Releasing {
+        holder: Entity,
+        kind: Release,
+        elapsed: f32,
+    },
+    RackSlide {
+        holder: Entity,
+        target_rack: ClinicPropAnchor,
+        slot: usize,
+        elapsed: f32,
+        start: Transform,
+    },
+    Racked {
+        rack: ClinicPropAnchor,
+        slot: usize,
+    },
+}
+
+impl PropCarryState {
+    fn holder(self) -> Option<Entity> {
+        match self {
+            Self::PickupPull { holder, .. }
+            | Self::Held { holder }
+            | Self::Releasing { holder, .. }
+            | Self::RackSlide { holder, .. } => Some(holder),
+            Self::Racked { .. } | Self::FreeDynamic => None,
         }
     }
 }
@@ -93,6 +208,15 @@ impl ShelfSlot {
             occupied_by: None,
         }
     }
+    fn entry(self) -> Transform {
+        self.parked()
+            .with_translation(self.mouth() + vec3(0., 0.04, -0.28))
+    }
+    fn parked(self) -> Transform {
+        // The label faces the aisle (-Z). A straight approach is +Z.
+        Transform::from_translation(self.seat)
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::PI))
+    }
     fn mouth(self) -> Vec3 {
         self.seat.with_z(world::SECRET_RACK.min.z - 0.025)
     }
@@ -104,6 +228,7 @@ pub(super) struct SlotCue(usize);
 struct Parcel {
     entity: Entity,
     body: RigidBodyHandle,
+    state: PropCarryState,
 }
 
 #[derive(Default, Copy, Clone, PartialEq, Eq)]
@@ -115,6 +240,7 @@ pub(super) enum Prompt {
         rack: bool,
     },
     Seating,
+    Push,
     Obstructed,
 }
 impl Prompt {
@@ -143,6 +269,7 @@ impl Prompt {
                 }
                 s.push_str("CLEAR BACK WALL TO INSTALL RACKS");
             }
+            Self::Push => return false,
             Self::Seating => s.push_str("RACKING    [F] DROP"),
         }
         true
@@ -155,10 +282,9 @@ pub(super) struct CarryState {
     items: [Parcel; CAP],
     slots: [ShelfSlot; SLOTS],
     held: Option<usize>,
-    pull_in: f32,
+    extension: f32,
+    queued_toss: bool,
     aim: Option<usize>,
-    insertion: Option<(usize, f32)>,
-    pub grip: Vec3,
     pub prompt: Prompt,
     clock: f32,
     generation: u64,
@@ -179,7 +305,9 @@ impl CarryState {
         self.held.is_some()
     }
     pub fn rack_targeted(&self) -> bool {
-        self.carrying() && (self.aim.is_some() || self.insertion.is_some())
+        self.held.is_some_and(|i| {
+            self.aim.is_some() || matches!(self.items[i].state, PropCarryState::RackSlide { .. })
+        })
     }
 
     fn reset(&mut self, generation: u64) {
@@ -191,7 +319,8 @@ impl CarryState {
         self.clock = 0.;
         self.slots = std::array::from_fn(ShelfSlot::new);
         self.release();
-        for p in &self.items {
+        for p in &mut self.items {
+            p.state = PropCarryState::FreeDynamic;
             self.sim.disable(p.body);
         }
         for (i, p) in [
@@ -235,28 +364,42 @@ impl CarryState {
     }
 
     fn release(&mut self) {
-        if let Some(index) = self.held.take() {
-            self.sim.let_go(self.items[index].body);
+        self.detach(Vec3::ZERO, Vec3::ZERO);
+    }
+
+    fn detach(&mut self, velocity: Vec3, spin: Vec3) {
+        if let Some(i) = self.held.take() {
+            self.sim.release(self.items[i].body, velocity, spin);
+            self.items[i].state = PropCarryState::FreeDynamic;
         }
         self.aim = None;
-        self.insertion = None;
         self.prompt = Prompt::None;
     }
 
-    fn take(&mut self, index: usize) {
+    fn take(&mut self, index: usize, holder: Entity, profile: CarryProfile) {
         let p = self.items[index];
-        for slot in &mut self.slots {
-            if slot.occupied_by == Some(p.entity) {
-                slot.occupied_by = None;
-                self.sim.unseat(p.body);
+        let from_shelf = match p.state {
+            PropCarryState::Racked { slot, .. } => {
+                self.slots[slot].occupied_by = None;
+                true
             }
-        }
-        // A ray hits the near face. Allow the centre a brief pull-in from
-        // full reach, then arm normal stretch release as soon as it arrives.
-        self.pull_in = 0.20;
+            PropCarryState::FreeDynamic => false,
+            _ => return,
+        };
+        let start = self.sim.pose(p.body);
+        self.sim.lock(p.body, start);
+        self.items[index].state = PropCarryState::PickupPull {
+            holder,
+            elapsed: 0.,
+            duration: profile.pickup_duration,
+            start_world_pos: start.translation,
+            start_world_rot: start.rotation,
+            from_shelf,
+        };
+        self.queued_toss = false;
+        self.extension = 1.;
         self.held = Some(index);
         self.aim = None;
-        self.insertion = None;
     }
 
     fn shelves(&mut self, want: bool, player: Vec3) {
@@ -269,9 +412,10 @@ impl CarryState {
             for slot in &mut self.slots {
                 slot.occupied_by = None;
             }
-            for item in self.items {
-                if self.sim.body(item.body).body_type() == RigidBodyType::KinematicPositionBased {
-                    self.sim.unseat(item.body);
+            for item in &mut self.items {
+                if matches!(item.state, PropCarryState::Racked { .. }) {
+                    self.sim.release(item.body, Vec3::ZERO, Vec3::ZERO);
+                    item.state = PropCarryState::FreeDynamic;
                 }
             }
         } else {
@@ -292,7 +436,6 @@ impl CarryState {
             }
         }
         self.installed = want;
-        self.insertion = None;
         self.aim = None;
     }
 
@@ -363,6 +506,7 @@ pub(super) fn spawn(
             ChildOf(parent),
             Name::new(prop.item_label),
             prop,
+            PropCarryState::FreeDynamic,
             models[k].clone(),
             MeshMaterial3d(finish.clone()),
             Transform::IDENTITY,
@@ -376,6 +520,7 @@ pub(super) fn spawn(
         let body = sim.parcel(i, if sku.is_some() { 1.4 } else { 0.44 });
         Parcel {
             entity: entity.id(),
+            state: PropCarryState::FreeDynamic,
             body,
         }
     });
@@ -397,26 +542,27 @@ pub(super) fn spawn(
         items,
         slots,
         held: None,
-        pull_in: 0.,
+        extension: 1.,
+        queued_toss: false,
         aim: None,
-        insertion: None,
         clock: 0.,
         generation: 0,
         preview: None,
         installed: false,
         pending: false,
         purchase: false,
-        grip: Vec3::ZERO,
         prompt: default(),
     };
     state.reset(0);
     commands.insert_resource(state);
+    commands.insert_resource(CarryVisuals::default());
 }
 
 // Purchases persist in Career. F9 only changes an overlay on that ownership.
 // A session spans patient changes, day rollover and parked dev procedures.
 pub(super) fn prepare(
     mut state: ResMut<CarryState>,
+    mut visuals: ResMut<CarryVisuals>,
     mode: Res<Mode>,
     view: Res<LocalView>,
     mut panel: ResMut<dev::Panel>,
@@ -426,9 +572,11 @@ pub(super) fn prepare(
     let hand = &mut *state;
     if mode.generation != hand.generation {
         hand.reset(mode.generation);
+        *visuals = default();
     }
     if !view.show_body() || !mode.playing() || panel.blocking() {
         hand.release();
+        *visuals = default();
     }
     let bought = ClinicPropAnchor::SecretShelves.owned(hub.owned());
     if hand.purchase != bought {
@@ -477,47 +625,255 @@ impl CarryState {
         })
     }
 
-    fn steer(&mut self, prop: CarryableProp, eye: Vec3, dir: Vec3, yaw: Quat) {
+    // The rack mouth is approached outside the lip. Always lift the load
+    // out of the bay before rotating it to face the holder.
+    fn rack_path(&self, h: RigidBodyHandle, slot: ShelfSlot) -> bool {
+        let entry = slot.entry();
+        self.sim.segment_clear(h, entry.translation, slot.parked())
+    }
+
+    fn request(
+        &mut self,
+        keys: &ButtonInput<KeyCode>,
+        mouse: &ButtonInput<MouseButton>,
+        holder: Entity,
+    ) {
+        use PropCarryState::*;
         let i = self.held.unwrap();
-        let body = self.items[i].body;
-        // The socket follows the posed glove in this frame, including the
-        // player's stance. Keep the centre below the reticle when looking down.
-        let grip = self.grip + yaw * vec3(-0.20, 0.015 + dir.y * 0.25, -prop.carry_distance);
-        let stretch = self.sim.body(body).translation().distance(grip);
-        if stretch <= MAX_STRETCH {
-            self.pull_in = 0.;
-        } else if self.pull_in > 0. && stretch < world::REACH + HALF.length() {
-            self.pull_in -= physics::DT;
-        } else {
+        let item = self.items[i];
+        if item.state.holder() != Some(holder) {
             self.release();
             return;
         }
-        let (target, rotation) = if let Some((j, timeout)) = self.insertion {
-            let slot = self.slots[j];
-            if timeout <= 0.
-                || eye.distance(slot.mouth()) > world::REACH
-                || !self.installed
-                || slot.occupied_by.is_some()
-            {
-                self.insertion = None;
+        let drop = keys.just_pressed(KeyCode::KeyF);
+        if matches!(item.state, Releasing { .. }) {
+            return;
+        }
+        if !drop
+            && mouse.just_pressed(MouseButton::Right)
+            && matches!(item.state, PickupPull { .. })
+        {
+            self.queued_toss = true;
+            return;
+        }
+        if drop
+            || (matches!(item.state, Held { .. })
+                && (self.queued_toss || mouse.just_pressed(MouseButton::Right)))
+        {
+            if !matches!(item.state, Held { .. }) {
+                // Don't pull a distant or partly seated load back through a shelf.
+                self.release();
                 return;
             }
-            if self.sim.seat(body, slot) {
-                self.slots[j].occupied_by = Some(self.items[i].entity);
-                self.held = None;
-                self.insertion = None;
-                self.aim = None;
-                return;
+            self.items[i].state = Releasing {
+                holder,
+                kind: if drop { Release::Drop } else { Release::Toss },
+                elapsed: 0.,
+            };
+        } else if keys.just_pressed(KeyCode::KeyE)
+            && matches!(item.state, Held { .. })
+            && let Some(slot) = self.aim
+        {
+            self.items[i].state = RackSlide {
+                holder,
+                target_rack: ClinicPropAnchor::SecretShelves,
+                slot,
+                elapsed: 0.,
+                start: self.sim.pose(item.body),
+            };
+        }
+    }
+
+    fn advance(
+        &mut self,
+        profile: CarryProfile,
+        frame: GripFrame,
+        goal: Transform,
+        dt: f32,
+        visuals: &mut CarryVisuals,
+    ) {
+        use PropCarryState::*;
+        let i = self.held.unwrap();
+        let item = self.items[i];
+        let h = item.body;
+        let old = self.sim.pose(h);
+        let mut weight = 1.;
+        let mut desired = goal;
+        let chest = frame.root.translation + Vec3::Y * profile.hold_local_offset.y;
+        let mut launch = None;
+        if let Releasing { kind, elapsed, .. } = item.state {
+            let t = ((elapsed + dt) / kind.duration()).min(1.);
+            let push = match kind {
+                Release::Drop => vec3(0., -0.085, -0.05) * smooth(t),
+                Release::Toss => {
+                    vec3(0., 0.035, -0.156) * smooth(t)
+                        + vec3(0., -0.02, 0.06) * (std::f32::consts::PI * t).sin()
+                }
+            };
+            desired.translation += frame.root.rotation * push;
+            if t >= 1. {
+                launch = Some(kind.launch(profile, frame));
             }
-            self.insertion = Some((j, timeout - physics::DT));
-            (slot.mouth() + vec3(0., 0.04, -0.28), Quat::IDENTITY)
-        } else {
-            (grip, yaw)
+        }
+        // Never allow a camera teleport to whisk cargo across the building.
+        if !matches!(item.state, PickupPull { .. } | RackSlide { .. })
+            && old.translation.distance(goal.translation) > MAX_STRETCH
+        {
+            self.release();
+            return;
+        }
+        let tucked = self.sim.tuck(h, chest, desired, &mut self.extension, dt);
+        let mut pose = tucked.unwrap_or(old);
+        let next = match item.state {
+            PickupPull {
+                holder,
+                elapsed,
+                duration,
+                start_world_pos,
+                start_world_rot,
+                from_shelf,
+            } => {
+                let elapsed = elapsed + dt;
+                let t = (elapsed / duration).min(1.);
+                let start =
+                    Transform::from_translation(start_world_pos).with_rotation(start_world_rot);
+                let mut candidate;
+                if from_shelf && t < 0.38 {
+                    let u = smooth(t / 0.38);
+                    candidate = start;
+                    candidate.translation += vec3(0., 0.044 * smooth(u * 3.), -0.47 * u);
+                } else {
+                    let (origin, u) = if from_shelf {
+                        (
+                            start.with_translation(start.translation + vec3(0., 0.044, -0.47)),
+                            (t - 0.38) / 0.62,
+                        )
+                    } else {
+                        (start, t)
+                    };
+                    let ease = 1. - (1. - u).powi(3);
+                    // Ease the remaining angle from the last accepted pose.
+                    // Re-selecting a hemisphere relative to the original
+                    // pickup each frame would reverse mid-arc at +/- PI.
+                    let interval = if from_shelf {
+                        duration * 0.62
+                    } else {
+                        duration
+                    };
+                    let prior = (u - dt / interval).max(0.);
+                    let fraction = 1. - ((1. - u) / (1. - prior).max(1e-6)).powi(3);
+                    candidate = mix(old, pose, fraction);
+                    candidate.translation = origin.translation.lerp(pose.translation, ease);
+                    candidate.translation.y += 0.095 * 4. * ease * (1. - ease);
+                }
+                if self.sim.pull_clear(h, candidate) {
+                    pose = candidate;
+                } else {
+                    // A long pickup may pass the edge of a table. Lift away
+                    // from the support before trying to come across it.
+                    let lift = old.with_translation(old.translation + Vec3::Y * 0.055);
+                    pose = if !from_shelf && t < 1. && self.sim.pull_clear(h, lift) {
+                        lift
+                    } else {
+                        old
+                    };
+                }
+                weight = smooth(t * 1.65)
+                    * (1. - smooth((pose.translation.distance(chest) - 0.84) / 0.45));
+                if t >= 1.
+                    && tucked
+                        .is_some_and(|target| pose.translation.distance(target.translation) < 0.003)
+                {
+                    weight = 1.;
+                    Held { holder }
+                } else if elapsed >= duration + 0.12 {
+                    self.release();
+                    return;
+                } else {
+                    PickupPull {
+                        holder,
+                        elapsed,
+                        duration,
+                        start_world_pos,
+                        start_world_rot,
+                        from_shelf,
+                    }
+                }
+            }
+            Held { holder } => Held { holder },
+            Releasing {
+                holder,
+                kind,
+                elapsed,
+            } => Releasing {
+                holder,
+                kind,
+                elapsed: elapsed + dt,
+            },
+            RackSlide {
+                holder,
+                target_rack,
+                slot,
+                elapsed,
+                start,
+            } => {
+                let bay = self.slots[slot];
+                let elapsed = elapsed + dt;
+                let t = (elapsed / RACK_TIME).min(1.);
+                let entry = bay.entry();
+                let candidate = if t < 0.45 {
+                    mix(start, entry, smooth(t / 0.45))
+                } else {
+                    let mut at = entry;
+                    at.translation.z = entry
+                        .translation
+                        .z
+                        .lerp(bay.seat.z, smooth((t - 0.45) / 0.47));
+                    at.translation.y = entry
+                        .translation
+                        .y
+                        .lerp(bay.seat.y, smooth((t - 0.78) / 0.22));
+                    at
+                };
+                if !self.installed
+                    || bay.occupied_by.is_some()
+                    || frame.root.translation.distance(bay.mouth()) > world::REACH
+                    || !self.rack_path(h, bay)
+                    || !self.sim.segment_clear(h, old.translation, candidate)
+                {
+                    Held { holder }
+                } else {
+                    pose = candidate;
+                    weight = 1. - smooth(t / 0.60);
+                    if t >= 1. {
+                        pose = bay.parked();
+                        self.slots[slot].occupied_by = Some(item.entity);
+                        self.held = None;
+                        Racked {
+                            rack: target_rack,
+                            slot,
+                        }
+                    } else {
+                        RackSlide {
+                            holder,
+                            target_rack,
+                            slot,
+                            elapsed,
+                            start,
+                        }
+                    }
+                }
+            }
+            FreeDynamic | Racked { .. } => unreachable!("Only holder states have a grip"),
         };
-        self.sim.guide(body, prop, target, rotation);
+        self.sim.lock(h, pose);
+        self.items[i].state = next;
+        visuals.lock(frame.root, pose, profile, weight);
+        if let Some((velocity, spin)) = launch {
+            self.detach(velocity, spin);
+        }
     }
 }
-
 #[expect(
     clippy::too_many_arguments,
     clippy::type_complexity,
@@ -532,13 +888,15 @@ pub(super) fn simulate(
     hub: Res<ClinicState>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    camera: Single<&Transform, (With<Camera3d>, With<OpCamera>, Without<CarryableProp>)>,
+    player: Single<(Entity, &FirstPersonController, &PlayerMovementState)>,
+    mut visuals: ResMut<CarryVisuals>,
     mut props: Query<(
         &CarryableProp,
         Option<&SupplyCrateData>,
         &mut Transform,
         &mut Visibility,
         &mut RigidBody,
+        &mut PropCarryState,
     )>,
     mut cues: Query<(&SlotCue, &mut Visibility), Without<CarryableProp>>,
     rig: Res<super::Rig>,
@@ -546,51 +904,54 @@ pub(super) fn simulate(
     let h = &mut *state;
     let roam = view.show_body() && mode.playing();
     h.sim.sync(&doors, equipment(hub.owned(), Some(h)));
-    let eye = camera.translation;
-    let dir = *camera.forward();
-    let yaw = Quat::from_rotation_y((-dir.x).atan2(-dir.z));
+    let (holder, walker, state) = *player;
+    let aim = walker.roam_pose;
+    let eye = aim.translation;
+    let dir = *aim.forward();
+    let dt = time.delta_secs().min(0.10);
+    // Dynamic cargo advances at 90 Hz. Apply the current frame's swept grip
+    // even on render frames with zero ticks, before posing the sleeves.
+    h.clock = (h.clock + dt).min(0.1);
+    while h.clock >= physics::DT {
+        h.sim.step();
+        h.clock -= physics::DT;
+    }
     if roam {
-        if keys.just_pressed(KeyCode::KeyF) {
-            if h.held.is_some() {
-                h.release();
-            } else if let (Some(i), _) = h.sim.pick(eye, dir, None) {
-                h.take(i);
-            }
-        } else if let Some(i) = h.held {
-            let item = h.items[i];
-            if mouse.just_pressed(MouseButton::Right) {
-                h.sim
-                    .toss(item.body, *props.get(item.entity).unwrap().0, dir);
-                h.held = None;
-                h.release();
-            } else if keys.just_pressed(KeyCode::KeyE)
-                && let Some(j) = h.aim
-            {
-                h.insertion = Some((j, 1.3));
-            }
+        let frame = visuals.sample(aim, state, dt);
+        if h.carrying() {
+            h.request(&keys, &mouse, holder);
+        } else if keys.just_pressed(KeyCode::KeyF)
+            && let (Some(i), _) = h.sim.pick(eye, dir, None)
+        {
+            let profile = props.get(h.items[i].entity).unwrap().0.profile;
+            h.take(i, holder, profile);
+        }
+        if let Some(i) = h.held {
+            let profile = props.get(h.items[i].entity).unwrap().0.profile;
+            let rest = visuals.rest(frame, state, profile);
+            h.advance(profile, frame, rest, dt, &mut visuals);
+        } else {
+            visuals.relax(frame.root, dt);
         }
     } else if h.carrying() {
         h.release();
-    }
-    h.clock = (h.clock + time.delta_secs()).min(0.1);
-    while h.clock >= physics::DT {
-        if let Some(i) = h.held {
-            let prop = *props.get(h.items[i].entity).unwrap().0;
-            h.steer(prop, eye, dir, yaw);
-        }
-        h.sim.step();
-        h.clock -= physics::DT;
     }
     h.aim = None;
     h.prompt = Prompt::None;
     if roam {
         if let Some(i) = h.held {
             let item = h.items[i];
-            if props.get(item.entity).unwrap().0.can_rack_on_shelf {
+            if matches!(item.state, PropCarryState::Held { .. })
+                && props.get(item.entity).unwrap().0.can_rack_on_shelf
+            {
                 let (_, limit) = h.sim.pick(eye, dir, Some(item.body));
-                h.aim = h.slot_under_ray(eye, dir, limit);
+                h.aim = h
+                    .slot_under_ray(eye, dir, limit)
+                    .filter(|&j| h.rack_path(item.body, h.slots[j]));
             }
-            h.prompt = if h.insertion.is_some() {
+            h.prompt = if matches!(item.state, PropCarryState::Releasing { .. }) {
+                Prompt::Push
+            } else if matches!(item.state, PropCarryState::RackSlide { .. }) {
                 Prompt::Seating
             } else {
                 Prompt::Holding {
@@ -613,7 +974,8 @@ pub(super) fn simulate(
     }
     for item in h.items {
         let b = h.sim.body(item.body);
-        let (_, _, mut pose, mut vis, mut kind) = props.get_mut(item.entity).unwrap();
+        let (_, _, mut pose, mut vis, mut kind, mut phase) = props.get_mut(item.entity).unwrap();
+        phase.set_if_neq(item.state);
         // Station instruments have independent picking and camera framing.
         vis.set_if_neq(if b.is_enabled() && rig.room == super::Room3d::ClinicHub {
             Visibility::Inherited

@@ -1,15 +1,18 @@
 //! Fixed-step cargo solver. Never advances on a KCC resize, inventory
 //! rebuild or OP substep. Building extents are shared with the walk mesh.
 use super::super::clinic_world::{Bounds, ClinicPropAnchor, area};
-use super::{CarryableProp, HALF, ShelfSlot, doors, world};
+use super::{HALF, doors, motion::nearest, world};
 use crate::economy::{OwnedUpgrades, UPGRADES};
-use bevy::math::{Quat, Vec3, vec3};
+use bevy::math::Vec3;
+use bevy::prelude::Transform;
 use bevy_rapier3d::rapier::{parry::query::ShapeCastOptions, prelude::*};
 
 pub(super) const DT: f32 = 1. / 90.;
 pub(super) const BOARD_TOPS: [f32; 3] = [0.40, 1.10, 1.94];
-const MAX_SPEED: f32 = 8.5;
-const MAX_TURN: f32 = 7.;
+// Covers the fastest crouch/hop + upward throw. Extend the roof blockers
+// as well as the yard perimeter so every parcel remains retrievable.
+const THROW_BOUNDS: f32 = 12.;
+const SKIN: f32 = 0.008;
 const BUILDING: InteractionGroups =
     InteractionGroups::new(Group::GROUP_1, Group::GROUP_3, InteractionTestMode::And);
 pub(super) const PROP_GROUPS: InteractionGroups = InteractionGroups::new(
@@ -47,7 +50,7 @@ impl CargoWorld {
             .chain(world::fixtures(Default::default()))
             .chain(world::FENCE.map(|mut b| {
                 // Contain lofted parcels above the visible hedge, even at corners.
-                b.max.y = 5.;
+                b.max.y = THROW_BOUNDS;
                 b
             }))
         {
@@ -56,10 +59,17 @@ impl CargoWorld {
         let yard = world::YARD;
         solid(&mut w, yard);
         for b in [
-            area(-9.36, 7.17, 3.0, 9.32, 3., 3.12),
-            area(2.65, 7.17, 9.32, 12.68, 3., 3.12),
-            area(-9.36, -2.60, -3.046, 3., 3., 3.12),
-            area(-2.60, 2.81, -3.046, 3., super::super::layout::CEILING, 3.12),
+            area(-9.36, 7.17, 3.0, 9.32, 3., THROW_BOUNDS),
+            area(2.65, 7.17, 9.32, 12.68, 3., THROW_BOUNDS),
+            area(-9.36, -2.60, -3.046, 3., 3., THROW_BOUNDS),
+            area(
+                -2.60,
+                2.81,
+                -3.046,
+                3.,
+                super::super::layout::CEILING,
+                THROW_BOUNDS,
+            ),
             // Desk equipment above the two worktops.
             area(6.23, 6.45, 4.78, 5.42, 0.8, 1.46),
         ] {
@@ -204,80 +214,144 @@ impl CargoWorld {
         (None, reach)
     }
 
-    pub fn let_go(&mut self, h: RigidBodyHandle) {
-        let b = &mut self.world.bodies[h];
-        // Releasing the controls cannot inherit a full spring correction.
-        b.set_linvel(b.linvel().clamp_length_max(1.25), true);
-        b.set_angvel(b.angvel().clamp_length_max(2.), true);
+    pub fn pose(&self, h: RigidBodyHandle) -> Transform {
+        let b = self.body(h);
+        Transform::from_translation(b.translation()).with_rotation(*b.rotation())
     }
 
-    pub fn toss(&mut self, h: RigidBodyHandle, prop: CarryableProp, forward: Vec3) {
-        let b = &mut self.world.bodies[h];
-        let flat = forward.with_y(0.).normalize_or_zero();
-        let lift = (0.24 + forward.y * 0.68).clamp(-0.34, 0.46);
-        b.set_linvel(b.linvel().clamp_length_max(0.85), true);
-        b.apply_impulse(
-            (flat + Vec3::Y * lift).normalize() * prop.throw_impulse,
-            true,
-        );
-        b.set_angvel(Vec3::Y * 1.35 + Vec3::Y.cross(flat) * 3.8, true);
-    }
-
-    pub fn unseat(&mut self, h: RigidBodyHandle) {
+    pub fn release(&mut self, h: RigidBodyHandle, velocity: Vec3, spin: Vec3) {
         let b = &mut self.world.bodies[h];
         b.set_body_type(RigidBodyType::Dynamic, true);
-        b.set_linvel(vec3(0., 0.24, -0.75), true);
-        b.set_angvel(Vec3::ZERO, true);
+        b.set_linvel(velocity, true);
+        b.set_angvel(spin, true);
+        b.wake_up(true);
         self.dirty = true;
     }
 
-    pub fn guide(&mut self, h: RigidBodyHandle, prop: CarryableProp, target: Vec3, face: Quat) {
+    // Only commit a checked pose. Match current and next so a fast mouse
+    // flick never becomes a giant inferred contact velocity on the next tick.
+    pub fn lock(&mut self, h: RigidBodyHandle, pose: Transform) {
         let b = &mut self.world.bodies[h];
-        let error = target - b.translation();
-        let v = (error * 13. + Vec3::Y * 9.81 * DT).clamp_length_max(MAX_SPEED);
-        let turn = (face * b.rotation().inverse()).to_scaled_axis() * prop.upright_torque;
-        b.set_linvel(b.linvel().lerp(v, 0.36).clamp_length_max(MAX_SPEED), true);
-        b.set_angvel(b.angvel().lerp(turn, 0.30).clamp_length_max(MAX_TURN), true);
+        let mut next = Pose::from_translation(pose.translation);
+        next.rotation = nearest(*b.rotation(), pose.rotation);
+        // Rapier ignores velocity writes on position-based kinematics.
+        if b.is_dynamic() {
+            b.set_linvel(Vec3::ZERO, true);
+            b.set_angvel(Vec3::ZERO, true);
+            b.set_body_type(RigidBodyType::KinematicPositionBased, true);
+        }
+        b.set_position(next, true);
+        b.set_next_kinematic_position(next);
+        self.dirty = true;
     }
 
-    // Only the final rack detent can fix the pose. Sweep from the current
-    // body centre, so a moving neighbour can still deny the insertion.
-    pub fn seat(&mut self, h: RigidBodyHandle, slot: ShelfSlot) -> bool {
-        let body = &self.world.bodies[h];
-        let entry = slot.mouth() + vec3(0., 0.04, -0.28);
-        if body.translation().distance(entry) > 0.065
-            || body.rotation().angle_between(Quat::IDENTITY) > 0.13
-        {
+    // Distance along a straight segment, in metres. Only the walker and the
+    // carried parcel are absent. Closed door leaves, boards and piles count.
+    fn clearance(&self, h: RigidBodyHandle, start: Vec3, end: Transform) -> Option<f32> {
+        self.cast(h, start, end, QueryFilter::default())
+    }
+
+    fn cast(
+        &self,
+        h: RigidBodyHandle,
+        start: Vec3,
+        end: Transform,
+        filter: QueryFilter<'_>,
+    ) -> Option<f32> {
+        let filter = filter.groups(PROP_GROUPS).exclude_rigid_body(h);
+        let query = self.world.query_pipeline_with_filter(filter);
+        let shape = Cuboid::new(HALF);
+        let mut pose = Pose::from_translation(start);
+        pose.rotation = end.rotation;
+        let delta = end.translation - start;
+        let len = delta.length();
+        if query.intersect_shape(pose, &shape).next().is_some() {
+            return None;
+        }
+        if len <= 1e-6 {
+            return Some(len);
+        }
+        let options = ShapeCastOptions::with_max_time_of_impact(len);
+        let hit = query.cast_shape(&pose, delta / len, &shape, options);
+        Some(hit.map_or(len, |(_, contact)| (contact.time_of_impact - SKIN).max(0.)))
+    }
+
+    pub fn clear(&self, h: RigidBodyHandle, at: Transform) -> bool {
+        self.clearance(h, at.translation, at).is_some()
+    }
+
+    // Test the reachable arm volume in the current orientation, independent
+    // of the previous yaw. Retract immediately and ease only the extension.
+    pub fn tuck(
+        &self,
+        h: RigidBodyHandle,
+        chest: Vec3,
+        mut goal: Transform,
+        extension: &mut f32,
+        dt: f32,
+    ) -> Option<Transform> {
+        let delta = goal.translation - chest;
+        // Group 2 can stand inside a pile. In that case the arm sweep
+        // starts in cargo. Still test every wall, then validate the final
+        // pose against all neighbours before committing it.
+        let distance = self
+            .clearance(h, chest, goal)
+            .or_else(|| self.cast(h, chest, goal, QueryFilter::only_fixed()))?;
+        let limit = (distance / delta.length().max(1e-6)).min(1.);
+        *extension = limit.min(1. - (1. - *extension) * (-28. * dt).exp());
+        if *extension > 0.999 && limit >= 1. {
+            *extension = 1.;
+        }
+        goal.translation = chest + delta * *extension;
+        // A tight corner leaves less horizontal room than a full glove.
+        // Lower the package below the sightline only if that sweep is free.
+        if *extension < 0.55 {
+            let lower = goal.translation - Vec3::Y * (0.55 - *extension) * 0.27;
+            let down = self.clearance(h, goal.translation, goal.with_translation(lower))?;
+            goal.translation.y -= down;
+        }
+        if self.clear(h, goal) {
+            return Some(goal);
+        }
+        // Try above the obstructing pile, within the same wall limit.
+        for rise in [0.12, 0.24, 0.36] {
+            let up = Vec3::Y * rise;
+            let raised = goal.with_translation(goal.translation + up);
+            if self.segment_clear(h, chest + up, raised) {
+                return Some(raised);
+            }
+        }
+        None
+    }
+
+    pub fn segment_clear(&self, h: RigidBodyHandle, from: Vec3, end: Transform) -> bool {
+        self.clearance(h, from, end)
+            .is_some_and(|d| d + 1e-5 >= from.distance(end.translation))
+            && self.clear(h, end)
+    }
+
+    // A sleeping pile can start a millimetre in contact with its support.
+    // Permit separating motion there, while retaining the end-volume test.
+    pub fn pull_clear(&self, h: RigidBodyHandle, next: Transform) -> bool {
+        let from = self.pose(h);
+        // Rotating first may give the grasp a narrower profile near a wall.
+        if self.segment_clear(h, from.translation, next) {
+            return true;
+        }
+        if !self.clear(h, next) {
             return false;
         }
+        let delta = next.translation - from.translation;
         let filter = QueryFilter::default()
             .groups(PROP_GROUPS)
             .exclude_rigid_body(h);
         let query = self.world.query_pipeline_with_filter(filter);
-        let shape = Cuboid::new(HALF);
-        let start = Pose::from_translation(body.translation());
-        let end = Pose::from_translation(slot.seat);
-        if query.intersect_shape(start, &shape).next().is_some()
-            || query.intersect_shape(end, &shape).next().is_some()
-            || query
-                .cast_shape(
-                    &start,
-                    slot.seat - body.translation(),
-                    &shape,
-                    ShapeCastOptions::with_max_time_of_impact(1.),
-                )
-                .is_some()
-        {
-            return false;
-        }
-        let b = &mut self.world.bodies[h];
-        b.set_linvel(Vec3::ZERO, true);
-        b.set_angvel(Vec3::ZERO, true);
-        b.set_body_type(RigidBodyType::KinematicPositionBased, true);
-        // Match both poses to avoid a one-step pseudo-velocity kicking a pile.
-        b.set_position(end, true);
-        b.set_next_kinematic_position(end);
-        self.dirty = true;
-        true
+        let mut options = ShapeCastOptions::with_max_time_of_impact(1.);
+        options.stop_at_penetration = false;
+        let mut origin = Pose::from_translation(from.translation);
+        origin.rotation = from.rotation;
+        query
+            .cast_shape(&origin, delta, &Cuboid::new(HALF), options)
+            .is_none()
     }
 }

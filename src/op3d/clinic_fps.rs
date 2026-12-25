@@ -254,6 +254,8 @@ pub(super) fn stable(view: Res<LocalView>) -> bool {
 #[derive(Component)]
 pub(super) struct FirstPersonController {
     space: Box<ClinicSpace>,
+    // Walker aim before station glides. Cargo never queries the shared cameras.
+    pub(super) roam_pose: Transform,
     yaw: f32,
     pitch: f32,
     shapes: Stances,
@@ -298,6 +300,7 @@ impl FirstPersonController {
     fn new(owned: OwnedUpgrades, foot: Vec3, kind: RigidBody, shape: &Collider) -> Self {
         Self {
             space: Box::new(ClinicSpace::build(owned, center(foot), kind, shape)),
+            roam_pose: Transform::IDENTITY,
             yaw: 0.,
             pitch: START_PITCH,
             shapes: default(),
@@ -308,7 +311,8 @@ impl FirstPersonController {
         self.space.world.bodies[self.space.player].translation()
     }
     fn look(&mut self, delta: Vec2) {
-        self.yaw = (self.yaw - delta.x * TUNE.sensitivity).rem_euclid(std::f32::consts::TAU);
+        use std::f32::consts::{PI, TAU};
+        self.yaw = (self.yaw - delta.x * TUNE.sensitivity + PI).rem_euclid(TAU) - PI;
         self.pitch = (self.pitch - delta.y * TUNE.sensitivity).clamp(-TUNE.pitch, TUNE.pitch);
     }
     fn advance(
@@ -442,6 +446,7 @@ pub(super) fn walk(
         yaw * Quat::from_rotation_x(walker.pitch) * Quat::from_rotation_z(lens.roll),
     );
     let fov = TUNE.fov + lens.boost;
+    walker.roam_pose = pose;
     if roaming {
         view.focus = world::pick(Ray3d::new(eye, pose.forward()), &hub, &doors);
     }

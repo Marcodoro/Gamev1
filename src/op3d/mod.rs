@@ -153,7 +153,7 @@ impl Plugin for OpRoomPlugin {
                 terminal::input.run_if(dev::unblocked), switch.run_if(dev::unblocked).run_if(clinic_fps::stable), clinic_fps::cursor, fund_build).chain().after(InputSystems))
             .add_systems(Update, (resize, ui::resize))
             .add_systems(Update, carry::prepare.before(clinic_fps::walk))
-            .add_systems(Update, ((clinic_fps::walk, doctor_body::animate, carry::simulate, hospital_doors::animate, lighting::sync_lamp, camera::navigate).chain(),
+            .add_systems(Update, ((clinic_fps::walk, carry::simulate, doctor_body::animate, hospital_doors::animate, lighting::sync_lamp, camera::navigate).chain(),
                 (cases::prepare.run_if(playing).run_if(dev::unblocked), station_patients).chain(),
                 (interact.run_if(clinic_fps::stable), patient::animate, garment::animate, ui::clipboard.run_if(clinic_fps::stable), ui::accounts, ui::update, ui::panels).chain().run_if(playing).run_if(dev::unblocked).run_if(|rig:Res<Rig>|rig.room!=Room3d::ClinicHub),
                 (sync_models, tools::hinge, tools::return_bays, collection::sync, loss::hand).chain().run_if(playing),

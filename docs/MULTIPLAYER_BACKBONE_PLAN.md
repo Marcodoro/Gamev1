@@ -9,20 +9,12 @@ This document defines the minimum architectural sequence to make **Minor Complic
 
 ---
 
-## Step 0 — Owner Design Lock (Must Be Filled Before Coding)
+## Step 0 — Owner decisions locked
 
-Do not guess these in code. Owner must lock these four decisions before Step 1 begins:
-
-1. **Player count:** `2` players (or `2–4` players).
-2. **Station concurrency rule (critical):**
-   - *Option A (Exclusive lock):* Only 1 player can occupy Exam or OP at a time (`StationLocked`). Other players see that player's body at the table, handle Reception/admissions, carry/prep crates (`SED-X`, `COAG-V`), use the Office PC, or manage patients.
-   - *Option B (Shared OP):* A second player can assist at the active OP table (e.g., hand tools, suction/clamp, prep supplies) while the primary operator cuts/extracts.
-   - *Owner choice:* `[FILL IN: Option A or Option B]`
-3. **Shift & economy authority:**
-   - Is clinic cash, heat, rent, and upgrade ownership **shared clinic state** (recommended), and can **only the Host** or **any player** click `SIGN` / `NEXT DAY`?
-   - *Owner choice:* `[FILL IN: Host-only / Ready-check / Any player]`
-4. **Co-op failure / disconnect rule:**
-   - If a Client drops mid-shift while holding a `CarryableProp` or occupying a station, does the Server immediately release the grip (`Dynamic` physics) and unlock the station? (Default recommended: **Yes**.)
+1. **Player count.** Support 2–4 players. Balance for two and scale to four.
+2. **Station concurrency.** Use Option A, an exclusive lock per station for the Step 3 MVP. Model occupancy as slots in `StationOccupancy`. Start with one operator slot so Option B can add a shared OP assistant slot later without replacing the state machine.
+3. **Shift and economy.** The clinic shares cash, heat, rent and upgrades. Only the host confirms irreversible day-end progression, including day-sheet settlement and `NEXT DAY`. The host validates each visit's `SIGN` idempotently so simultaneous requests or retries post one invoice.
+4. **Disconnect.** Yes. The host immediately releases any `CarryableProp` held by the disconnected doctor back to `Dynamic` physics and frees every station slot they occupied.
 
 ---
 

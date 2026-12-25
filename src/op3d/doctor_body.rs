@@ -1,4 +1,4 @@
-//! First-person coat and scrubs. All eleven parts share the walker's yaw.
+//! First-person coat and scrubs. All parts share the walker's yaw.
 //! Only the camera pitches. Distances are in metres from the floor.
 use super::{
     clinic_fps::{LocalView, PlayerMovementState},
@@ -9,12 +9,12 @@ use super::{
 use bevy::{light::NotShadowCaster, prelude::*};
 
 // SCALABILITY (Future Physics Carry & Co-Op): keep the visual rig under
-// its owning walker. Its pose is reconstructible from movement alone.
+// its owning walker. Movement and the two prop contacts also pose a remote rig.
 #[derive(Component)]
 pub(super) struct DoctorBodyRig;
 
-// SCALABILITY (Future Physics Carry & Co-Op): grip in right glove space.
-// A later carry system can target this socket without parenting a rigid body.
+// Palm contact in right glove space. The left contact mirrors it across X.
+// This marker follows the solved hand and never drives the physical body.
 #[derive(Component)]
 pub(super) struct CarrySocket;
 
@@ -26,7 +26,11 @@ const SCRUB: Color = Color::srgb_u8(50, 100, 94);
 const GLOVE: Color = Color::srgb_u8(103, 148, 157);
 const SHOE: Color = Color::srgb_u8(65, 75, 76);
 const BACK: f32 = 0.14;
-const PARTS: usize = 11;
+const RIGHT_PALM: Vec3 = Vec3::new(-0.031, -0.321, -0.013);
+const UPPER_ARM: f32 = 0.296;
+const FOREARM: f32 = 0.262;
+const ARMS: [(usize, usize, f32); 2] = [(1, 11, -1.), (6, 12, 1.)];
+const PARTS: usize = 13;
 const SEGMENT: f32 = 0.404;
 
 // A bevelled ring at each Y station, with its own width, depth and Z offset.
@@ -136,7 +140,7 @@ fn sleeve(m: &mut Tailor) {
     );
 }
 
-fn glove(m: &mut Tailor, side: f32) {
+fn cuff(m: &mut Tailor) {
     m.panel(
         0.,
         COAT,
@@ -149,6 +153,9 @@ fn glove(m: &mut Tailor, side: f32) {
     );
     m.band(0., -0.229, 0., vec3(0.125, 0.055, 0.131), COTTON);
     m.band(0., -0.261, 0., vec3(0.095, 0.024, 0.102), DRAPE);
+}
+
+fn glove(m: &mut Tailor, side: f32) {
     m.panel(
         0.,
         GLOVE,
@@ -160,7 +167,7 @@ fn glove(m: &mut Tailor, side: f32) {
         ],
     );
     m.panel(
-        -0.026 * side,
+        -0.014 * side,
         GLOVE,
         &[
             [-0.362, 0.01, 0.014, -0.073],
@@ -172,7 +179,7 @@ fn glove(m: &mut Tailor, side: f32) {
         let z = -0.049 + i as f32 * 0.023;
         let tip = [-0.402, -0.409, -0.401, -0.385][i];
         m.panel(
-            -0.009 * side,
+            -0.016 * side,
             GLOVE,
             &[
                 [tip, 0.01, 0.009, z - 0.012],
@@ -229,7 +236,8 @@ fn clog(m: &mut Tailor) {
     }
 }
 
-// Torso first, then sleeve, glove, thigh, shin and shoe for each side.
+// Torso, then sleeve, glove, thigh, shin and shoe per side. The two
+// forearms articulate separately so bending an elbow never moves a palm.
 pub(super) fn spawn(
     commands: &mut Commands,
     player: Entity,
@@ -278,19 +286,26 @@ pub(super) fn spawn(
     };
     add_side(1, mesh(|m| glove(m, -1.)));
     let hand = add_side(6, mesh(|m| glove(m, 1.)));
+    let forearm = mesh(cuff);
+    for (_, i, _) in ARMS {
+        part(i, forearm.clone());
+    }
     commands.spawn((
         Name::new("CarrySocket"),
         CarrySocket,
         ChildOf(hand),
-        Transform::from_xyz(-0.049, -0.347, -0.054),
+        Transform::from_translation(RIGHT_PALM),
     ));
 }
 
-fn link(start: Vec3, end: Vec3) -> Transform {
+fn link(start: Vec3, end: Vec3, length: f32) -> Transform {
     let axis = end - start;
     Transform::from_translation(start)
-        .with_rotation(Quat::from_rotation_arc(Vec3::NEG_Y, axis.normalize()))
-        .with_scale(vec3(1., axis.length() / SEGMENT, 1.))
+        .with_rotation(Quat::from_rotation_arc(
+            Vec3::NEG_Y,
+            axis.normalize_or(Vec3::NEG_Y),
+        ))
+        .with_scale(vec3(1., (axis.length() / length).max(0.001), 1.))
 }
 
 // No local timer. Blocked movement stops the cycle, even with WASD held.
@@ -311,19 +326,20 @@ fn pose(state: &PlayerMovementState, yaw: Quat) -> [Transform; PARTS] {
         .with_rotation(Quat::from_rotation_z(sway * 1.45))
         .with_scale(vec3(1., rise, 1.));
 
-    for (i, side) in [(1, -1.), (6, 1.)] {
+    for (i, forearm_index, side) in ARMS {
         let stride = side * step * pace;
         let lift = (side * swing).max(0.) * pace;
         let shoulder = parts[0].transform_point(vec3(side * 0.228, 0.465, -0.047));
         let counter = stride * (-travel.z + 0.45 * travel.x.abs());
         let upper = Quat::from_rotation_z(side * 0.065)
             * Quat::from_rotation_x(-0.06 - counter * 0.226 + 0.07 * tuck + 0.26 * c);
-        let elbow = shoulder + upper * Vec3::NEG_Y * 0.296;
+        let elbow = shoulder + upper * Vec3::NEG_Y * UPPER_ARM;
         // Fold the cuffs above the bent knees instead of through the shins.
         let forearm =
             Quat::from_rotation_x(0.52 - counter * 0.36 + 1.46 * c + 0.36 * tuck * (1. - c));
         parts[i] = Transform::from_translation(shoulder).with_rotation(upper);
         parts[i + 1] = Transform::from_translation(elbow).with_rotation(forearm);
+        parts[forearm_index] = parts[i + 1];
 
         let sole = vec3(
             side * (0.119 + 0.044 * c) + travel.x * stride * 0.046,
@@ -340,8 +356,8 @@ fn pose(state: &PlayerMovementState, yaw: Quat) -> [Transform; PARTS] {
             .max(0.)
             .sqrt();
         let knee = (pelvis + ankle) * 0.5 + bend * depth;
-        parts[i + 2] = link(pelvis, knee);
-        parts[i + 3] = link(knee, ankle);
+        parts[i + 2] = link(pelvis, knee, SEGMENT);
+        parts[i + 3] = link(knee, ankle, SEGMENT);
         parts[i + 4] = Transform::from_translation(sole).with_rotation(
             Quat::from_rotation_y(-side * (0.11 + 0.16 * c))
                 * Quat::from_rotation_x(0.15 * lift - 0.145 * tuck),
@@ -350,9 +366,59 @@ fn pose(state: &PlayerMovementState, yaw: Quat) -> [Transform; PARTS] {
     parts
 }
 
+// Solve from the prop inward. Palm and wrist stay rigid, while the coat
+// takes up the small reach difference on a forward push or a tight tuck.
+fn fit_arms(
+    poses: &mut [Transform; PARTS],
+    root: &Transform,
+    right_palm: Vec3,
+    contacts: [Transform; 2],
+    weight: f32,
+) {
+    if weight <= 0. {
+        return;
+    }
+    let inverse = root.rotation.inverse();
+    for ((upper, cuff, side), anchor) in ARMS.into_iter().zip(contacts) {
+        let shoulder = poses[upper].translation;
+        let idle = poses[upper + 1];
+        let palm = right_palm.with_x(right_palm.x * side);
+        let target = inverse * (anchor.translation - root.translation);
+        let mut orientation = inverse * anchor.rotation;
+        if orientation.dot(idle.rotation) < 0. {
+            orientation = -orientation;
+        }
+        let rotation = idle.rotation.slerp(orientation, weight);
+        let contact = idle.transform_point(palm).lerp(target, weight);
+        let hand = Transform::from_translation(contact - rotation * palm).with_rotation(rotation);
+        let wrist = hand.transform_point(Vec3::NEG_Y * FOREARM);
+
+        // A downward, outward bend keeps elbows off the coat. Lengthen both
+        // sleeves proportionally when the wrist reaches past a straight arm.
+        let reach = wrist - shoulder;
+        let distance = reach.length();
+        let ray = reach.normalize_or(Vec3::NEG_Z);
+        let pole = vec3(side * 0.72, -1., 0.2);
+        let outward = (pole - ray * ray.dot(pole)).normalize_or(Vec3::Z);
+        let scale = (distance / (UPPER_ARM + FOREARM)).max(1.);
+        let arm = UPPER_ARM * scale;
+        let lower = FOREARM * scale;
+        let along = ((arm * arm - lower * lower + distance * distance)
+            / (2. * distance.max(arm - lower)))
+        .min(arm);
+        let bend = (arm * arm - along * along).max(0.).sqrt();
+        let elbow = idle
+            .translation
+            .lerp(shoulder + ray * along + outward * bend, weight);
+        poses[upper] = link(shoulder, elbow, UPPER_ARM);
+        poses[cuff] = link(elbow, wrist, FOREARM);
+        poses[upper + 1] = hand;
+    }
+}
+
 pub(super) fn animate(
     view: Res<LocalView>,
-    carry: Option<ResMut<super::carry::CarryState>>,
+    carry: Option<Res<super::carry::CarryVisuals>>,
     socket: Single<&Transform, (With<CarrySocket>, Without<DoctorPart>)>,
     player: Single<(&PlayerMovementState, &Transform)>,
     mut rig: Single<&mut Visibility, With<DoctorBodyRig>>,
@@ -365,23 +431,16 @@ pub(super) fn animate(
     rig.set_if_neq(Visibility::Inherited);
     let (state, transform) = *player;
     let mut poses = pose(state, transform.rotation);
-    if let Some(mut hand) = carry {
-        // Compute from current locals before PostUpdate transform propagation.
-        // Prepare the raised socket even on the first frame of a pickup.
-        for (i, side) in [(1, -1.), (6, 1.)] {
-            let shoulder = poses[i].translation;
-            let upper = Quat::from_rotation_z(side * 0.075) * Quat::from_rotation_x(0.90);
-            let elbow = shoulder + upper * Vec3::NEG_Y * 0.296;
-            let forearm =
-                Transform::from_translation(elbow).with_rotation(Quat::from_rotation_x(1.61));
-            if side > 0. {
-                hand.grip = transform.transform_point(forearm.transform_point(socket.translation));
-            }
-            if hand.carrying() {
-                poses[i].rotation = upper;
-                poses[i + 1] = forearm;
-            }
-        }
+    if let Some(frame) = carry
+        && let Some(hands) = frame.hands
+    {
+        fit_arms(
+            &mut poses,
+            transform,
+            socket.translation,
+            hands,
+            frame.weight,
+        );
     }
     for (part, mut local) in &mut parts {
         local.set_if_neq(poses[part.0]);
@@ -434,6 +493,68 @@ mod tests {
         state.airborne = 1.;
         let tuck = pose(&state, Quat::IDENTITY);
         assert!(tuck[5].translation.y > low[5].translation.y + 0.08);
+    }
+
+    #[test]
+    fn palms_stay_on_both_handles_through_yaw_wrap_crouch_landing_and_wall_tuck() {
+        for (yaw, crouch, reach, phase) in [
+            (179.9_f32, 0., 0.68, 0.5),
+            (-179.9, 0., 0.68, 1.8),
+            (23., 1., 0.34, 3.),
+            (-70., 0.5, 0.76, 5.),
+        ] {
+            let root = Transform::from_xyz(4.91, 0.912 - 0.3 * crouch, 9.24)
+                .with_rotation(Quat::from_rotation_y(yaw.to_radians()));
+            let mut state = standing();
+            state.crouch = crouch;
+            state.height -= 0.6 * crouch;
+            state.eye -= 0.6 * crouch;
+            state.stride = phase;
+            state.pace = 1.2;
+            let block = root.mul_transform(
+                Transform::from_xyz(0.028, 0.25 - 0.3 * crouch, -reach)
+                    .with_rotation(Quat::from_rotation_z(0.06) * Quat::from_rotation_x(-0.035)),
+            );
+            let hands = [-1., 1.].map(|side| {
+                block.mul_transform(
+                    Transform::from_xyz(0.236 * side, 0.024, 0.036)
+                        .with_rotation(Quat::from_rotation_x(FRAC_PI_2)),
+                )
+            });
+            for weight in [0., 0.38, 1.] {
+                let idle = pose(&state, root.rotation);
+                let mut arms = idle;
+                fit_arms(&mut arms, &root, RIGHT_PALM, hands, weight);
+                let mut reversed = idle;
+                fit_arms(
+                    &mut reversed,
+                    &root,
+                    RIGHT_PALM,
+                    hands.map(|mut hand| {
+                        hand.rotation = -hand.rotation;
+                        hand
+                    }),
+                    weight,
+                );
+                if weight == 0. {
+                    assert_eq!(arms, idle);
+                }
+                for ((i, cuff, side), anchor) in ARMS.into_iter().zip(hands) {
+                    let hand = arms[i + 1];
+                    let palm = RIGHT_PALM.with_x(RIGHT_PALM.x * side);
+                    let actual = root.transform_point(hand.transform_point(palm));
+                    let expected = root
+                        .transform_point(idle[i + 1].transform_point(palm))
+                        .lerp(anchor.translation, weight);
+                    assert!(actual.distance(expected) < 1e-5);
+                    assert!(hand.rotation.dot(reversed[i + 1].rotation).abs() > 0.99999);
+                    let elbow = arms[i].transform_point(Vec3::NEG_Y * UPPER_ARM);
+                    assert!(elbow.distance(arms[cuff].translation) < 1e-5);
+                    let wrist = arms[cuff].transform_point(Vec3::NEG_Y * FOREARM);
+                    assert!(wrist.distance(hand.transform_point(Vec3::NEG_Y * FOREARM)) < 1e-5);
+                }
+            }
+        }
     }
 
     #[test]
