@@ -138,6 +138,7 @@ impl Plugin for OpRoomPlugin {
             .init_resource::<clinic_fps::LocalView>()
             .init_resource::<clinic_decay::ClinicConditionState>()
             .init_resource::<hospital_doors::HospitalDoors>()
+            .add_message::<carry::CarryJuiceEvent>()
             .init_resource::<dev::Panel>()
             .init_resource::<dev::DevTuneSettings>()
             .init_resource::<Mode>()
@@ -153,7 +154,7 @@ impl Plugin for OpRoomPlugin {
                 terminal::input.run_if(dev::unblocked), switch.run_if(dev::unblocked).run_if(clinic_fps::stable), clinic_fps::cursor, fund_build).chain().after(InputSystems))
             .add_systems(Update, (resize, ui::resize))
             .add_systems(Update, carry::prepare.before(clinic_fps::walk))
-            .add_systems(Update, ((clinic_fps::walk, carry::simulate, doctor_body::animate, hospital_doors::animate, lighting::sync_lamp, camera::navigate).chain(),
+            .add_systems(Update, ((clinic_fps::walk, carry::simulate, carry::present, doctor_body::animate, hospital_doors::animate, lighting::sync_lamp, camera::navigate).chain(),
                 (cases::prepare.run_if(playing).run_if(dev::unblocked), station_patients).chain(),
                 (interact.run_if(clinic_fps::stable), patient::animate, garment::animate, ui::clipboard.run_if(clinic_fps::stable), ui::accounts, ui::update, ui::panels).chain().run_if(playing).run_if(dev::unblocked).run_if(|rig:Res<Rig>|rig.room!=Room3d::ClinicHub),
                 (sync_models, tools::hinge, tools::return_bays, collection::sync, loss::hand).chain().run_if(playing),
@@ -307,7 +308,7 @@ fn cache_view(
     screens: Query<(), (Changed<displays::Screen>, With<Mesh3d>)>,
     dirty: Query<(), (
         Or<(With<scene::Highlight>, With<tools::Model>, With<tools::DrawerModel>, With<scene::Table>,
-            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>, With<loss::Glove>, With<fx::Seated>, With<tools::ReturnBay>, With<hospital_doors::Panel>, With<clinic_world::ClinicPropAnchor>,Or<(With<doctor_body::DoctorPart>,With<doctor_body::DoctorBodyRig>,With<lighting::LampBounce>,With<clinic_decay::Detail>, With<carry::CarryableProp>, With<carry::SlotCue>)>)>,
+            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>, With<loss::Glove>, With<fx::Seated>, With<tools::ReturnBay>, With<hospital_doors::Panel>, With<clinic_world::ClinicPropAnchor>,Or<(With<doctor_body::DoctorPart>,With<doctor_body::DoctorBodyRig>,With<lighting::LampBounce>,With<clinic_decay::Detail>, With<carry::CarryableProp>, With<carry::SlotCue>, With<carry::Flap>, With<carry::MedicamentProp>, With<carry::CradlePad>)>)>,
         Or<(Changed<Transform>, Changed<Visibility>, Changed<MeshMaterial3d<StandardMaterial>>, Changed<fx::Layer>)>,
     )>,
     mut resized: MessageReader<WindowResized>,

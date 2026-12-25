@@ -1,6 +1,7 @@
 //! Office extension, in the same world frame as the yard and operation rooms.
 //! The north partition and sliding door belong to the Office.
 use super::*;
+use crate::op3d::carry::{BAY_COLUMNS, BOARD_TOPS};
 
 const NORTH: f32 = world::STORAGE.min.z;
 const SOUTH: f32 = world::STORAGE.max.z;
@@ -166,7 +167,7 @@ pub(super) fn shelves(m: &mut Batch) {
     const POST: f32 = 0.05;
     let (a, b) = (rack.min, rack.max);
     let mut foot = a.y;
-    for top in [0.40, 1.10, b.y] {
+    for top in BOARD_TOPS {
         let seat = top - 0.06;
         // The posts terminate flush at every board, preserving the full spans.
         for x in [a.x + POST * 0.5, b.x - POST * 0.5] {
@@ -188,8 +189,8 @@ pub(super) fn shelves(m: &mut Batch) {
         for (dy, rise, c) in [(0.011, 0.022, OCHRE), (0.041, 0.038, CART)] {
             // Solid enamel breaks mark the three mouths even before aiming.
             // Each insert owns its part of the lip, with no overlaid paint.
-            let bay = width / 3.;
-            for column in 0..3 {
+            let bay = width / BAY_COLUMNS as f32;
+            for column in 0..BAY_COLUMNS {
                 let x = a.x + bay * (column as f32 + 0.5);
                 for (offset, span, finish) in [
                     (-0.5 * bay + 0.02, 0.04, TRIM),
@@ -248,6 +249,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn both_storage_modes_fit_between_boards_and_uprights() {
+        let rack = world::SECRET_RACK;
+        assert_eq!(BOARD_TOPS.last(), Some(&rack.max.y));
+        assert_eq!((BOARD_TOPS.len() - 1) * BAY_COLUMNS, 6);
+        for courses in BOARD_TOPS.windows(2) {
+            let space = courses[1] - 0.06 - courses[0];
+            for load in [0.52, 0.14] {
+                assert!(space > load);
+            }
+        }
+        let usable_half_width = rack.size().x / (2. * BAY_COLUMNS as f32) - 0.05;
+        assert!(usable_half_width > 0.344);
+        assert!(usable_half_width > 0.216 + 0.031);
+    }
     #[test]
     fn floor_has_one_walking_level_and_fills_the_annex() {
         let mut m = Batch::default();

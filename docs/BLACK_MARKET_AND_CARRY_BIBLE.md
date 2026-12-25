@@ -1,23 +1,32 @@
-# Clinic storage and carry · Stage 3B
+# Clinic storage and carry · Stage 3B Step 1, Pass B
 
-## Three steps
+## What the player can do
 
-1. **Physical handling, this pass.** Bring marked fictional supplies in from the exterior pad, open doors, stack them on concrete or pay for reliable storage. A box represents four abstract units. No sales or use in treatment.
-2. **Future inventory.** Reuse the stock ledger for ordering and clinical consumption. One crate = four doses. A sealed box and a single use are different units. Charge and consume once at their respective boundaries. The intended tension is keeping scarce fictional resources available for care versus committing them to future requests.
-3. **Future encounters.** Visitors and inspections may read the same physical placements and remaining counts. Keep encounter decisions separate from item handling and the day ledger. No visitor simulation or inspection logic in Step 1.
+Two fictional ten-item packages start outside on DELIVERY. SED-X has a sage band and capped round vials. COAG-V has a rust band and squared cartridges. The plain taped carton in STAFF ONLY has no inventory or lid. Carry it, drop it or throw it. It cannot rack or accept items.
 
-## Handling contract
+| Reticle and hands | Action |
+|---|---|
+| Package body | F takes the whole package. Aim at the printed side to retrieve an open one with its contents intact. |
+| Held supply box | R opens or closes. LMB opens a shut box. Release and press again to dispense. F drops. RMB throws. Close before a hard landing to keep the contents. |
+| Visible cap through an open, still rim, loose item or stocked bay | F takes a single item. Repeat to gather up to ten matching items on the two-hand liner. A full or mixed cradle explains the refusal. |
+| Open package or cradle aimed at a bay | Hold LMB to stock the bay. A bay accepts one whole crate **or** ten individual items of one type. E racks a whole supply box only in an empty, clear bay. |
+| Open package with room | Hold E over loose items or a stocked bay to pull matching items into the first vacancies. An empty box keeps its printed SKU. |
+| Cradle over a matching open, stationary package | Hold LMB to put items back. Aim away from items and F releases the cradle. RMB tosses it. |
+| Open package or cradle over ordinary surfaces | LMB pours one live item. Hold to continue. A stocking burst stops transferring on lost aim. Release and press again to change destinations. |
 
-- Only focused FirstPersonRoam controls world props. Aim within 2.8 m. F grabs or drops, RMB tosses. E keeps door and station ownership unless an eligible box targets a free rack opening. Release on loss of camera ownership, focus or opening F9. Keep surgery's RMB forceps independent.
-- CarryableProp holds the label, response, reach, rack compatibility and impulse. SupplyCrateData adds the fictional SKU and remaining doses. The plain carton needs only the physical contract. The glove's CarrySocket is a target for damped, capped velocity. Never parent or warp a carried body to the camera. Release a stretched grip beyond 2.2 m. Allow a newly grabbed centre up to 0.20 s to enter range because the 2.8 m ray measures to the nearest face.
-- Group 3 props collide with each other and the shared group 1 building geometry. The group 2 doctor only sees the building. Keep body simulation independent of changes to the KCC and the OP instrument worlds.
-- Loose items tumble, collide and sleep. Each purchased ShelfSlot can own one entity. A rack placement requires an unobstructed bay. Seated items are KinematicPositionBased. F clears ownership and restores Dynamic. Never bill for dropping, retrieving or tossing.
-- Use the actual storage interior in [the floor plan](CLINIC_LAYOUT_AND_FPS_BIBLE.md) for is_inside_secret_room. Future stock and inspection queries should use the current physical centre regardless of shelf ownership. The Office, delivery mat and Reception are outside the zone.
-- Use [the Office handoff](BLENDER_ASSET_HANDOFF.md) for the shared south wall. Keep signs, colour bands and lettering matte and legible. Never add locator arrows.
+E also operates doors, stations and the Office PC. Keep UI labels and input ownership together. Only focused FirstPersonRoam controls cargo. Exam, OP, menu, F9, pause, transitions and loss of focus release the grip. Surgery keeps its own RMB forceps.
 
-## Playable limits
+## Simulation and presentation
 
-- SED-X uses a sage-blue band. COAG-V uses rust amber. Both start at 4/4. The empty taped carton can be carried and thrown but cannot be racked. Lettering and geometric bands are baked at startup.
-- Step at 90 Hz with up to 100 ms of accumulated time. A box targets the forward glove with 0.23 m reach beyond the grip. Limit speed to 8.5 m/s and angular speed to 7 rad/s. A supply box weighs 1.4 kg and gets an 8.4 N·s impulse. The carton weighs 0.44 kg and gets 3.4 N·s. Use CCD and keep all doors solid to props until the leaf has moved clear.
-- The storage rack costs $80 through the normal upgrade registry, bit 16. The PC and day sheet share the purchase. Defer fitting if a person or pile would intersect the hardware. Six slots sit at X 4.11, 4.91 and 5.71, Z 12.18, over the 0.40 and 1.10 m boards. Aim at an opening above the marked lip. Move to the approach point under velocity control. A blocked insertion must time out, leaving the player holding the item.
-- F9 queues one outside delivery per press or previews the shelf state. Preview never spends money or changes the save. The pool holds eight of each supply type and one carton. Both starter supplies sit outside. The empty carton starts in storage. Deliveries and placements last across shifts in the current session. New Game restores the starter pool. Reloading a save restores purchased hardware and starts a fresh pool. Persisting physical inventory belongs to Step 2.
+- `carry.rs` owns the parcel pool, `PropCarryState`, six `ShelfSlot`s, the current holder and the frame order. `CarryProfile` supplies grip anchors, ergonomics and throw tuning. Pull in 140 ms (plain carton 125 ms), drop in 80 ms, toss in 70 ms, seat in 160 ms. Use a 2.8 m closest-hit ray and a 2.2 m abnormal stretch guard. The rack mouth authorizes placement only. Taking a whole box requires hitting its body.
+- Pass A's pose is swept kinematic. `clinic_fps::walk` supplies `roam_pose`. `carry_motion.rs` applies bounded inertia, gait and landing response. `carry_physics.rs` tucks the desired volume against the world with 8 mm skin. The final pose drives the object and both glove anchors together via `CarryVisuals` and `doctor_body::fit_arms`. Keep hemisphere continuity at yaw wrap. Never chase the camera with a velocity spring. Neither OpCamera is a carry input.
+- The separate 90 Hz `CargoWorld` uses group 3 for cargo, 1 for the building and no interaction with the group 2 walker. Loose props are Dynamic with CCD. Racked boxes and stocked items use KinematicPositionBased. Box and cradle contents have no live collider while contained. A new hard contact at 3.2 m/s or faster spills open contents. The release search checks walls and same-tick reservations. A held box bump cannot spill.
+- `carry_stock.rs` preallocates 160 permanent item identities for 16 packages. Eight boxes per SKU plus one plain carton. No per-click spawning. Each `Grid` has ten optional IDs. `transfer` checks type, capacity and clearance before changing a single owner. A flight is already owned by its destination. A moving receiver updates its endpoint. The shot is visual and cannot settle a second time.
+- `carry_controls.rs` owns targeting, blocked reasons and a 100 ms held-input cadence. `carry_art.rs` bakes shared matte meshes. The four folds open over 180 ms to 125° and settle at 112°. The working pitch is 12°. Transfers use a cubic horizontal ease with 115 mm parabolic lift, 100 ms into hands or 115 ms otherwise. A 6 mm, 1.5° recoil decays over 80 ms. A 90 ms squash returns to unit scale. `CarryJuiceEvent` is a typed Bevy message for future feedback. Keep feedback downstream of ownership.
+- The $80 rack uses bit 16 in the existing upgrade registry. PC and day sheet share the purchase. Defer fitting until walker and pile are clear. Boards at Y 0.40, 1.10 and 1.94 use the same dimensions for art and physics. The six bays centre at X 4.11, 4.91 and 5.71, Z 12.18. Keep both leaves and occupied thresholds safe across shift resets.
+
+## Lifecycle and three-step plan
+
+1. **Physical handling is live.** F9 queues either delivery or previews the rack without charging. Removing preview releases stored items to physics. Piles, contents, lids and stocked bays survive patient and day changes in the session. New Game restores the starter pool. Reload restores purchased hardware with fresh starter contents. Physical inventory is not saved.
+2. **Ordering and use are deferred.** Before enabling either, reconcile the ten-item physical package with the existing stock ledger and design save migration. Keep a single owner and avoid duplicate charges or consumption. This pass never orders, bills, sells or applies these items.
+3. **Future encounters are deferred.** Future visitors and inspections may create competing uses for scarce fictional supplies. Query the actual position with `is_inside_secret_room` and keep any encounter decisions separate from item handling. See the [floor plan](CLINIC_LAYOUT_AND_FPS_BIBLE.md) and [Office handoff](BLENDER_ASSET_HANDOFF.md).

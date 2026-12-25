@@ -511,7 +511,7 @@ pub(super) fn hud(commands: &mut Commands, parent: Entity) {
                 node.top = px(104.);
             }
             Readout::Prompt => {
-                node.bottom = px(26.);
+                node.bottom = px(10.);
                 node.justify_self = JustifySelf::Center;
             }
             Readout::Panel => {
@@ -669,7 +669,7 @@ pub(super) fn display(
             },
             Readout::Panel => match overlay {
                 Overlay::Pause => {
-                    s.push_str("CLINIC PAUSED\n\nWASD    WALK     SHIFT    SPRINT\nCTRL/C  CROUCH   SPACE    HOP\nE       INTERACT / RACK\nF       GRAB / DROP    RMB  TOSS\n\nESC     RESUME\nM       MAIN MENU");
+                    s.push_str("CLINIC PAUSED\n\nWASD    WALK     SHIFT    SPRINT\nCTRL/C  CROUCH   SPACE    HOP\nE       INTERACT / RACK / SCOOP\nF       GRAB / TAKE / DROP    RMB  TOSS\nR       OPEN / CLOSE    LMB  STOCK / POUR\n\nESC     RESUME\nM       MAIN MENU");
                 }
                 Overlay::Supply => {
                     s.push_str("SUPPLY SHELF\n\nSTOCK ACCESS — STEP 2\n\nESC  CLOSE")

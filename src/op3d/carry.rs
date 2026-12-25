@@ -20,6 +20,7 @@ use std::fmt::Write;
 mod art;
 #[path = "carry_physics.rs"]
 mod physics;
+pub(super) use physics::BOARD_TOPS;
 use physics::CargoWorld;
 #[path = "carry_motion.rs"]
 mod motion;
@@ -29,10 +30,29 @@ use motion::{GripFrame, mix, smooth};
 #[path = "carry_tests.rs"]
 mod tests;
 
-const BATCH: u32 = 4;
+#[path = "carry_controls.rs"]
+mod controls;
+#[path = "carry_stock.rs"]
+mod stock;
+use stock::*;
+pub(super) use stock::{CradlePad, Flap, MedicamentProp, present};
+
+// Typed notifications are downstream of accepted actions. Receivers never
+// own inventory, drive the solver, or replay a transfer.
+#[derive(Message, Clone, Copy, Debug, PartialEq)]
+pub(super) enum CarryJuiceEvent {
+    Flaps(Entity, bool),
+    Gather(Entity, usize),
+    Scoop(Entity, usize),
+    Stock(usize),
+    Pour(usize),
+    Spill(Entity, usize),
+    ReleaseHands(Entity, Release),
+}
 const PER_KIND: usize = 8;
-const CAP: usize = 2 * PER_KIND + 1;
-const SLOTS: usize = 6;
+const CAP: usize = BOXES + 1;
+pub(super) const BAY_COLUMNS: usize = 3;
+const SLOTS: usize = BAY_COLUMNS * (BOARD_TOPS.len() - 1);
 const HALF: Vec3 = Vec3::new(0.236, 0.158, 0.185);
 const MAX_STRETCH: f32 = 2.2;
 const CARTON_SPAWN: Vec3 = Vec3::new(3.42, 0.20, 10.43);
@@ -49,17 +69,13 @@ enum Supply {
     Sed,
     Coag,
 }
-#[derive(Component, Clone, Copy)]
-pub(super) struct SupplyCrateData {
-    sku: Supply,
-    doses: u32,
-}
 
 // Ergonomics are independent of inventory. New grips can share the same
 // ownership and collision rules and supply their own local contact frames.
 #[derive(Clone, Copy)]
 enum GripStyle {
     TwoHandedCrate,
+    HandCradle,
 }
 
 #[derive(Clone, Copy)]
@@ -77,6 +93,26 @@ struct CarryProfile {
 }
 
 impl CarryProfile {
+    fn cradle() -> Self {
+        let grip = |side: f32| {
+            Transform::from_xyz(side * 0.184, -0.047, 0.042).with_rotation(
+                Quat::from_rotation_x(std::f32::consts::FRAC_PI_2 + 0.38)
+                    * Quat::from_rotation_y(side * 0.45),
+            )
+        };
+        Self {
+            grip_style: GripStyle::HandCradle,
+            hold_local_offset: vec3(0., -0.375, -0.595),
+            left_hand_local: grip(-1.),
+            right_hand_local: grip(1.),
+            pickup_duration: 0.1,
+            mass_feel: 0.76,
+            sway_scale: 0.82,
+            toss_speed: 5.7,
+            toss_up_boost: 1.55,
+            toss_spin: Vec3::ZERO,
+        }
+    }
     fn package(carton: bool) -> Self {
         let grip = |side: f32| {
             let (y, z) = if carton {
@@ -198,14 +234,17 @@ impl PropCarryState {
 struct ShelfSlot {
     seat: Vec3,
     occupied_by: Option<Entity>,
+    loose: Grid,
 }
 impl ShelfSlot {
     fn new(index: usize) -> Self {
-        let x = world::SECRET_RACK.min.x + 0.4 + 0.8 * (index % 3) as f32;
-        let y = physics::BOARD_TOPS[index / 3] + HALF.y + 0.004;
+        let width = world::SECRET_RACK.size().x / BAY_COLUMNS as f32;
+        let x = world::SECRET_RACK.min.x + width * ((index % BAY_COLUMNS) as f32 + 0.5);
+        let y = BOARD_TOPS[index / BAY_COLUMNS] + HALF.y + 0.004;
         Self {
             seat: vec3(x, y, world::SECRET_RACK.center().z),
             occupied_by: None,
+            loose: default(),
         }
     }
     fn entry(self) -> Transform {
@@ -227,6 +266,7 @@ pub(super) struct SlotCue(usize);
 #[derive(Copy, Clone)]
 struct Parcel {
     entity: Entity,
+    prop: CarryableProp,
     body: RigidBodyHandle,
     state: PropCarryState,
 }
@@ -235,7 +275,10 @@ struct Parcel {
 pub(super) enum Prompt {
     #[default]
     None,
-    Grab(&'static str, Option<u32>),
+    Grab(&'static str, Option<usize>),
+    Pluck(&'static str),
+    Inventory(controls::Readout),
+    Warning(&'static str),
     Holding {
         rack: bool,
     },
@@ -248,10 +291,15 @@ impl Prompt {
     pub fn write(self, s: &mut String, hit: Option<InteractableKind>) -> bool {
         match self {
             Self::None => return false,
+            Self::Pluck(sku) => {
+                let _ = write!(s, "[F] TAKE {sku}");
+            }
+            Self::Inventory(data) => return data.write(s, hit),
+            Self::Warning(reason) => s.push_str(reason),
             Self::Grab(label, count) => {
                 let _ = write!(s, "[F] GRAB {label}");
                 if let Some(n) = count {
-                    let _ = write!(s, " ({n}/{BATCH})");
+                    let _ = write!(s, " ({n}/{COUNT})");
                 }
             }
             Self::Holding { rack } => {
@@ -281,6 +329,11 @@ pub(super) struct CarryState {
     sim: CargoWorld,
     items: [Parcel; CAP],
     slots: [ShelfSlot; SLOTS],
+    packages: [SupplyCrateData; BOXES],
+    units: Box<[Unit]>,
+    cradle: HandCradle,
+    controls: controls::Controls,
+    stock_cue: Option<usize>,
     held: Option<usize>,
     extension: f32,
     queued_toss: bool,
@@ -302,12 +355,14 @@ pub(super) fn equipment(owned: OwnedUpgrades, hand: Option<&CarryState>) -> Owne
 
 impl CarryState {
     pub fn carrying(&self) -> bool {
-        self.held.is_some()
+        self.held.is_some() || self.cradle.holder.is_some()
     }
     pub fn rack_targeted(&self) -> bool {
-        self.held.is_some_and(|i| {
-            self.aim.is_some() || matches!(self.items[i].state, PropCarryState::RackSlide { .. })
-        })
+        self.controls.use_e
+            || self.held.is_some_and(|i| {
+                self.aim.is_some()
+                    || matches!(self.items[i].state, PropCarryState::RackSlide { .. })
+            })
     }
 
     fn reset(&mut self, generation: u64) {
@@ -318,6 +373,7 @@ impl CarryState {
         self.pending = false;
         self.clock = 0.;
         self.slots = std::array::from_fn(ShelfSlot::new);
+        self.init_units();
         self.release();
         for p in &mut self.items {
             p.state = PropCarryState::FreeDynamic;
@@ -346,16 +402,18 @@ impl CarryState {
         // Six columns of boxes. Keep enough space even after another F9
         // press in the same paused view, before the next broad-phase update.
         let Some(at) = (0..18).map(delivery).find(|at| {
-            self.items.iter().all(|p| {
-                let b = self.sim.body(p.body);
-                !b.is_enabled()
-                    || (b.translation() - *at)
-                        .abs()
-                        .cmpgt(
-                            HALF + Mat3::from_quat(*b.rotation()).abs() * HALF + Vec3::splat(0.04),
-                        )
-                        .any()
-            })
+            !self.loose_near(*at - HALF, *at + HALF)
+                && self.items.iter().all(|p| {
+                    let b = self.sim.body(p.body);
+                    !b.is_enabled()
+                        || (b.translation() - *at)
+                            .abs()
+                            .cmpgt(
+                                HALF + Mat3::from_quat(*b.rotation()).abs() * HALF
+                                    + Vec3::splat(0.04),
+                            )
+                            .any()
+                })
         }) else {
             return false;
         };
@@ -364,6 +422,11 @@ impl CarryState {
     }
 
     fn release(&mut self) {
+        self.controls = default();
+        self.stock_cue = None;
+        if self.cradle.holder.is_some() {
+            self.release_hands(Vec3::ZERO);
+        }
         self.detach(Vec3::ZERO, Vec3::ZERO);
     }
 
@@ -409,6 +472,7 @@ impl CarryState {
             return;
         }
         if !want {
+            self.clear_bays();
             for slot in &mut self.slots {
                 slot.occupied_by = None;
             }
@@ -421,7 +485,8 @@ impl CarryState {
         } else {
             let b = world::SECRET_RACK;
             let closest = |p: Vec3| p.xz().distance(p.xz().clamp(b.min.xz(), b.max.xz()));
-            if closest(player) < super::clinic_fps::RADIUS + 0.02
+            if self.loose_near(b.min, b.max)
+                || closest(player) < super::clinic_fps::RADIUS + 0.02
                 || self.items.iter().any(|item| {
                     let body = self.sim.body(item.body);
                     let pos = body.translation();
@@ -458,12 +523,14 @@ impl CarryState {
                 continue;
             }
             let bounds = portal.opening();
-            if self.items.iter().any(|p| {
-                let b = self.sim.body(p.body);
-                let pos = b.translation();
-                b.is_enabled()
-                    && pos.distance(pos.clamp(bounds.min, bounds.max)) < HALF.length() + 0.08
-            }) {
+            if self.loose_near(bounds.min, bounds.max)
+                || self.items.iter().any(|p| {
+                    let b = self.sim.body(p.body);
+                    let pos = b.translation();
+                    b.is_enabled()
+                        && pos.distance(pos.clamp(bounds.min, bounds.max)) < HALF.length() + 0.08
+                })
+            {
                 doors.0[i].open = true;
             }
         }
@@ -490,6 +557,17 @@ pub(super) fn spawn(
     });
     let models =
         [Some(Supply::Sed), Some(Supply::Coag), None].map(|s| art::package(s).finish(meshes));
+    let flaps = [Supply::Sed, Supply::Coag]
+        .map(|sku| std::array::from_fn::<_, 4, _>(|j| art::flap(j, sku).finish(meshes)));
+    commands.spawn((
+        ChildOf(parent),
+        CradlePad,
+        art::cradle().finish(meshes),
+        MeshMaterial3d(finish.clone()),
+        Transform::IDENTITY,
+        Visibility::Hidden,
+        bevy::light::NotShadowCaster,
+    ));
     let mut sim = CargoWorld::new();
     let items = std::array::from_fn(|i| {
         let k = if i < PER_KIND {
@@ -500,7 +578,7 @@ pub(super) fn spawn(
             2
         };
         let sku = [Some(Supply::Sed), Some(Supply::Coag), None][k];
-        let data = sku.map(|sku| SupplyCrateData { sku, doses: BATCH });
+        let data = sku.map(|_| SupplyCrateData::full(i));
         let prop = CarryableProp::new(data);
         let mut entity = commands.spawn((
             ChildOf(parent),
@@ -516,10 +594,22 @@ pub(super) fn spawn(
         ));
         if let Some(data) = data {
             entity.insert(data);
+            entity.with_children(|root| {
+                for (j, mesh) in flaps[k].iter().enumerate() {
+                    root.spawn((
+                        Flap(i, j),
+                        mesh.clone(),
+                        MeshMaterial3d(finish.clone()),
+                        art::hinge(j, 0.),
+                        bevy::light::NotShadowCaster,
+                    ));
+                }
+            });
         }
         let body = sim.parcel(i, if sku.is_some() { 1.4 } else { 0.44 });
         Parcel {
             entity: entity.id(),
+            prop,
             state: PropCarryState::FreeDynamic,
             body,
         }
@@ -538,6 +628,11 @@ pub(super) fn spawn(
         ));
     }
     let mut state = CarryState {
+        units: spawn_units(commands, parent, meshes, &finish, &mut sim),
+        packages: std::array::from_fn(SupplyCrateData::full),
+        controls: default(),
+        stock_cue: None,
+        cradle: default(),
         sim,
         items,
         slots,
@@ -621,7 +716,7 @@ impl CarryState {
         let p = eye + dir * depth;
         self.slots.iter().position(|s| {
             let d = (p - s.mouth()).abs();
-            s.occupied_by.is_none() && d.x < 0.357 && d.y < 0.27
+            d.x < 0.357 && d.y < 0.27
         })
     }
 
@@ -837,6 +932,7 @@ impl CarryState {
                 };
                 if !self.installed
                     || bay.occupied_by.is_some()
+                    || bay.loose.first().is_some()
                     || frame.root.translation.distance(bay.mouth()) > world::REACH
                     || !self.rack_path(h, bay)
                     || !self.sim.segment_clear(h, old.translation, candidate)
@@ -892,7 +988,7 @@ pub(super) fn simulate(
     mut visuals: ResMut<CarryVisuals>,
     mut props: Query<(
         &CarryableProp,
-        Option<&SupplyCrateData>,
+        Option<&mut SupplyCrateData>,
         &mut Transform,
         &mut Visibility,
         &mut RigidBody,
@@ -900,6 +996,7 @@ pub(super) fn simulate(
     )>,
     mut cues: Query<(&SlotCue, &mut Visibility), Without<CarryableProp>>,
     rig: Res<super::Rig>,
+    mut events: MessageWriter<CarryJuiceEvent>,
 ) {
     let h = &mut *state;
     let roam = view.show_body() && mode.playing();
@@ -911,70 +1008,61 @@ pub(super) fn simulate(
     let dt = time.delta_secs().min(0.10);
     // Dynamic cargo advances at 90 Hz. Apply the current frame's swept grip
     // even on render frames with zero ticks, before posing the sleeves.
+    h.animate_stock(dt);
     h.clock = (h.clock + dt).min(0.1);
     while h.clock >= physics::DT {
-        h.sim.step();
+        h.physics_step(&mut events);
         h.clock -= physics::DT;
     }
     if roam {
         let frame = visuals.sample(aim, state, dt);
-        if h.carrying() {
-            h.request(&keys, &mouse, holder);
-        } else if keys.just_pressed(KeyCode::KeyF)
-            && let (Some(i), _) = h.sim.pick(eye, dir, None)
-        {
-            let profile = props.get(h.items[i].entity).unwrap().0.profile;
-            h.take(i, holder, profile);
-        }
+        let cradle_goal = visuals.rest(frame, state, CarryProfile::cradle());
+        h.interact(
+            &keys,
+            &mouse,
+            holder,
+            aim,
+            frame,
+            cradle_goal,
+            dt,
+            &mut events,
+        );
         if let Some(i) = h.held {
             let profile = props.get(h.items[i].entity).unwrap().0.profile;
             let rest = visuals.rest(frame, state, profile);
-            h.advance(profile, frame, rest, dt, &mut visuals);
+            let open = h.packages.get(i).map_or(0., |c| smooth(c.lid.amount()));
+            let goal = motion::working_pose(rest, frame, open, h.controls.recoil, false);
+            h.advance(profile, frame, goal, dt, &mut visuals);
+        } else if h.cradle.holder.is_some() {
+            h.cradle.grip = (h.cradle.grip + dt / 0.1).min(1.);
+            visuals.lock(
+                frame.root,
+                h.cradle.pose,
+                CarryProfile::cradle(),
+                smooth(h.cradle.grip),
+            );
         } else {
             visuals.relax(frame.root, dt);
         }
+        h.update_prompt(eye, dir);
     } else if h.carrying() {
         h.release();
     }
-    h.aim = None;
-    h.prompt = Prompt::None;
-    if roam {
-        if let Some(i) = h.held {
-            let item = h.items[i];
-            if matches!(item.state, PropCarryState::Held { .. })
-                && props.get(item.entity).unwrap().0.can_rack_on_shelf
-            {
-                let (_, limit) = h.sim.pick(eye, dir, Some(item.body));
-                h.aim = h
-                    .slot_under_ray(eye, dir, limit)
-                    .filter(|&j| h.rack_path(item.body, h.slots[j]));
-            }
-            h.prompt = if matches!(item.state, PropCarryState::Releasing { .. }) {
-                Prompt::Push
-            } else if matches!(item.state, PropCarryState::RackSlide { .. }) {
-                Prompt::Seating
-            } else {
-                Prompt::Holding {
-                    rack: h.aim.is_some(),
-                }
-            };
-        } else if let (Some(i), _) = h.sim.pick(eye, dir, None) {
-            let (spec, data, ..) = props.get(h.items[i].entity).unwrap();
-            h.prompt = Prompt::Grab(spec.item_label, data.map(|c| c.doses));
-        } else if h.pending && world::is_inside_secret_room(eye) {
-            h.prompt = Prompt::Obstructed;
-        }
-    }
     for (cue, mut vis) in &mut cues {
-        vis.set_if_neq(if roam && h.aim == Some(cue.0) {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+        vis.set_if_neq(
+            if roam && (h.aim == Some(cue.0) || h.stock_cue == Some(cue.0)) {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            },
+        );
     }
-    for item in h.items {
+    for (i, item) in h.items.iter().enumerate() {
         let b = h.sim.body(item.body);
-        let (_, _, mut pose, mut vis, mut kind, mut phase) = props.get_mut(item.entity).unwrap();
+        let (_, data, mut pose, mut vis, mut kind, mut phase) = props.get_mut(item.entity).unwrap();
+        if let Some(mut data) = data {
+            data.set_if_neq(h.packages[i]);
+        }
         phase.set_if_neq(item.state);
         // Station instruments have independent picking and camera framing.
         vis.set_if_neq(if b.is_enabled() && rig.room == super::Room3d::ClinicHub {

@@ -12,6 +12,7 @@ fn scene() -> App {
             loaded: true,
             ..default()
         })
+        .add_message::<CarryJuiceEvent>()
         .init_resource::<Time>()
         .init_resource::<HospitalDoors>()
         .init_resource::<ClinicState>()
@@ -20,7 +21,7 @@ fn scene() -> App {
         .init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<LocalView>()
         .add_systems(PreUpdate, clinic_fps::cursor)
-        .add_systems(Update, (prepare, simulate).chain());
+        .add_systems(Update, (prepare, simulate, present).chain());
     let w = app.world_mut();
     w.spawn(Window {
         focused: true,
@@ -62,6 +63,191 @@ fn tick(app: &mut App, n: usize) {
     }
 }
 
+#[test]
+fn mismatches_do_not_steal_e_or_mix_the_cradle() {
+    let mut app = ready_box();
+    {
+        let mut h = app.world_mut().resource_mut::<CarryState>();
+        assert!(h.transfer(PER_KIND * COUNT, Place::Bay(4)));
+    }
+    tick(&mut app, 2);
+    assert!(prompt(&app).contains("BAY HOLDS COAG-V"));
+    assert!(!state(&app).rack_targeted());
+    let mut text = String::new();
+    assert!(
+        !state(&app)
+            .prompt
+            .write(&mut text, Some(InteractableKind::OfficePc))
+    );
+    press_mouse(&mut app, MouseButton::Left, 6);
+    assert_eq!(state(&app).slots[4].loose.count(), 1);
+    {
+        let w = app.world_mut();
+        let holder = w
+            .query_filtered::<Entity, With<FirstPersonController>>()
+            .single(w)
+            .unwrap();
+        let mut h = w.resource_mut::<CarryState>();
+        h.release();
+        h.cradle.holder = Some(holder);
+        assert!(h.transfer(0, Place::Hands));
+    }
+    tick(&mut app, 44);
+    key(&mut app, KeyCode::KeyF);
+    assert!(prompt(&app).contains("HOLDING SED-X"));
+    assert_eq!(state(&app).cradle.contents.count(), 1);
+    inventory(state(&app));
+}
+
+#[test]
+fn losing_aim_during_a_stock_burst_never_pours_the_remainder() {
+    let mut app = ready_box();
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Left);
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .clear();
+    let eye = state(&app).slots[4].mouth().with_y(1.59) - Vec3::Z * 1.35;
+    aim(app.world_mut(), Transform::from_translation(eye));
+    tick(&mut app, 32);
+    let h = state(&app);
+    assert_eq!(h.slots[4].loose.count(), 1);
+    assert_eq!(h.packages[0].contents.count(), 9);
+    assert!(!h.units.iter().any(|v| v.place == Place::Loose));
+    inventory(h);
+}
+
+#[test]
+fn actual_rmb_throw_spills_open_and_protects_closed_boxes() {
+    for opened in [false, true] {
+        let mut app = scene();
+        key(&mut app, KeyCode::KeyF);
+        tick(&mut app, 16);
+        aim(
+            app.world_mut(),
+            Transform::from_xyz(-0.80, 1.65, 11.42).with_rotation(Quat::from_rotation_y(1.43)),
+        );
+        key(&mut app, KeyCode::KeyR);
+        tick(&mut app, 14);
+        if !opened {
+            key(&mut app, KeyCode::KeyR);
+            tick(&mut app, 14);
+        }
+        press_mouse(&mut app, MouseButton::Right, 1);
+        tick(&mut app, 90);
+        let h = state(&app);
+        assert!(h.held.is_none());
+        assert_eq!(
+            h.packages[0].contents.count(),
+            if opened { 0 } else { COUNT }
+        );
+        inventory(h);
+    }
+}
+
+#[test]
+fn f_selects_open_caps_but_not_occluded_boxes_and_lmb_refills() {
+    let mut app = scene();
+    let t = {
+        let mut h = app.world_mut().resource_mut::<CarryState>();
+        h.packages[0].lid = CrateLidState::Open;
+        h.sim.pose(h.items[0].body)
+    };
+    let eye = t.translation + vec3(0., 1.43, 0.6);
+    let at = t.transform_point(cell_offset(2).with_y(0.13));
+    aim(
+        app.world_mut(),
+        Transform::from_translation(eye).looking_at(at, Vec3::Y),
+    );
+    tick(&mut app, 2);
+    assert!(prompt(&app).contains("TAKE"), "{}", prompt(&app));
+    key(&mut app, KeyCode::KeyF);
+    assert_eq!(state(&app).units[2].place, Place::Hands);
+    assert_eq!(state(&app).packages[0].contents.0[2], None);
+    assert!(prompt(&app).contains("FILL"));
+    press_mouse(&mut app, MouseButton::Left, 1);
+    assert_eq!(state(&app).packages[0].contents.0[2], Some(2));
+    assert!(!state(&app).carrying());
+    inventory(state(&app));
+
+    let mut app = ready_box();
+    key(&mut app, KeyCode::KeyE);
+    tick(&mut app, 14);
+    let slot = state(&app).slots[4];
+    assert!(slot.occupied_by.is_some());
+    let aim_above = slot.mouth() + Vec3::Y * 0.25;
+    let eye = aim_above - Vec3::Z * 1.35;
+    aim(
+        app.world_mut(),
+        Transform::from_translation(eye).looking_at(aim_above, Vec3::Y),
+    );
+    key(&mut app, KeyCode::KeyF);
+    assert!(!state(&app).carrying());
+    face_bay(&mut app, 4);
+    key(&mut app, KeyCode::KeyF);
+    tick(&mut app, 14);
+    let h = state(&app);
+    assert_eq!(h.held, Some(0));
+    assert_eq!(h.packages[0].contents.count(), 10);
+    assert!(h.packages[0].open());
+    inventory(h);
+}
+
+#[test]
+fn tap_pours_one_live_vial_and_e_reclaims_it_from_the_floor() {
+    let mut app = scene();
+    key(&mut app, KeyCode::KeyF);
+    tick(&mut app, 12);
+    key(&mut app, KeyCode::KeyR);
+    tick(&mut app, 14);
+    press_mouse(&mut app, MouseButton::Left, 1);
+    tick(&mut app, 100);
+    let s = state(&app);
+    assert_eq!(s.packages[0].contents.count(), 9);
+    assert_eq!(s.units[0].place, Place::Loose);
+    let at = s.sim.body(s.units[0].body).translation();
+    let eye = at + vec3(0., 1.46, 0.65);
+    aim(
+        app.world_mut(),
+        Transform::from_translation(eye).looking_at(at, Vec3::Y),
+    );
+    tick(&mut app, 2);
+    assert!(state(&app).rack_targeted(), "{}", prompt(&app));
+    assert!(prompt(&app).contains("SCOOP"));
+    key(&mut app, KeyCode::KeyE);
+    assert_eq!(state(&app).packages[0].contents.count(), 10);
+    assert!(!state(&app).rack_targeted());
+    inventory(state(&app));
+}
+
+#[test]
+fn loose_items_protect_thresholds_and_delay_rack_installation() {
+    let mut app = scene();
+    let mut h = app.world_mut().resource_mut::<CarryState>();
+    let door = doors::STORAGE;
+    let mut portals = HospitalDoors::default();
+    portals.0[door].open = true;
+    portals.tick(1., Vec3::ZERO);
+    let at = doors::PORTALS[door].center.with_y(0.08);
+    let body = h.units[0].body;
+    h.packages[0].contents.0[0] = None;
+    h.units[0].place = Place::Loose;
+    h.sim.launch_vial(body, at, Vec3::ZERO, Vec3::ZERO);
+    h.reset_clear_doors(&mut portals);
+    assert!(portals.0[door].open);
+    h.sim.place(body, world::SECRET_RACK.center());
+    h.shelves(true, world::SPAWN);
+    assert!(h.pending && !h.installed);
+    h.reset_clear_doors(&mut portals);
+    assert!(!portals.0[door].open);
+    h.sim.place(body, at);
+    h.shelves(true, world::SPAWN);
+    assert!(h.installed);
+    inventory(&h);
+}
+
 fn state(app: &App) -> &CarryState {
     app.world().resource::<CarryState>()
 }
@@ -89,10 +275,10 @@ fn classification_and_valid_spawns() {
     let qty = |p: Parcel| {
         app.world()
             .get::<SupplyCrateData>(p.entity)
-            .map(|s| (s.sku, s.doses))
+            .map(|s| (s.sku, s.contents.count()))
     };
-    assert_eq!(qty(s.items[0]), Some((Supply::Sed, 4)));
-    assert_eq!(qty(s.items[PER_KIND]), Some((Supply::Coag, 4)));
+    assert_eq!(qty(s.items[0]), Some((Supply::Sed, 10)));
+    assert_eq!(qty(s.items[PER_KIND]), Some((Supply::Coag, 10)));
     assert_eq!(qty(s.items[CAP - 1]), None);
     assert!(
         !app.world()
@@ -100,7 +286,7 @@ fn classification_and_valid_spawns() {
             .unwrap()
             .can_rack_on_shelf
     );
-    assert!(matches!(s.prompt, Prompt::Grab("SED-X CRATE", Some(4))));
+    assert!(matches!(s.prompt, Prompt::Grab("SED-X CRATE", Some(10))));
     assert!(physics::PROP_GROUPS.test(physics::PROP_GROUPS));
     assert!(!world::WALKER.test(physics::PROP_GROUPS));
     assert!(!physics::PROP_GROUPS.test(world::WALKER));
@@ -795,4 +981,272 @@ fn gait_and_landing_recover_to_the_ergonomic_rest_pose() {
     state.stride = std::f32::consts::FRAC_PI_2;
     let moving = visuals.rest(frame, &state, p);
     assert!((0.009..0.035).contains(&moving.translation.distance(rest.translation)));
+}
+
+fn press_mouse(app: &mut App, button: MouseButton, n: usize) {
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(button);
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .clear();
+    tick(app, n - 1);
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .reset_all();
+}
+
+fn face_bay(app: &mut App, index: usize) {
+    let target = state(app).slots[index].mouth();
+    let eye = target.with_y(1.59) - Vec3::Z * 1.35;
+    aim(
+        app.world_mut(),
+        Transform::from_translation(eye).looking_at(target, Vec3::Y),
+    );
+    tick(app, 2);
+}
+
+fn ready_box() -> App {
+    let mut app = scene();
+    app.world_mut().resource_mut::<dev::Panel>().carry_request = Some(DevAction::ToggleShelves);
+    app.update();
+    face_bay(&mut app, 4);
+    let w = app.world_mut();
+    let holder = w
+        .query_filtered::<Entity, With<FirstPersonController>>()
+        .single(w)
+        .unwrap();
+    {
+        let mut h = w.resource_mut::<CarryState>();
+        let at = h.slots[4].mouth() - Vec3::Z * 0.9;
+        let item = h.items[0];
+        h.sim.place(item.body, at);
+        h.take(0, holder, item.prop.profile);
+    }
+    tick(&mut app, 12);
+    key(&mut app, KeyCode::KeyR);
+    tick(&mut app, 12);
+    assert!(state(&app).packages[0].open());
+    app
+}
+
+fn prompt(app: &App) -> String {
+    let mut text = String::new();
+    state(app).prompt.write(&mut text, None);
+    text
+}
+
+fn inventory(h: &CarryState) {
+    let mut seen = [false; UNITS];
+    for place in (0..BOXES)
+        .map(Place::Box)
+        .chain((0..SLOTS).map(Place::Bay))
+        .chain([Place::Hands])
+    {
+        let g = h.grid(place);
+        if let Place::Bay(j) = place
+            && g.first().is_some()
+        {
+            assert!(h.slots[j].occupied_by.is_none());
+        }
+        for (cell, id) in g.0.iter().enumerate() {
+            let Some(id) = id.map(usize::from) else {
+                continue;
+            };
+            assert!(!seen[id]);
+            assert_eq!(h.units[id].place, place);
+            assert_eq!(h.units[id].cell, cell);
+            assert_eq!(g.sku(), Some(Supply::of(id)));
+            if let Place::Box(i) = place {
+                assert_eq!(Supply::of(id), h.packages[i].sku);
+            }
+            seen[id] = true;
+        }
+    }
+    for (id, u) in h.units.iter().enumerate() {
+        let b = h.sim.body(u.body);
+        assert_eq!(seen[id], u.place != Place::Loose);
+        assert_eq!(
+            b.is_enabled(),
+            matches!(u.place, Place::Loose | Place::Bay(_))
+        );
+        if b.is_enabled() {
+            assert_eq!(b.is_dynamic(), u.place == Place::Loose);
+        }
+    }
+}
+
+#[test]
+fn ten_item_lid_reversal_capacity_and_incompatible_stock() {
+    let mut app = ready_box();
+    let mut lid = CrateLidState::Closed;
+    lid.toggle();
+    lid.tick(0.13);
+    assert!(lid.angle().to_degrees() > 124.);
+    let start = lid.angle();
+    lid.toggle();
+    assert!((lid.angle() - start).abs() < 0.001);
+    lid.tick(0.18);
+    assert_eq!(lid, CrateLidState::Closed);
+    key(&mut app, KeyCode::KeyR);
+    tick(&mut app, 12);
+    assert!(prompt(&app).contains("OPEN"));
+    press_mouse(&mut app, MouseButton::Left, 14);
+    assert!(state(&app).packages[0].open());
+    assert_eq!(state(&app).packages[0].contents.count(), 10);
+    let mut h = app.world_mut().resource_mut::<CarryState>();
+    assert_eq!(h.units.len(), 160);
+    assert!(!h.transfer(10, Place::Box(0)));
+    assert!(h.transfer(0, Place::Hands));
+    assert!(!h.transfer(80, Place::Hands));
+    assert!(!h.transfer(80, Place::Box(0)));
+    assert!(h.transfer(0, Place::Box(0)));
+    inventory(&h);
+}
+
+#[test]
+fn reticle_streams_immediately_then_at_ten_hz_and_can_scoop_back() {
+    let mut app = ready_box();
+    assert!(prompt(&app).contains("STOCK"), "{}", prompt(&app));
+    press_mouse(&mut app, MouseButton::Left, 1);
+    assert_eq!(state(&app).slots[4].loose.count(), 1);
+    assert_eq!(state(&app).packages[0].contents.count(), 9);
+    press_mouse(&mut app, MouseButton::Left, 51);
+    assert_eq!(state(&app).slots[4].loose.count(), 10, "{}", prompt(&app));
+    assert!(state(&app).aim.is_none());
+    assert!(prompt(&app).contains("BAY FULL"));
+    assert!(prompt(&app).contains("SCOOP"));
+    inventory(state(&app));
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyE);
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .clear();
+    tick(&mut app, 64);
+    assert_eq!(state(&app).packages[0].contents.count(), 10);
+    assert_eq!(state(&app).slots[4].loose.count(), 0);
+    assert_eq!(state(&app).held, Some(0));
+    inventory(state(&app));
+}
+
+#[test]
+fn cradle_takes_ten_restocks_another_bay_and_survives_shelf_removal() {
+    let mut app = ready_box();
+    press_mouse(&mut app, MouseButton::Left, 65);
+    app.world_mut().resource_mut::<CarryState>().release();
+    tick(&mut app, 45);
+    for n in 1..=COUNT {
+        assert!(prompt(&app).contains("TAKE"), "{}", prompt(&app));
+        key(&mut app, KeyCode::KeyF);
+        assert_eq!(state(&app).cradle.contents.count(), n);
+    }
+    face_bay(&mut app, 3);
+    press_mouse(&mut app, MouseButton::Left, 65);
+    assert!(!state(&app).carrying());
+    assert_eq!(state(&app).slots[3].loose.count(), COUNT);
+    inventory(state(&app));
+    app.world_mut().resource_mut::<dev::Panel>().carry_request = Some(DevAction::ToggleShelves);
+    tick(&mut app, 5);
+    assert_eq!(
+        state(&app)
+            .units
+            .iter()
+            .filter(|v| v.place == Place::Loose)
+            .count(),
+        10
+    );
+    inventory(state(&app));
+    app.world_mut().resource_mut::<Mode>().generation += 1;
+    app.update();
+    let h = state(&app);
+    assert!(h.units.iter().all(|u| matches!(u.place, Place::Box(_))));
+    assert!(
+        h.packages
+            .iter()
+            .all(|c| c.contents.count() == 10 && c.lid == CrateLidState::Closed)
+    );
+    inventory(h);
+}
+
+#[test]
+fn actual_hard_contact_spills_only_open_contents() {
+    for open in [true, false] {
+        let mut app = scene();
+        {
+            let mut s = app.world_mut().resource_mut::<CarryState>();
+            let h = s.items[0].body;
+            if open {
+                s.packages[0].lid = CrateLidState::Open;
+            }
+            s.sim.place(h, delivery(0).with_y(1.6));
+            s.sim.release(h, vec3(0., -4., 0.), Vec3::ZERO);
+        }
+        tick(&mut app, 5);
+        assert_eq!(state(&app).packages[0].contents.count(), 10);
+        tick(&mut app, 50);
+        let h = state(&app);
+        let expected = if open { 10 } else { 0 };
+        assert_eq!(h.packages[0].contents.count(), COUNT - expected);
+        assert_eq!(
+            h.units.iter().filter(|u| u.place == Place::Loose).count(),
+            expected
+        );
+        inventory(h);
+    }
+}
+
+#[test]
+fn focus_station_and_throw_release_inflight_cradle_without_lost_stock() {
+    for mode in 0..4 {
+        let mut app = scene();
+        let w = app.world_mut();
+        let holder = w
+            .query_filtered::<Entity, With<FirstPersonController>>()
+            .single(w)
+            .unwrap();
+        {
+            let mut s = w.resource_mut::<CarryState>();
+            s.cradle.holder = Some(holder);
+            for id in 0..COUNT {
+                assert!(s.transfer(id, Place::Hands));
+            }
+        }
+        tick(&mut app, 2);
+        match mode {
+            0 => {
+                app.world_mut()
+                    .query::<&mut Window>()
+                    .single_mut(app.world_mut())
+                    .unwrap()
+                    .focused = false;
+                app.update();
+            }
+            1 => {
+                app.world_mut().resource_mut::<Rig>().enter(Room3d::Op);
+                app.update();
+            }
+            2 => press_mouse(&mut app, MouseButton::Right, 1),
+            _ => key(&mut app, KeyCode::KeyF),
+        }
+        let h = state(&app);
+        assert!(!h.carrying());
+        assert_eq!(
+            h.units.iter().filter(|v| v.place == Place::Loose).count(),
+            10
+        );
+        if mode < 2 {
+            assert!(app.world().resource::<CarryVisuals>().hands.is_none());
+        }
+        for u in &h.units[..COUNT] {
+            let b = h.sim.body(u.body);
+            assert!(b.translation().y > 0.08);
+            if mode == 2 {
+                assert!(b.linvel().z < -2.);
+            }
+        }
+        inventory(h);
+    }
 }

@@ -1,12 +1,12 @@
 # Minor Complications | Start here
 
-**Handoff for a new developer or AI session · 25 December 2026 · Stage 3B, Step 1 · v0.9.12.4**
+**Handoff for a new developer or AI session · 25 December 2026 · Stage 3B, Step 1 · Carry Pass B · v0.9.12.5**
 
 You run a rundown urgent-care clinic on probation. You can afford a better blade or save the money for rent. You can finish every stitch or leave gaps and hope you read the patient correctly. Either way, **you have to do the work with your hands**. A patient who seemed easygoing might have family in County Health. An invoice might read “2/5 pairs — optimistic.”
 
 The goal is a distinctive, small-team PC game with Steam potential. The best thirty seconds should be understandable from watching the mouse, the object, the patient and the consequence. The longer game is surviving another shift and making this shabby place your own. The tone is dry, slightly desperate workplace comedy. This is a stylized fictional game with synthetic, non-graphic procedures.
 
-**Current build.** One walkable 3D clinic, fixed close-up Exam and OP stations, six patient personalities, three signed visits per day, financial consequences, five purchasable upgrades and a new physical storage room. You can already throw a box through an open doorway and rack it. Buying or consuming its contents through the 3D clinic is future work.
+**Current build.** One walkable 3D clinic, fixed close-up Exam and OP stations, six patient personalities, three signed visits per day, financial consequences, five purchasable upgrades and a new physical storage room. You can carry a sealed package through the clinic, rack it whole, stock its ten items individually or scatter them with a hard open-box throw. Buying or consuming its contents through the 3D clinic is future work.
 
 **Start a new chat** by pasting [the short prompt](#short-prompt). For a larger milestone use [the full pass template](#full-pass-template). If you only have a minute, read this opening, the next section and [the last pass](#last-completed-pass). Everything else is a reference.
 
@@ -46,7 +46,7 @@ The useful reference points are observation and mounting pressure in *Papers, Pl
 | Where | Interaction |
 |---|---|
 | Walking | Mouse look, WASD, Shift brisk walk, Ctrl or C crouch, Space low hop. E interacts at the reticle. Doors stay open. Esc pauses or closes a panel. M from pause returns to title. |
-| Carrying | F grabs, drops or retrieves. RMB tosses. E continues to operate doors and stations unless a valid free bay is targeted. Opening an overlay, losing focus or entering a station releases the grip. |
+| Carrying | F grabs, takes one matching item or drops. RMB tosses. R opens or closes. LMB opens a shut box. Hold LMB to stock or pour. E racks or scoops when offered, otherwise it operates the environment. Opening an overlay, losing focus or entering a station releases the grip. |
 | Exam and OP | Cursor visible, fixed station lens. Follow the clipboard or physical tray. Drag a tool or use T for transfer where available. Q/E rotate, wheel and Z zoom, Esc or OVERVIEW steps back in OP. |
 | Access | X toggles the film. Draw at least 12 mm of ink. CLEAR MARK works before cutting. Ink is a reference. Lift after reaching the target. An imperfect opening can be extended. |
 | Extraction | LMB moves forceps. Hold RMB within grasp range and pull against resistance. Release to drop. Actual clearance drives progress. RMB must never navigate back here. |
@@ -82,13 +82,13 @@ Balance lives in [economy.rs](src/economy.rs), [patients.rs](src/op3d/patients.r
 
 ## Last completed pass
 
-**Stage 3B Step 1 delivered the physical foundation.** The first-person hospital, operating systems, patients, economy, intro and movement were already working. The latest request added a contiguous utility room, generic handling and storage. Market purchases, treatment use of the new supplies and new visitors were explicitly deferred.
+**Stage 3B Step 1 delivered the physical foundation.** The first-person hospital, operating systems, patients, economy, intro and movement were already working. The two carry passes added synchronized grips, opening packages, individual items, shelf stocking, scooping and physics spills. Market purchases, treatment use of the new supplies and new visitors were explicitly deferred.
 
 - **World.** The Office origin is (2.81, 0, 3.16) in metres, Y up. Its interior is 4.20 × 6.00 × 3.00 m. The windowless south wall now opens into a 4.20 × 3.20 × 3.00 m annex spanning X 2.81–7.01 and Z 9.32–12.52. The rear wall ends at Z 12.68. Keep the west entrance, west observation pane and east yard window intact.
 - **Blender.** The second doorway is 1.92 × 2.30 m. Cut local X 1.14–3.06, Y 0–2.30 through Z 6.00–6.16. Use unscaled empty `Office_SecretDoor_Opening` at local (2.10, 0, 6.08), world (4.91, 0, 9.24). Old solid-wall GLBs need re-export. Rust owns doors, anchors and collision. Follow the [artist handoff](docs/BLENDER_ASSET_HANDOFF.md).
-- **Props.** One SED-X and one COAG-V fictional crate start on the pad, each at 4/4. An empty carton starts in storage. The pool supports eight of each supply type and one carton. `CarryableProp` is generic. `SupplyCrateData` adds SKU and count. The current count is a placeholder for later inventory work.
-- **Handling.** A fixed 90 Hz Rapier world drives the boxes. The raised right-glove `CarrySocket` gives a target for velocity and upright stabilization. Reach 2.8 m, brief 0.20 s initial pull-in, stretch release 2.2 m, caps 8.5 m/s and 7 rad/s. Cargo group 3 sees building group 1 and other cargo. Walker group 2 and surgical picking stay independent. Keep the ray restricted to the 3D lens because the HUD also carries `OpCamera`.
-- **Storage.** Loose bodies remain Dynamic. Purchase `secret_shelves` to fit two rows of three. Installation waits for the doctor or loose pile to clear the back wall. Each `ShelfSlot` holds one entity. A swept clearance check precedes the final kinematic seat. F restores Dynamic. Cartons cannot rack. Occupied doorways stay clear across day changes.
+- **Props.** One SED-X and one COAG-V fictional package start outside with ten items each. The 17-parcel pool includes one plain non-fillable carton. Each of the 160 item identities can occupy a package, a bay, the cradle or a loose Rapier body. Physical contents are session-local.
+- **Handling.** Pass A replaced the old velocity follower with swept kinematic grips. Both hands follow the solved pose. Loose cargo runs at 90 Hz. Pass B adds four hinged folds, 12° working tilt, safe wall tuck, rapid parabolic transfers and contact-triggered spills. Look for an open top to pluck one cap or a side to take the whole package.
+- **Storage.** Buy `secret_shelves` or preview it from F9. Each of the six bays holds one box or ten loose items of one type. F gathers up to ten matching items into the hand cradle. Hold LMB on a bay or matching open package to put them back. E pulls items into an open box. A full, occupied or mismatched destination explains the refusal. See the [handling guide](docs/BLACK_MARKET_AND_CARRY_BIBLE.md).
 - **Persistence.** Paid rack ownership saves. F9 preview never changes ownership. Day rollover preserves the session's pile. Relaunch restores the starter pool. New Game resets the session. Individual locations, doses and bay occupancy do not yet persist across launches.
 - **Evidence.** The explorer found the available south wall, conflicting grille, drain, lawn and portal ordering. Independent review caught the dual-camera query, range edge, packaging overhang, fence escapes, obstructed door resets and misleading installation text. The second review signed off after fixes. See the [verification record](docs/FPS_CLINIC_PROGRESS.md) for what was actually tested.
 
@@ -136,7 +136,7 @@ Start with [Cargo.toml](Cargo.toml) and the resolved [Cargo.lock](Cargo.lock) fo
 | Continuous hospital and cameras | `rooms.rs`, `scene.rs`, `layout.rs`, `camera.rs` | `lighting.rs`, `clinic_world.rs`, `clinic_fps.rs`. The real OP asset is `assets/models/OPSaalEXPUPDATED.glb`. |
 | Walls, windows, doors, Office, exterior | `clinic_architecture.rs`, `office_assets.rs`, `hospital_doors.rs` | `clinic_yard.rs`, `clinic_storage.rs`, `clinic_decay.rs`, `clinic_world.rs` bounds. The optional replacement is `assets/models/office.glb`. |
 | Walk, stance, body and focus | `movement.rs`, `clinic_fps.rs`, `doctor_body.rs` | `movement_tests.rs`, `clinic_connectivity_tests.rs`, door masks, carry release and station picking |
-| Props, deliveries, racks | `carry.rs` for pool, controls, reset and slots | `carry_physics.rs` for the solver, `carry_art.rs` for meshes, `clinic_storage.rs` for the rack, `carry_tests.rs` for behavior |
+| Props, deliveries, racks | `carry.rs` for pool, controls, reset and slots | `carry_controls.rs` for inputs, `carry_stock.rs` for items, `carry_motion.rs` for pose, `carry_physics.rs` for the solver, `carry_art.rs` for meshes, `clinic_storage.rs` for the rack and `carry_tests.rs` for behavior |
 | Office purchases and day sheet | `terminal.rs`, `day_overview.rs`, `clinic_hub.rs` | `src/economy.rs` upgrade registry and modifiers, `src/career.rs` ownership and ledgers, `clinic_world.rs` physical anchors |
 | Surgery regressions | `operation_tests.rs` and inline test modules | Run the specific module, then all `op3d::` tests. Broader legacy tests live in `src/tests.rs`. |
 
@@ -165,7 +165,7 @@ These are design intentions. Pick the next scope with the owner. Prior stage num
 
 | Horizon | Design question and useful next proof |
 |---|---|
-| Stage 3B Step 2, proposed | Can physical stock become meaningful without duplicate billing or disappearing inventory? Define the relationship between a delivery, one four-unit crate, an individual use, a saved object and a ledger entry. Decide save migration and recovery before adding the Office order view. Establish the baseline for the two stock tests first. |
+| Stage 3B Step 2, proposed | Can physical stock become meaningful without duplicate billing or disappearing inventory? Define the relationship between a delivery, one ten-item crate, an individual use, a saved object and a ledger entry. Decide save migration and recovery before adding the Office order view. Establish the baseline for the two stock tests first. |
 | Stage 3B Step 3, proposed | Visitors and disguised inspectors could create conflicting requests and pressure. Reuse appearance and dialogue, keep roles private and give fair conversational clues. Keep visitor outcomes separate from scheduled treatment until settlement. |
 | Stage 4, proposed | Returning regulars could remember a specific past decision, with changed dialogue or visible history. Persist a visitor identity distinct from the reusable profile and seed. Update memory only on signed outcomes. |
 | After-hours, backlog | After three patients the player might flip CLOSED, repair windows, clean up, fit equipment, receive supplies and prepare trays in the same building. Make this optional and guard against a second daily charge. |
@@ -257,6 +257,6 @@ git diff --check
 
 Use the specific test filter for the changed system. For ordinary docs, validate links, facts and diff. For playable milestones launch `target\release\Hospitalv1.exe` on Windows with a disposable test save or isolated copy. The older `--smoke-test` targets a legacy 2D path. A clean process launch does not prove a full shift or a correct render. Check the real lens, HUD, interaction prompts and focus transitions.
 
-**Recorded Stage 3B.1 baseline, not a promise about later builds.** Two clean checks and two successful release builds. All 177 OP/clinic tests passed. Both full runs passed 236 of 238. The known failures in `src/tests.rs` were `desktop_orders_physical_pack_and_consumes_it_once` (28 versus 10) and `night_supply_has_deterministic_risk_expiry_and_disposal` ((159, 2, 93) versus (165, 1, 83)). Preserve them as evidence until the relevant scope calls for investigation. The release ran for 27 seconds on Intel Iris Xe with DX12. Temporary debug captures verified selected views. Manual full-shift play, allocation profiling and the replacement Office GLB remain unverified.
+**Recorded Stage 3B.1 baseline, not a promise about later builds.** Two clean checks and two successful release builds. At that earlier milestone 177 OP/clinic tests passed. See the [FPS progress log](docs/FPS_CLINIC_PROGRESS.md) for the latest Pass B results. Both full runs passed 236 of 238. The known failures in `src/tests.rs` were `desktop_orders_physical_pack_and_consumes_it_once` (28 versus 10) and `night_supply_has_deterministic_risk_expiry_and_disposal` ((159, 2, 93) versus (165, 1, 83)). Preserve them as evidence until the relevant scope calls for investigation. The release ran for 27 seconds on Intel Iris Xe with DX12. Temporary debug captures verified selected views. Manual full-shift play, allocation profiling and the replacement Office GLB remain unverified.
 
 **End each significant session** by recording what shipped, what remains an idea, the exact tests and failures, how to try it, any save or asset implications and the next undecided question. Update the first paragraph and last-completed-pass snapshot here when the milestone changes. Put long forensic histories in the progress files. Keep this guide useful even if every chat disappears again.

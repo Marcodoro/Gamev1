@@ -1,3 +1,38 @@
+# Minor Complications · Stage 3B.1 · Carry Pass B
+
+See [handling and controls](BLACK_MARKET_AND_CARRY_BIBLE.md) and the [code map](CODE_MAP.md). Older 4/4 counts and velocity-following notes below describe earlier builds.
+
+## Current behavior
+
+Pass A is the starting point at `68d7438`. Keep the walker's current pose, swept box placement, yaw continuity and two glove contacts. Pass B introduces the ten-item package, single-type hand cradle, whole or loose bay occupancy and spills on a new hard contact. The two starter packages and F9 copies draw from eight boxes per SKU and 160 permanent item IDs. The taped carton has no inventory. No change to ordering, consumption, saved balances, networking or dependencies.
+
+The explorer identified the raw Rapier picker index, the PreUpdate E priority, dual OpCamera markers and the need to invalidate cached frames for moving folds and items. The 3D world gets its aim from the walker. `prepare → walk → simulate → present → doctor_body::animate` keeps the contact frames and meshes together. Stock reservations are immediate. The arc, bounce and typed feedback never award another item.
+
+## Review and playtest
+
+- First independent review found a mismatch between scoop refusals and the environment E prompt, pickup through a bay mouth, a spill test missing oblique throws, redundant targeting, and a possible mid-flight rotation reversal. Restricted whole pickup to physical hits, gated E on an eligible offer, sampled fresh Rapier contact at speed, skipped idle input queries, derived the cue from the readout and eased remaining rotation in the nearest hemisphere. Added direct RMB, open-cap, mixed-stock, aim-loss and interrupted-release cases.
+- An isolated scripted debug run on Intel Iris Xe with DX12 showed both rows, empty slots, F9 rack preview, a full bay and the ten-item hand pose. After viewing those frames, lifted the working pose at level gaze, moved it aside at floor aim and added a folded support liner, clearer cap markings and cradle recoil. The temporary capture hook was removed.
+- Try F9 rack preview, pick up a box on DELIVERY, pass through the Office to STAFF ONLY and press R. Hold LMB on a bay, then E to scoop back. Grab individual items with F and stock a different bay. Compare open and closed throws. Press Esc or open the PC mid-carry. Check cursor recovery and inspect the released items. A normal shift reset keeps session stock and protects blocked doors. New Game restores the initial two supplies and carton.
+
+## Verification scope
+
+The second independent review signed off after checking the new modules and tracked diff. That review was source-only. The lead ran the following checks on the final gameplay code.
+
+| Check | Result |
+|---|---|
+| Locked Cargo check | Passed with no warnings |
+| Carry tests | 36 passed |
+| All OP and clinic tests | 204 passed |
+| Full suite | 263 passed, 2 unchanged legacy stock failures |
+| Locked debug and release builds | Both passed after removing the capture harness |
+| Focused rustfmt, documentation links and git diff --check | Passed |
+
+The unchanged failures at `src/tests.rs` are `desktop_orders_physical_pack_and_consumes_it_once` at line 2004 (28 versus 10) and `night_supply_has_deterministic_risk_expiry_and_disposal` at line 2082 ((159, 2, 93) versus (165, 1, 83)). Neither path was edited.
+
+An isolated release copy opened the game window on Intel Iris Xe using DX12. It stayed up for 27 seconds without a logged error or panic and was stopped by the smoke harness. Automated tests and scripted views do not establish human play comfort, exhaustive collision coverage, full-shift balance or allocation profiles.
+
+---
+
 # Minor Complications · Stage 3B.1 · Staff storage
 
 Read the [handling guide](BLACK_MARKET_AND_CARRY_BIBLE.md), [floor plan](CLINIC_LAYOUT_AND_FPS_BIBLE.md) and [Office handoff](BLENDER_ASSET_HANDOFF.md). Earlier sections are historical.

@@ -1,10 +1,10 @@
-# Minor Complications · Stage 3B.1 · Minor_Complicationsv0.9.12.4 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
+# Minor Complications · Stage 3B.1 · Minor_Complicationsv0.9.12.5 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
 
 See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVED_TOOLS.md).
 
 ## Play
 
-- [Storage and carry](BLACK_MARKET_AND_CARRY_BIBLE.md) starts on the delivery pad outside the street door. F takes or drops a box, RMB tosses and E operates doors. Take it back through Reception and the Office to STAFF ONLY. The $80 Secret Room Storage Racks upgrade adds six bays. Aim at a clear bay and press E to stow. F retrieves it. The F9 panel offers two deliveries and a rack preview. RMB in surgery stays on forceps.
+- [Storage and carry](BLACK_MARKET_AND_CARRY_BIBLE.md) starts on the delivery pad outside the street door. F takes or drops a box, RMB tosses and E operates doors. Take it back through Reception and the Office to STAFF ONLY. The $80 Secret Room Storage Racks upgrade adds six bays. Aim at a clear bay and press E to stow. F retrieves it. R toggles package flaps. Hold LMB to stock a ten-item bay or pour. F gathers matching items into the cradle. E scoops into an open box. The F9 panel offers two deliveries and a rack preview. RMB in surgery stays on forceps.
 - NEW GAME opens two four-second probation notices. Space or click skips both. CONTINUE CLINIC goes straight to the saved clinic. F9 bypasses the opening. See [visual goals](ONBOARDING_AND_VISUAL_GOALS.md) and [walking verification](FPS_CLINIC_PROGRESS.md).
 - Read the bill, heat and patient stamps in Reception. Admission changes NEXT to Diagnose. A submitted OP referral sends you to the OP table. SIGN REPORT acknowledges the receipt. START DAY stays on the day sheet. The posters and paperwork follow the ledger.
 - Grounded walking and braking keep a downward sweep on the continuous floor. WASD walks, Shift sprints, Ctrl or C crouches, Space hops, mouse looks and E opens or closes the door in reach. Doors stay open. E on a seat admits that patient to Diagnose. E on the Diagnose table can call the next chart directly.

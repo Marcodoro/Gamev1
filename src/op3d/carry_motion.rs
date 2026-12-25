@@ -20,6 +20,33 @@ pub(super) fn mix(a: Transform, b: Transform, t: f32) -> Transform {
     )
 }
 
+// The box, hinge roots and both hand contacts share this swept pose.
+pub(super) fn working_pose(
+    mut pose: Transform,
+    frame: GripFrame,
+    open: f32,
+    recoil: f32,
+    cradle: bool,
+) -> Transform {
+    let kick = (recoil / 0.08).clamp(0., 1.).powi(2);
+    // Lift both rows clear of the HUD at level gaze. Looking down, move
+    // the load beside the sightline so loose items stay visible at the dot.
+    let down = (-frame.pitch).max(0.);
+    let floor = smooth((down - 0.44) / 0.42);
+    let work = if cradle { 1. } else { open };
+    let lift = 0.034 - 0.103 * smooth(down / 0.43);
+    pose.translation += frame.root.rotation
+        * (vec3(
+            0.36 * floor,
+            lift,
+            -0.02 + 0.245 * smooth((down - 0.18) / 0.72),
+        ) * work
+            + Vec3::Y * 0.006 * kick);
+    pose.rotation *=
+        Quat::from_rotation_x(12_f32.to_radians() * open + 1.5_f32.to_radians() * kick);
+    pose
+}
+
 pub(super) fn smooth(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
     t * t * (3. - 2. * t)
@@ -126,7 +153,9 @@ impl CarryVisuals {
 
     pub(super) fn lock(&mut self, root: Transform, pose: Transform, p: CarryProfile, weight: f32) {
         self.hands = Some(match p.grip_style {
-            GripStyle::TwoHandedCrate => [pose * p.left_hand_local, pose * p.right_hand_local],
+            GripStyle::TwoHandedCrate | GripStyle::HandCradle => {
+                [pose * p.left_hand_local, pose * p.right_hand_local]
+            }
         });
         self.weight = weight;
         self.last_frame = Some(root);
