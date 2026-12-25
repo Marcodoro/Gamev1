@@ -1,102 +1,43 @@
-# Minor Complications — Basic Clinic Layout & First-Person Bible (Stage 3A Spec)
+# Minor Complications · Clinic layout and first-person contract · Stage 3A.5
 
-> Purpose: Exact spatial, visual, lighting, interaction, and physics blueprint for the walkable first-person clinic. Future AIs MUST read this alongside `LOW_POLY_ART_BIBLE.md`, `STYLE_CONTRACT.md`, and `UI_DESIGN_PRINCIPLES.md` and verify their implementation against every rule below.
+Read the [art bible](LOW_POLY_ART_BIBLE.md), [style contract](STYLE_CONTRACT.md), [UI principles](UI_DESIGN_PRINCIPLES.md), [Blender handoff](BLENDER_ASSET_HANDOFF.md) and [verification record](FPS_CLINIC_PROGRESS.md). This plan supersedes the earlier single-room cutaway and compact replica table.
 
----
+## One building, one camera
 
-## 1. Core Spatial Rule: "Compact, Grimy, 3-Second Desire Path"
-- **No Empty Corridors, No Barren Grayboxes:** Keep the clinic tight, dense, and immediately readable inside a **single ~`8.5m × 6.5m × 3.0m` footprint** (or tightly equivalent proportions).
-- **Walkway Clearance Rule:** With a `0.35m` radius FPS player capsule, every doorway/archway must be **at least `1.6m` wide**, and every walkway around desks/benches must have **at least `1.2m` clearance** so the player never snags or feels trapped.
-- **Immediate Sightline Framing:** On spawning inside Reception, looking forward should show:
-  1. The **Waiting Patient** in your immediate zone,
-  2. The **Supply / Ledger Corner** right along the path, and
-  3. A **framed open archway into the OP Bay** where the surgical table and dimmed X-ray lightbox are visibly waiting.
+All distances are metres. +Y is up, north is −Z. Floor Y is zero. Keep the shortest trip from the admission bench to Diagnose and on to OP free of clutter. One shared walking slab and continuous walls enclose the actual treatment fixtures.
 
----
+| Finished space | X | Z | Clear height |
+|---|---|---|---|
+| Reception and waiting | −9.20…2.65 | 3.16…9.16 | 3.00 |
+| Private Office | 2.81…7.01 | 3.16…9.16 | 3.00 |
+| Diagnose | −9.00…−2.60 | −2.886…3.00 | 3.00 |
+| OP | −2.4162…2.65 | −2.886…3.00 | 2.537 |
+| Yard inside fence | −14…12 | −7.50…14.50 | Open sky |
 
-## 2. The 3 Clinic Zones (Exact Functional Layout)
+Start at (−1.05, 0, 8.26) looking north. The waiting row faces east at X −2.74 and Z 4.10, 5.12, 6.14. Reuse seeded Stage 2 postures, accessories and blink motion on the bench. Preserve a clear eye line through the Office's west glass at X 2.73, Z 3.60…6.14 and Y 0.84…2.14. Keep desk furniture, door pockets, decals and lights out of the sightline. Never display raw character statistics.
 
-### Zone 1 — Front Reception & Waiting Area (South / Entry Side)
-- **Architectural Cues:**
-  - Locked/frosted street entry door with matte `"CLINIC"` / hours plate + dirty doormat separating street threshold from clinic tiles.
-  - Front reception counter desk (`~1.0m` tall) with a small partition frame/lip, crooked clipboards, and corner waste bin.
-  - Low-poly waiting bench/chair positioned cleanly facing the room (**zero clipping into walls or counter**).
-- **Active Gameplay Elements:**
-  - **Scheduled Patient Spawn Anchor:** The currently queued `PatientArchetype` spawns physically seated/standing here using their Stage 2 silhouette, oversized props, and idle posture motion (`NervousLean` tremble, `HeavySlouch` droop, etc.).
-  - **Stage 3B Reserved Anchor:** Reserve a clear standing spot right in front of the reception counter (`walkin_anchor`) with `// SCALABILITY (Stage 3B)` comments for future Walk-In Drug Seekers & Undercover Officers.
-
-### Zone 2 — Supply & Ledger Corner (Mid-Room Desire-Path Pit Stop)
-- **Architectural Cues:**
-  - Wall-mounted shelf rack + backroom side desk placed directly along the path between Reception and the OP Archway.
-  - Wall notice board (`RENT DUE` / faded clinic license frame) + exposed ceiling pipe/conduit runs linking into the OP bay.
-- **Physicalized Upgrade Props (Driven from `ClinicState.owned_upgrades`):**
-  Every upgrade bought at End-of-Day visibly transforms this corner / OP bay:
-  1. `"bulk_sutures"` -> Stacked sealed suture crates / cardboard supply boxes on the shelf.
-  2. `"coagulant_tray"` -> Matte medical cooler / clamped tray canister beside the OP cart.
-  3. `"precision_lamp"` -> Upgraded articulated surgical overhead lamp fixture casting clean non-shadow fill onto the OP bay.
-  4. `"shredder_retainer"` -> Heavy matte cross-cut paper shredder + loose shredded strips basket sitting right next to the Ledger desk.
-- **Interactables:**
-  - **Ledger / Desk Clipboard (`ClinicLedger`):** `[E]` opens a compact `#0E1314` clinic status/rent/upgrade overview overlay (`Esc` closes cleanly).
-  - **Supply Shelf (`SupplyShelf`):** `[E]` displays current supply status / `"STOCK ACCESS — STAGE 3B"` placeholder hook ready for `stock-pricing`.
-- **Stage 3B Reserved Anchor:** Leave a clean `stock_shelf_anchor` on the shelf rack for physical drug bottles/pill boxes.
-
-### Zone 3 — Exam / OP Bay (North / Partitioned Surgical Side)
-- **Architectural Cues:**
-  - Partition wall with a wide **`1.6m–2.0m` open archway** (subtle frame trim, distinct darker/cleaner floor zone tile compared to Reception).
-  - Inside: existing surgical OP table, rolling instrument tray, X-ray wall lightbox, and wall surgical cabinet.
-- **Interactables:**
-  - **Exam / OP Table (`ExamineOrOperatePatient`):** `[E]` enters the existing surgical/X-ray pipeline cleanly (or interacting directly with the waiting patient / OP bay depending on step—must feel unmistakable!).
-  - **Post-Surgery Return:** After signing a patient's report (when day is not yet complete), return the player cleanly into `FirstPersonRoam` near the OP bay / desk ready for the next patient (and after Patient #3, enter `EndOfDayOverview` cleanly in `UiOverlay`).
-
----
-
-## 3. Anti-Graybox Visual & Lighting Rules (Low-Poly, Zero Slop)
-Strictly obey `LOW_POLY_ART_BIBLE.md` and `STYLE_CONTRACT.md`:
-- **Never render flat unframed single-color boxes:** Break up wall/floor flatness with low-poly baseboards, archway frame trim, distinct zone floor bands, ceiling joists/pipes, and believable clutter (bins, stacked boxes, desk clipboards).
-- **Lighting Budget (NO Extra Shadow-Casting Lights):**
-  - Keep existing directional/shadow budget untouched.
-  - Differentiate zones using matte surface contrast + restrained unlit emissive accents (e.g., muted X-ray viewer glow, dim overhead tube strip, subtle street-door frosted slit) + at most lightweight non-shadow-casting fill if allowed by `STYLE_CONTRACT.md` — **zero neon, zero bloom/glow slop**.
-
----
-
-## 4. First-Person Controller & `CameraControlMode` Engineering Contract
-1. **Controller Physics (`bevy_rapier3d`):**
-   - `KinematicCharacterController` + `Collider::capsule_y` (`radius ~0.35m`, player height `~1.8m`, camera eye height `~1.65m`). Never use a dynamic tumbling rigidbody for FPS walking.
-   - Smooth `WASD` planar movement relative to body yaw (`~4.0–4.5 m/s`), gentle `Shift` brisk walk (`~6.0 m/s`), clean wall sliding, zero snagging on props.
-2. **Camera Rig & Motion Feel:**
-   - Body yaw + clamped child pitch (`-78°..+78°`), comfortable FPS FOV (`~68°–72°`).
-   - Gentle sinusoidal head-bob **only when horizontally moving** (`0.0` offset when idle, disabled completely in `StationLocked` / `UiOverlay`).
-3. **Centralized `CameraControlMode` & Cursor Lock Hygiene:**
-   - `FirstPersonRoam`: Cursor locked & hidden (`CursorGrabMode::Locked`), FPS movement/look + reticle `[E]` active.
-   - `StationLocked` (`Exam` / `OP`): Cursor unlocked & visible, FPS movement/look paused, surgical/X-ray camera active with zero interference to scalpel/forceps/suture picking.
-   - `UiOverlay` (`EndOfDayOverview`, `GameOver`, `LedgerOverlay`, `F9` Dev Mode, `Esc` Pause): Cursor unlocked & visible, FPS movement/look paused.
-   - **First-Frame Delta Guard:** Whenever entering `FirstPersonRoam`, ignore/flush the first mouse-motion frame so stale cursor delta never snaps the camera 180°.
-4. **Center-Reticle `[E]` Interactables:**
-   - O(1) lightweight check within `~2.8m` reach and comfortable view cone.
-   - Crisp matte `#0E1314` center dot + concise prompt (`[E] EXAMINE PATIENT`, `[E] ENTER OP`, `[E] CLINIC LEDGER`, `[E] SUPPLY SHELF`).
-   - **`F9` Dev Bypass:** Pressing `F9` unlocks cursor immediately from any mode; `"Jump to OP"` still warps straight into surgery without forcing walking.
-
----
-
-## 5. Mandatory AI Self-Audit Checklist (Before Reporting Done)
-1. Can the player walk seamlessly from Reception -> Supply Corner -> OP Bay with zero stuck spots or narrow doorways?
-2. Are zero meshes floating, sunken into the floor, or Z-fighting?
-3. Are all 4 `ClinicUpgradeSpec` props visibly mounted/placed cleanly without overlapping walls or walkways?
-4. Does the waiting patient render cleanly with Stage 2 silhouettes/idle motion without clipping the bench/desk?
-5. Do `Esc`, `F9`, `Exam`, `OP`, `DayOverview`, and `GameOver` all unlock the cursor reliably and restore cleanly without a 180° camera snap?
-
-## 6. Stage 3A build coordinates and ownership
-
-Use metres, +Y up, with north along −Z. The interior spans X ±4.25, Z ±3.25 and Y 0–3. Spawn at (0, 0, 2.68) facing the open arch with the eyes about 1.65 m above the tiles. The straight return route runs along X 0. Keep a 1.2 m aisle in front of every bank of furniture. Route the 0.35 m capsule through the centre with at least 0.875 m to either jamb.
-
-| Zone | X / Z bounds | Fit and supports |
+| Door | Centre X, Z | Clear interval |
 |---|---|---|
-| Reception | −4.25…1.10 / 0.16…3.25 | Bench along the partition, seat height 0.432, three silhouettes facing +Z. Counter on south wall, bin on its outer end. Street door centred on X 0. |
-| Supply and Ledger | 1.10…4.25 / 0.16…3.25 | Rack and desk face +Z. Stock shelf at Y 1.30, sealed thread cartons on the Y 1.68 shelf. Shredder against the right end. |
-| Exam / OP | −4.25…4.25 / −3.25…0 | Partition at Z 0…0.16. Finished opening X ±0.96, height 2.35. Table centred at (0, 0.91, −2.69) with film above, cart and cooler to the west, cabinet east. Hang the optional lamp clear of head height. |
+| Diagnose | −5.80, 3.08 | X −6.76…−4.84 |
+| OP | 0, 3.08 | X −0.96…0.96 |
+| Office | 2.73, 7.65 | Z 6.69…8.61 |
+| Exterior | −2.60, 9.24 | X −3.56…−1.64 |
 
-The low-poly walkable room belongs to the ClinicHub root. The matching treatment station retains its authored close-up environment. Use the existing single world camera and separate HUD camera. Furniture bounds in `clinic_world.rs` drive solid dimensions and prop placement. Keep optional floor obstacles out of the broad phase until purchased. Maintain one shadow source and transfer the existing fill budget between rooms.
+Openings are 1.92 wide by 2.30 high, with 0.16 thick walls. Retain at least 1.6 m of finished door width, 1.2 m usable aisles and 0.875 m from the walking centreline to either jamb. E toggles paired two-stage sliding leaves. Render and collide from the same panel positions. Never time a door shut. A capsule in the threshold blocks or reverses a close. Keep E available on the empty portal so an open door can be closed from either side.
 
-Run manual gravity, autostep, floor snap and wall slide through Rapier. Use actual horizontal displacement for bob. Discard stale motion on entry or refocus. Never lock an unfocused window. Esc pauses walking or dismisses the ledger. F9 takes priority over both. Keep mouse picking and all tool bindings in the fixed stations.
+## Admission and treatment
 
-Stage 3B can extend the existing anchor and interaction data. Keep local look, cursor and overlays out of admissions and invoices. Check [FPS clinic progress](FPS_CLINIC_PROGRESS.md) for anchors, measured bounds and verification.
+- Aim at a seat and press E to assign the chart. Remain beside the seat. The Diagnose table can also call the oldest patient. Its centre is (−5.80, 0.97, −1.136).
+- The clipboard validates the referral. Signing releases the view at the same Diagnose station. Walk through the hall to OP. A chart awaiting diagnosis must not start surgery. E at the real OP table without an admission permits practice.
+- Keep OP in the original metric frame. The imported surgical table, lamps, cart, prep, wall viewer, instruments and all surgical physics stay at their real positions. The building supplies the architectural shell. Shift the Exam root once by (−5.80, 0, −1.136), translate its lens into world space and subtract that same offset from station rays. Preserve local sockets and tools.
+- Keep one active 3D camera. Its fixed overviews must fit inside the shell and see all work surfaces. Ease lens and pose into and out of treatment, freeze picking during handoff, and retain the parked walking body. Reports return to the same bay. Only a new session or day starts at Reception. F9 is the deliberate developer bypass.
+- Use isolated Rapier worlds for the capsule and instruments. The 1.80 m kinematic capsule has radius 0.35, eye height 1.65, gravity, snap, autostep and slide. Walk at 4.25 m/s or Shift at 6.0. Use a 70° lens, pitch ±78° and travel-only bob. Station rays only consider the fixed active work surfaces and tools.
+- Lock and hide the cursor only in focused FirstPersonRoam. Ignore the first nonzero delta after a grab. StationLocked and UiOverlay restore the mouse. Lost focus, F9, ledger, terminal, pause, day overview and shutdown must suppress walking and look. The 2.8 m centre ray stops at walls, glass and portals. Keep the dot and prompts exclusive to roaming.
+
+## Fixtures, materials and extension points
+
+- The Office terminal shows live cash, rent, heat, progress and the next waiting chart. Upgrade purchases use the same persistent ownership and ledger as day end, without resetting the player. Close or Esc returns control. The Blender mesh replaces only the Office visual assembly.
+- Mount sealed thread on the supply rack, shredder beside the ledger, cooler by the OP cart, auxiliary lamp clear of the main light. Drive all four from the upgrade registry. Keep walkin_anchor and stock_shelf_anchor reserved. Keep camera state local, separate from settlement and future shared play.
+- The exterior has finished walls and roof, transparent windows, a level apron, sage and moss ground, perimeter fence and distant low-poly silhouettes. Reception south glass spans X −8.80…−5 and −0.80…1.95, west glass spans Z 6.46…8.48 and Office east glass spans Z 6.48…8.54. Exterior panes run from Y 1.20 to 2.28. Collide the entire glazed wall.
+- Use matte charcoal #0E1314 UI, restrained lettering and chunky wall returns, trims, floor bands, conduits, brackets and grounded clutter. Preserve native HUD over the nearest-sampled world, one shadow key and bounded non-shadow fills. No neon, floating arrows, added AA or bloom.
+- On every layout pass verify open and closed doors, lens clearance, model sockets, physical purchases, sightlines, input focus, F9, day rollover and clinical regression tests. Record which checks used a real GPU or manual controls.

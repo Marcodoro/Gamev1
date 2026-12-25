@@ -363,6 +363,18 @@ impl Bench {
         self.floor_drag = None;
     }
 
+    // A station can roll its stool while the walking body is parked. If the
+    // release pose is occupied, return only the stool to its last clear spot.
+    pub fn clear_walker(&mut self,foot:Vec3,previous:Vec3){
+        let body=&mut self.world.bodies[self.casters[0].body];
+        let clearance=FLOOR_PROPS[0].radius+super::clinic_fps::RADIUS;
+        if body.translation().xz().distance_squared(foot.xz()) < clearance*clearance {
+            body.set_translation(previous.with_y(0.),true);
+            body.sleep();
+            self.floor_drag=None;
+        }
+    }
+
     pub fn reset_floor(&mut self) {
         self.drop_floor();
         for (caster, prop) in self.casters.iter().zip(FLOOR_PROPS) {
@@ -983,6 +995,18 @@ mod tests {
             assert_eq!(bench.outstanding().count(),0);
             assert_eq!(bench.stowed(id),id==ToolId::Pliers);
         }
+    }
+
+    #[test]
+    fn a_moved_stool_cannot_occupy_the_parked_walkers_feet(){
+        let mut bench=Bench::new(super::super::scene::TablePlacement::default().surface());
+        let safe=bench.floor_pose(0).0;
+        let foot=Vec3::new(0.,0.,1.60);
+        let id=bench.casters[0].body;
+        bench.world.bodies[id].set_translation(Vec3::new(0.,0.,1.22),true);
+        bench.clear_walker(foot,safe);
+        assert_eq!(bench.floor_pose(0).0,safe);
+        assert!(bench.world.bodies[id].is_sleeping());
     }
 
     #[test]

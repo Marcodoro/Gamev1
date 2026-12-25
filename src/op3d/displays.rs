@@ -518,7 +518,7 @@ impl Default for Buffer {
 }
 
 #[expect(clippy::too_many_arguments, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
-pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clinic: Res<super::Clinic>,
+pub(super) fn refresh(hub:Option<Res<super::clinic_hub::ClinicState>>,work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clinic: Res<super::Clinic>,
     mut screens: Query<&mut Screen>, mut signs: Query<&mut Visibility, With<RoomSign>>,
     mut images: ResMut<Assets<Image>>, mut buffer: ResMut<Buffer>) {
     let exam = rig.room==Room3d::Exam;
@@ -526,7 +526,9 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clin
     for mut sign in &mut signs {
         sign.set_if_neq(if hide_sign { Visibility::Hidden } else { Visibility::Inherited });
     }
-    if matches!(rig.room, Room3d::Office|Room3d::ClinicHub) { return; }
+    if rig.room==Room3d::Office { return; }
+    let roaming=rig.room==Room3d::ClinicHub;
+    let admitted=hub.as_ref().is_some_and(|h|h.admitted() && !h.day_complete());
     let case = &work.case;
     let p = &case.plan;
     let active = case.active(rig.room);
@@ -539,8 +541,22 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clin
     for mut screen in &mut screens {
         use self::Display::*;
         let display = screen.display;
+        // Shared physical screens must not retain an old chart after F9,
+        // referral, discharge or returning to the walking floor.
+        if roaming {
+            if !matches!(display,Vitals|Xray|Signal) {continue;}
+            if !admitted || matches!(display,Vitals)==case.active(Room3d::Op) {
+                if screen.last.is_some() && let Some(mut image)=images.get_mut(&screen.image)
+                    && let Some(bytes)=image.data.as_mut(){
+                    for pixel in bytes.chunks_exact_mut(4){pixel.copy_from_slice(&DARK);}
+                    screen.last=None;
+                    screen.vitals=None;
+                }
+                continue;
+            }
+        }
         let visible = match display {
-            Vitals => exam && (!rig.zoomed() || rig.station==Station::Monitor),
+            Vitals => roaming || exam && (!rig.zoomed() || rig.station==Station::Monitor),
             Signal => !exam && matches!(rig.station, Station::Overview|Station::Monitor),
             Xray => !exam && matches!(rig.station,Station::Overview|Station::Diagnostics),
             Hud|Wave => chart && exam,
@@ -571,7 +587,7 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clin
         if matches!(display,Signal) { f.fill = if f.distant { f.fill/20*20 } else { 0 }; }
         if matches!(display,Hud|Wave) { f.distant = exam; f.zone=case.exam.zone; }
         if matches!(display,Tray) { f.distant = work.drawer.open; f.noisy = exam; }
-        if screen.last==Some(f) && (!exam || screen.vitals==Some(case.exam.vitals)) { continue; }
+        if screen.last==Some(f) && (!matches!(display,Vitals) && !exam || screen.vitals==Some(case.exam.vitals)) { continue; }
         let saved = f;
         let Some(image) = images.get(&screen.image) else { continue };
         let Some(current) = image.data.as_deref() else { continue };

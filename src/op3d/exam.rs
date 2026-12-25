@@ -8,19 +8,15 @@ use super::{
     tools::{Tool, ToolId, ToolTier::{self, Cheap, Proper}},
 };
 
-const EXAM_OFFSET: Vec3 = Vec3::ZERO;
-const EXAM_SCALE: f32 = 1.;
-const EXAM_ROT_Y: f32 = 0.;
-const TABLE: Surface = Surface {
+pub(super) const TABLE: Surface = Surface {
     top: Vec3::new(0., 0.97, 0.), half: Vec2::new(1.20, 0.38), yaw: 0.,
 };
 pub(super) const TRAY_TOP: Vec3 = Vec3::new(-1.66, 1.04, -1.32);
 const MONITOR: Vec3 = Vec3::new(1.64, 1.39, -0.54);
 const CLIPBOARD: Vec3 = Vec3::new(1.64, 0.98, 0.13);
-const DOORS: [(Station, f32); 2] = [(Station::Office, -0.68), (Station::OpDoor, 0.68)];
 const BACK_Z: f32 = -1.75;
 const PAD: Color = Color::srgb_u8(55, 62, 69);
-const OVERVIEW: Vec3 = Vec3::new(0., 3.65, 6.46);
+const OVERVIEW: Vec3 = Vec3::new(0., 2.64, 3.78);
 const TRAY_EYE: Vec3 = Vec3::new(-0.10, 1.12, 0.79);
 const TRAY_FOV: f32 = 38.;
 const CLIPBOARD_EYE: Vec3 = Vec3::new(0., 1.20, 0.);
@@ -44,16 +40,12 @@ pub(super) fn view(station: Station) -> (Vec3, Vec3, f32) {
         Station::Patient => (TABLE.top + PATIENT_EYE, TABLE.top + Vec3::Y * 0.14, 54.5),
         Station::Monitor => (MONITOR + Vec3::Z * MONITOR_DISTANCE, MONITOR, MONITOR_FOV),
         Station::Clipboard => (CLIPBOARD + CLIPBOARD_EYE, CLIPBOARD, CLIPBOARD_FOV),
-        _ => (OVERVIEW, Vec3::Y * 1.00, 25.),
+        _ => (OVERVIEW, Vec3::Y * 1.00, 48.),
     }
 }
 
-pub(super) fn stations() -> [(Station, Aabb3d); 6] {
-    let [office, op] = DOORS.map(|(station, x)| {
-        (station, Aabb3d::new(vec3(x, 1.07, BACK_Z + 0.10), vec3(0.47, 1.07, 0.10)))
-    });
+pub(super) fn stations() -> [(Station, Aabb3d); 4] {
     [
-        office, op,
         (Station::Tray, Aabb3d::new(TRAY_TOP, vec3(0.38, 0.30, 0.34))),
         (Station::Patient, Aabb3d::new(TABLE.top, vec3(TABLE.half.x, 0.31, TABLE.half.y))),
         (Station::Monitor, Aabb3d::new(MONITOR, vec3(0.37, 0.29, 0.12))),
@@ -282,7 +274,7 @@ pub(super) fn patient(commands: &mut Commands, parent: Entity, kit: &super::pati
     sockets
 }
 
-pub(super) fn spawn(commands: &mut Commands, assets: &AssetServer, room: &Room,
+pub(super) fn spawn(commands: &mut Commands, room: &Room,
     meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> Handle<Image> {
     let root = room.root;
     let cube = meshes.add(Cuboid::default());
@@ -291,8 +283,6 @@ pub(super) fn spawn(commands: &mut Commands, assets: &AssetServer, room: &Room,
         base_color, perceptual_roughness: if base_color==PAD { 0.66 }
             else if base_color==Color::srgb_u8(124,130,132) { 0.78 } else { 0.94 }, ..default()
     });
-    let wall = matte(Color::srgb_u8(165,151,138));
-    let floor = matte(Color::srgb_u8(130,126,120));
     let steel = matte(Color::srgb_u8(124,130,132));
     let trim = matte(Color::srgb_u8(63,66,65));
     let pad = matte(PAD);
@@ -302,29 +292,7 @@ pub(super) fn spawn(commands: &mut Commands, assets: &AssetServer, room: &Room,
         c.spawn((ChildOf(root), Mesh3d(cube.clone()), MeshMaterial3d(mat.clone()),
             Transform::from_translation(p).with_scale(size))).id()
     };
-    // A replacement architectural shell keeps the interactive fixtures and anchors.
-    if std::path::Path::new("assets/models/exam.glb").is_file() {
-        commands.spawn((ChildOf(root),
-            WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset("models/exam.glb"))),
-            Transform::from_translation(EXAM_OFFSET).with_scale(Vec3::splat(EXAM_SCALE))
-                .with_rotation(Quat::from_rotation_y(EXAM_ROT_Y))));
-    } else {
-        block(commands, vec3(0.,-0.05,2.), vec3(6.6,0.10,7.6), &floor);
-        block(commands, vec3(0.,1.5,BACK_Z-0.05), vec3(6.6,3.,0.10), &wall);
-        block(commands, vec3(0.,0.06,BACK_Z+0.02), vec3(6.6,0.12,0.04), &trim);
-        block(commands, vec3(0.,0.89,BACK_Z+0.01), vec3(6.6,0.06,0.03), &steel);
-        for x in [-3.25,3.25] {
-            block(commands, vec3(x,1.5,2.), vec3(0.10,3.,7.6), &wall);
-        }
-    }
-    for (station, x) in DOORS {
-        let p = vec3(x,1.07,BACK_Z+0.06);
-        block(commands, p, vec3(0.96,2.14,0.10), &trim);
-        let slab = block(commands, p + vec3(0.,-0.03,0.068), vec3(0.87,2.08,0.04), &steel);
-        commands.entity(slab).insert(Highlight::new(station, &steel, materials));
-        block(commands, p + vec3(-0.28,-0.10,0.11), vec3(0.18,0.04,0.06), &pad);
-        displays::sign(commands, root, station.label(), p + vec3(0.,0.64,0.092), 0.74, meshes, materials, images);
-    }
+    // The permanent building supplies the slab, walls and south entrance.
     // Pedestal, steel rail and segmented pad.
     let base = TABLE.top - Vec3::Y * TABLE.top.y;
     block(commands, base + vec3(-0.15,0.08,0.), vec3(0.57,0.16,0.57), &trim);

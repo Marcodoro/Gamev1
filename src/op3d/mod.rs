@@ -5,6 +5,9 @@ mod clinic_hub;
 mod clinic_world;
 mod clinic_architecture;
 mod clinic_fps;
+mod hospital_doors;
+mod office_assets;
+mod terminal;
 mod cases;
 mod chart;
 mod displays;
@@ -121,6 +124,7 @@ impl Plugin for OpRoomPlugin {
             });
         app.init_resource::<Warmup>()
             .init_resource::<clinic_fps::LocalView>()
+            .init_resource::<hospital_doors::HospitalDoors>()
             .init_resource::<dev::Panel>()
             .init_resource::<dev::DevTuneSettings>()
             .init_resource::<Mode>()
@@ -133,12 +137,14 @@ impl Plugin for OpRoomPlugin {
             .insert_resource(DirectionalLightShadowMap { size: lighting::SHADOW_SIZE })
             .add_systems(Startup, setup)
             .add_systems(PreUpdate, (dev::input, clinic_fps::actions.run_if(dev::unblocked),
-                switch.run_if(dev::unblocked), clinic_fps::cursor, fund_build).chain().after(InputSystems))
+                terminal::input.run_if(dev::unblocked), switch.run_if(dev::unblocked).run_if(clinic_fps::stable), clinic_fps::cursor, fund_build).chain().after(InputSystems))
             .add_systems(Update, (resize, ui::resize, lighting::sync_room_lighting.before(camera::navigate)))
-            .add_systems(Update, (clinic_fps::walk, camera::navigate,
-                (cases::prepare, interact, sync_models, tools::hinge, tools::return_bays, patient::animate, garment::animate, ui::clipboard, ui::accounts, ui::update, ui::panels).chain().run_if(playing).run_if(dev::unblocked).run_if(|rig:Res<Rig>|rig.room!=Room3d::ClinicHub),
-                (fx::sync, collection::sync, fx::seam_view, fx::upload, loss::hand).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
-                lighting::field_shadows, (clinic_world::refresh,clinic_world::sync_props), patient::blink.run_if(playing), clinic_fps::display, clinic_hub::day_overview::update, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
+            .add_systems(Update, ((clinic_fps::walk, hospital_doors::animate, camera::navigate).chain(),
+                (cases::prepare.run_if(playing).run_if(dev::unblocked), station_patients).chain(),
+                (interact.run_if(clinic_fps::stable), patient::animate, garment::animate, ui::clipboard.run_if(clinic_fps::stable), ui::accounts, ui::update, ui::panels).chain().run_if(playing).run_if(dev::unblocked).run_if(|rig:Res<Rig>|rig.room!=Room3d::ClinicHub),
+                (sync_models, tools::hinge, tools::return_bays, collection::sync, loss::hand).chain().run_if(playing),
+                (fx::sync, fx::seam_view, fx::upload).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
+                lighting::field_shadows, (clinic_world::refresh,clinic_world::sync_props), patient::blink.run_if(playing), (clinic_fps::display,terminal::display).chain(), clinic_hub::day_overview::update, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, clinic_fps::handoff, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
         app.add_systems(Update, ui::fps.run_if(playing));
         if DEV_TEST_TOOLS_ENABLED {
@@ -193,13 +199,14 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
     let work_cube=fx.rounded.clone();
     let hub=clinic_hub::ClinicState::default();
     clinic_world::spawn(&mut commands,rooms.get(Room3d::ClinicHub).root,&mut meshes,&mut materials);
+    office_assets::build(&mut commands,rooms.get(Room3d::ClinicHub).root,&assets,&mut meshes,&mut materials);
     clinic_fps::spawn(&mut commands);
     commands.insert_resource(hub);
     commands.insert_resource(fx);
     commands.insert_resource(patient);
     loss::spawn(&mut commands,rooms.get(Room3d::Op).root,work_cube,&mut materials);
     office::spawn(&mut commands, rooms.get(Room3d::Office), &mut meshes, &mut materials, &mut images);
-    let vitals = exam::spawn(&mut commands, &assets, rooms.get(Room3d::Exam),
+    let vitals = exam::spawn(&mut commands, rooms.get(Room3d::Exam),
         &mut meshes, &mut materials, &mut images);
     commands.insert_resource(rooms);
     let target = images.add(canvas(target_size(SceneResolution::default(), &window)));
@@ -284,7 +291,7 @@ fn cache_view(
     screens: Query<(), (Changed<displays::Screen>, With<Mesh3d>)>,
     dirty: Query<(), (
         Or<(With<scene::Highlight>, With<tools::Model>, With<tools::DrawerModel>, With<scene::Table>,
-            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>, With<loss::Glove>, With<fx::Seated>, With<tools::ReturnBay>)>,
+            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>, With<loss::Glove>, With<fx::Seated>, With<tools::ReturnBay>, With<hospital_doors::Panel>, With<clinic_world::ClinicPropAnchor>)>,
         Or<(Changed<Transform>, Changed<Visibility>, Changed<MeshMaterial3d<StandardMaterial>>, Changed<fx::Layer>)>,
     )>,
     mut resized: MessageReader<WindowResized>,
@@ -448,6 +455,10 @@ fn switch(
     } else if mode.active && rig.room==Room3d::ClinicHub {
         let Some(target)=hub.pending.take() else { return };
         let Some(room)=hub.visit(target,&mut work) else {return};
+        if matches!(target,clinic_hub::Target::Seat(_)) {
+            hub.report("ADMITTED   /   DIAGNOSE ROOM");
+            return;
+        }
         rig.enter(room);
     } else if mode.active && let Some(action) = rig.pending.take() {
         if matches!(action, Station::Pc | Station::Storage) {
@@ -456,7 +467,18 @@ fn switch(
             mode.active = false;
         } else {
             let action=hub.resolve_door(rig.room,action,&mut work);
-            work.through_door(&mut rig, action);
+            if work.test_cash.is_some() {
+                work.through_door(&mut rig, action);
+            } else if rig.room==Room3d::Exam && action==Station::OpDoor {
+                if !work.refer_to_op(){return;}
+                work.leave_room(Room3d::Exam);
+                hub.report("CHART SIGNED   /   WALK TO OP");
+                rig.enter(Room3d::ClinicHub);
+            } else {
+                work.leave_room(rig.room);
+                hub.arrive(&mut work,&mut clinic.game);
+                rig.enter(Room3d::ClinicHub);
+            }
             rooms.show(&mut commands, Some(rig.room));
             return;
         }
@@ -523,6 +545,21 @@ impl Workspace {
         self.notice.1 = 0.;
     }
 
+    fn refer_to_op(&mut self)->bool{
+        if let Err(message)=self.case.route(Room3d::Op) {
+            self.notice=(message,3.);return false;
+        }
+        if !self.case.exam.submitted {
+            self.return_kit();
+            self.case.submit();
+            self.bench.clear_patient();
+            self.exam_bench.clear_patient();
+            self.issue_kit();
+        }
+        true
+    }
+
+    // Only the explicit developer bypass may change rooms without walking.
     fn through_door(&mut self, rig: &mut Rig, door: Station) {
         let room = match door {
             Station::Office => Room3d::Office,
@@ -531,17 +568,7 @@ impl Workspace {
             _ => return,
         };
         if room==Room3d::Op && rig.room==Room3d::Exam {
-            if let Err(message) = self.case.route(room) {
-                self.notice = (message,3.);
-                return;
-            }
-            if !self.case.exam.submitted {
-                self.return_kit();
-                self.case.submit();
-                self.bench.clear_patient();
-                self.exam_bench.clear_patient();
-                self.issue_kit();
-            }
+            if !self.refer_to_op(){return;}
         } else if room==Room3d::Op {
             self.practice();
         }
@@ -970,7 +997,7 @@ fn interact(
             work.case.plan.equip(tool.id);
         }
         if rig.locked() {
-            let point=camera::cursor_ray(&window,lens.0,lens.1)
+            let point=camera::cursor_ray(room,&window,lens.0,lens.1)
                 .filter(|_| pointer.is_none() && !(work.case.show_film()
                     && ui::panel_point(&window,&rig,ui::Overlay::Film).is_some()))
                 .and_then(|ray|work.case.plan.closure.project(ray,seam_root.single().ok()?));
@@ -993,7 +1020,7 @@ fn interact(
         work.bench_mut(room).carry(rig.progress());
     } else {
         work.bench_mut(room).carry(1.);
-        let ray = camera::cursor_ray(&window, lens.0, lens.1);
+        let ray = camera::cursor_ray(room,&window, lens.0, lens.1);
         if let Some((tool, position, _)) = work.bench(room).in_hand() {
             let stash = prep && !exam && work.can_stash(tool.id);
             let over_drawer = stash && ray.and_then(|r| plane(r,physics::PREP.top.y + physics::LIFT))
@@ -1175,6 +1202,18 @@ fn interact(
 }
 
 #[expect(clippy::type_complexity, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
+fn station_patients(rig:Res<Rig>,work:Res<Workspace>,hub:Res<clinic_hub::ClinicState>,
+    mut people:Query<(&patient::PatientRoot,&mut Visibility)>) {
+    let visible=if rig.room==Room3d::ClinicHub {
+        if hub.admitted() && !work.case.rebuild {
+            Some(if work.case.active(Room3d::Op){Room3d::Op}else{Room3d::Exam})
+        }else{None}
+    }else{Some(rig.room)};
+    for (patient,mut v) in &mut people {
+        v.set_if_neq(if visible==Some(patient.0){Visibility::Inherited}else{Visibility::Hidden});
+    }
+}
+
 fn sync_models(
     work: Res<Workspace>, rig: Res<Rig>,
     seam_root:Query<&GlobalTransform,With<fx::SeamRoot>>,
@@ -1183,7 +1222,6 @@ fn sync_models(
     mut props: Query<(&scene::PropModel, &mut Transform), Without<tools::Model>>,
 ) {
     for (model, mut pose) in &mut props {
-        if model.1 != rig.room { continue; }
         let (p, q) = work.bench(model.1).floor_pose(model.0);
         let rotation = q * Quat::from_rotation_y(layout::PLAN_YAW);
         if pose.translation != p || pose.rotation != rotation {
@@ -1192,8 +1230,7 @@ fn sync_models(
         }
     }
     for (model, mut visibility, mut pose) in &mut models {
-        if model.0.room() != rig.room { continue; }
-        let bench = work.bench(rig.room);
+        let bench = work.bench(model.0.room());
         if let Some((tool, mut p, mut q, patient)) = bench.poses().find(|(t, ..)| t.id == model.0) {
             let plan = &work.case.plan;
             if patient && rig.station == Station::Patient && plan.focused()
@@ -1218,7 +1255,7 @@ fn sync_models(
             }
             pose.set_if_neq(Transform::from_translation(p).with_rotation(q));
             visibility.set_if_neq(Visibility::Inherited);
-        } else if rig.room==Room3d::Op && (work.case.plan.summary.shortcuts.dirty(model.0)
+        } else if model.0.room()==Room3d::Op && (work.case.plan.summary.shortcuts.dirty(model.0)
             || model.0.tier()==tools::ToolTier::Cheap && bench.drawer_occupied(model.0)) {
             if let Some((p,q)) = bench.drawer_pose(model.0) && let Some(offset)=work.drawer.offset() {
                 pose.set_if_neq(Transform::from_translation(p+offset).with_rotation(q));
@@ -1234,9 +1271,8 @@ fn sync_models(
         }
     }
     for (drawer, mut pose) in &mut drawers {
-        if drawer.0 == rig.room {
-            pose.set_if_neq(Transform::from_translation(work.drawer.position()));
-        }
+        let p=if drawer.0==rig.room {work.drawer.position()}else{tools::Drawer::default().position()};
+        pose.set_if_neq(Transform::from_translation(p));
     }
 }
 

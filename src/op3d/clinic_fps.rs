@@ -46,6 +46,7 @@ enum Overlay {
     Pause,
     Ledger,
     Supply,
+    Terminal,
 }
 
 // SCALABILITY: a future local view sends only Target commands to the shared
@@ -56,10 +57,20 @@ pub(super) struct LocalView {
     overlay: Overlay,
     focus: Option<Hit>,
     skip_delta: bool,
-    return_to_bay: bool,
+    toggle: Option<usize>,
+    blend: Option<(Transform, f32, f32)>,
     session: Option<(u32, i32)>,
 }
 impl LocalView {
+    pub fn gliding(&self) -> bool {
+        self.blend.is_some()
+    }
+    pub fn terminal(&self) -> bool {
+        self.overlay == Overlay::Terminal
+    }
+    pub fn close_terminal(&mut self) {
+        self.overlay = Overlay::Closed;
+    }
     fn transition(
         &mut self,
         focused: bool,
@@ -121,13 +132,10 @@ pub(super) fn actions(
     mut view: ResMut<LocalView>,
     mut hub: ResMut<ClinicState>,
 ) {
-    if !mode.playing() || !window.focused || work.test_cash.is_some() {
+    if view.gliding() || !mode.playing() || !window.focused || work.test_cash.is_some() {
         return;
     }
     if rig.room != Room3d::ClinicHub {
-        if work.case.record.receipt.is_some() {
-            view.return_to_bay = true;
-        }
         return;
     }
     if hub.day_complete() {
@@ -146,13 +154,10 @@ pub(super) fn actions(
         if keys.just_pressed(KeyCode::KeyM) {
             hub.pending = Some(Target::Menu);
             view.overlay = Overlay::Closed;
-        } else if keys.just_pressed(KeyCode::KeyP) && !hub.admitted() {
-            hub.pending = Some(Target::Op);
-            view.overlay = Overlay::Closed;
         }
         return;
     }
-    if !keys.just_pressed(KeyCode::KeyE) {
+    if view.gliding() || !keys.just_pressed(KeyCode::KeyE) {
         return;
     }
     if view.overlay != Overlay::Closed {
@@ -163,10 +168,14 @@ pub(super) fn actions(
         return;
     }
     match view.focus {
+        Some(Hit::ExamineOrOperatePatient(Target::Exam)) if !hub.admitted() => {
+            hub.pending = Some(Target::Next)
+        }
         Some(Hit::ExamineOrOperatePatient(t)) => hub.pending = Some(t),
         Some(Hit::ClinicLedger) => view.overlay = Overlay::Ledger,
         Some(Hit::SupplyShelf) => view.overlay = Overlay::Supply,
-        Some(Hit::LockedEntrance) => hub.pending = Some(Target::Street),
+        Some(Hit::OfficePc) => view.overlay = Overlay::Terminal,
+        Some(Hit::Door(i, _)) => view.toggle = Some(i),
         None => {}
     }
 }
@@ -179,6 +188,7 @@ pub(super) fn cursor(
     hub: Res<ClinicState>,
     panel: Res<dev::Panel>,
     mut window: Single<(&Window, &mut CursorOptions)>,
+    camera: Query<(&Transform, &Projection), With<Camera3d>>,
 ) {
     let (window, options) = &mut *window;
     let hub_room = rig.room == Room3d::ClinicHub;
@@ -186,8 +196,9 @@ pub(super) fn cursor(
         view.overlay = Overlay::Closed;
         // A fresh preview may reuse the previous seed and day.
         view.session = None;
-        view.return_to_bay = false;
+        view.toggle = None;
     }
+    let previous = view.mode;
     let before = (options.grab_mode, options.visible);
     view.bypass_change_detection().transition(
         window.focused,
@@ -197,9 +208,47 @@ pub(super) fn cursor(
         hub.day_complete(),
         options.bypass_change_detection(),
     );
+    use CameraControlMode::*;
+    if view.mode == UiOverlay || !mode.playing() || panel.blocking() {
+        view.blend = None;
+    } else if matches!(
+        (previous, view.mode),
+        (FirstPersonRoam, StationLocked) | (StationLocked, FirstPersonRoam)
+    ) && let Ok((pose, Projection::Perspective(lens))) = camera.single()
+    {
+        view.blend = Some((*pose, lens.fov, 0.));
+    }
     if before != (options.grab_mode, options.visible) {
         options.set_changed();
     }
+}
+
+// The walker is parked for this short lens move. No camera-driven motion ever
+// feeds back into the player body. F9 and focus changes cancel the blend.
+pub(super) fn handoff(
+    mut view: ResMut<LocalView>,
+    time: Res<Time>,
+    mut lens: Single<(&mut Transform, &mut Projection), (With<Camera3d>, With<OpCamera>)>,
+) {
+    let Some((from, fov, elapsed)) = view.blend else {
+        return;
+    };
+    let t = (elapsed + time.delta_secs() / 0.32).min(1.);
+    if t >= 1. {
+        view.blend = None;
+        return;
+    }
+    view.blend = Some((from, fov, t));
+    let a = t * t * (3. - 2. * t);
+    let (to, projection) = &mut *lens;
+    to.translation = from.translation.lerp(to.translation, a);
+    to.rotation = from.rotation.slerp(to.rotation, a);
+    if let Projection::Perspective(l) = &mut **projection {
+        l.fov = fov.lerp(l.fov, a);
+    }
+}
+pub(super) fn stable(view: Res<LocalView>) -> bool {
+    !view.gliding()
 }
 
 #[derive(Component)]
@@ -249,11 +298,7 @@ impl FirstPersonController {
     fn new(owned: OwnedUpgrades, foot: Vec3, kind: RigidBody, shape: &Collider) -> Self {
         Self {
             space: Box::new(ClinicSpace::build(owned, center(foot), kind, shape)),
-            yaw: if foot == world::RETURN {
-                std::f32::consts::PI
-            } else {
-                0.
-            },
+            yaw: 0.,
             pitch: START_PITCH,
             speed: Vec3::ZERO,
             fall: 0.,
@@ -319,7 +364,7 @@ impl FirstPersonController {
             dt,
             &space
                 .world
-                .query_pipeline_with_filter(QueryFilter::only_fixed()),
+                .query_pipeline_with_filter(QueryFilter::only_fixed().groups(world::WALKER)),
             &*shape.raw,
             body.position(),
             desired,
@@ -351,10 +396,11 @@ pub(super) fn walk(
     mode: Res<Mode>,
     rig: Res<Rig>,
     hub: Res<ClinicState>,
-    work: Res<Workspace>,
+    mut work: ResMut<Workspace>,
     clinic: Res<Clinic>,
     time: Res<Time>,
     motion: Res<AccumulatedMouseMotion>,
+    mut doors: ResMut<super::hospital_doors::HospitalDoors>,
     keys: Res<ButtonInput<KeyCode>>,
     mut player: Single<
         (
@@ -376,34 +422,29 @@ pub(super) fn walk(
     }
     let career = work.career(&clinic.game);
     let key = Some((career.seed, career.day));
-    if view.session != key || view.return_to_bay || walker.space.owned != hub.owned() {
-        let foot = if view.session == key && view.return_to_bay {
-            world::RETURN
-        } else {
-            world::SPAWN
-        };
-        if walker.space.owned != hub.owned() {
-            **walker = FirstPersonController::new(hub.owned(), foot, **kind, shape);
-        } else {
-            let space = &mut *walker.space;
-            space.world.bodies[space.player].set_translation(center(foot), true);
-            walker.speed = Vec3::ZERO;
-            walker.stride = 0.;
-            walker.fall = 0.;
-            walker.yaw = if foot == world::RETURN {
-                std::f32::consts::PI
-            } else {
-                0.
-            };
-            walker.pitch = START_PITCH;
-        }
+    if view.session != key {
+        **walker = FirstPersonController::new(hub.owned(), world::SPAWN, **kind, shape);
         **out = default();
+        *doors = default();
         view.session = key;
-        view.return_to_bay = false;
         view.skip_delta = true;
+    } else if walker.space.owned != hub.owned() {
+        // Installing equipment must not move the PC user or reset the doors.
+        walker.space = Box::new(ClinicSpace::build(hub.owned(), walker.at(), **kind, shape));
     }
+    let position = walker.at();
+    if let Some(i) = view.toggle.take() {
+        doors.toggle(i, position);
+    }
+    if view.mode == CameraControlMode::FirstPersonRoam {
+        doors.tick(time.delta_secs().min(0.05), position);
+    }
+    if view.gliding() {
+        walker.space.clear_return(&mut work, position);
+    }
+    walker.space.sync(&doors, &work);
     let mut bob = 0.;
-    let roaming = view.mode == CameraControlMode::FirstPersonRoam;
+    let roaming = view.mode == CameraControlMode::FirstPersonRoam && !view.gliding();
     if roaming {
         walker.look(view.motion(motion.delta));
         let axis = |a, b| u8::from(keys.pressed(a)) as f32 - u8::from(keys.pressed(b)) as f32;
@@ -423,7 +464,7 @@ pub(super) fn walk(
     let pose =
         Transform::from_translation(eye).with_rotation(yaw * Quat::from_rotation_x(walker.pitch));
     if roaming {
-        view.focus = world::pick(Ray3d::new(eye, pose.forward()), &hub);
+        view.focus = world::pick(Ray3d::new(eye, pose.forward()), &hub, &doors);
     }
     let (transform, projection) = &mut *camera;
     transform.set_if_neq(pose);
@@ -544,8 +585,8 @@ pub(super) fn display(
 ) {
     let inside =
         mode.playing() && rig.room == Room3d::ClinicHub && !hub.day_complete() && !panel.blocking();
-    let roaming = inside && view.mode == CameraControlMode::FirstPersonRoam;
-    let overlay = if inside {
+    let roaming = inside && view.mode == CameraControlMode::FirstPersonRoam && !view.gliding();
+    let overlay = if inside && !view.terminal() {
         view.overlay
     } else {
         Overlay::Closed
@@ -612,28 +653,53 @@ pub(super) fn display(
                 }
             }
             Readout::Prompt => match view.focus {
-                Some(Hit::ExamineOrOperatePatient(t)) => {
-                    if admitted && matches!(t, Target::Seat(_)) {
-                        s.push_str("PATIENT IN TREATMENT   /   RESUME AT THE OP TABLE");
-                    } else {
+                Some(Hit::ExamineOrOperatePatient(t)) => match t {
+                    Target::Op if !admitted => {
+                        s.push_str("[E] OP PRACTICE   /   ADMIT PATIENTS IN DIAGNOSE")
+                    }
+                    Target::Op if !work.case.exam.submitted => {
+                        s.push_str("FINISH REFERRAL IN DIAGNOSE")
+                    }
+                    Target::Op if !work.case.active(Room3d::Op) => s.push_str("TREAT IN DIAGNOSE"),
+                    Target::Exam if admitted && work.case.active(Room3d::Op) => {
+                        s.push_str("REFERRED   /   USE THE TABLE IN OP")
+                    }
+                    Target::Op => s.push_str("[E] OPERATE"),
+                    Target::Seat(_) if admitted => s.push_str("CURRENT CHART OPEN"),
+                    _ => {
                         if let Some((first, last, [opening, clue])) = hub.intake(t) {
                             let _ = writeln!(s, "{first} {last}    /    {opening}\n{clue}");
                         }
-                        s.push_str("[E] EXAMINE / OPERATE");
+                        s.push_str(if matches!(t, Target::Seat(_)) {
+                            "[E] ADMIT TO DIAGNOSE"
+                        } else {
+                            "[E] EXAMINE"
+                        });
                     }
-                }
+                },
                 Some(Hit::SupplyShelf) => s.push_str("[E] SUPPLY SHELF"),
                 Some(Hit::ClinicLedger) => s.push_str("[E] CLINIC LEDGER"),
-                Some(Hit::LockedEntrance) => s.push_str("STREET ENTRANCE   /   LOCKED"),
-                None if admitted => s.push_str("CURRENT CHART   /   [E] AT THE OP TABLE TO RESUME"),
+                Some(Hit::OfficePc) => s.push_str("[E] USE OFFICE PC"),
+                Some(Hit::Door(i, open)) => {
+                    let _ = write!(
+                        s,
+                        "[E] {}   /   {}",
+                        if open { "CLOSE" } else { "OPEN" },
+                        super::hospital_doors::PORTALS[i].name
+                    );
+                }
+                None if admitted => s.push_str(
+                    if work.case.exam.submitted && work.case.active(Room3d::Op) {
+                        "REFERRED   /   USE THE TABLE IN OP"
+                    } else {
+                        "ADMITTED   /   USE THE TABLE IN DIAGNOSE"
+                    },
+                ),
                 None => s.push_str("WASD  WALK     E  INTERACT     ESC  PAUSE"),
             },
             Readout::Panel => match overlay {
                 Overlay::Pause => {
                     s.push_str("CLINIC PAUSED\n\nWASD    WALK     SHIFT    BRISK WALK\nE       INTERACT\n\nESC     RESUME\nM       MAIN MENU");
-                    if !admitted {
-                        s.push_str("\nP       OP PRACTICE");
-                    }
                 }
                 Overlay::Supply => {
                     s.push_str("SUPPLY SHELF\n\nSTOCK ACCESS — STAGE 3B\n\nESC  CLOSE")
@@ -646,7 +712,7 @@ pub(super) fn display(
                     if overdue {
                         s.push_str("FINAL NOTICE  /  ARREARS INCLUDED\n");
                     }
-                    s.push_str("\nEQUIPMENT  /  BUY AFTER RENT\n");
+                    s.push_str("\nEQUIPMENT  /  OFFICE PC OR DAY END\n");
                     for u in UPGRADES {
                         if owned.has(u) {
                             let _ = writeln!(s, "OWNED    {}", u.name);
@@ -656,7 +722,7 @@ pub(super) fn display(
                     }
                     s.push_str("\nESC  CLOSE");
                 }
-                Overlay::Closed => {}
+                Overlay::Closed | Overlay::Terminal => {}
             },
         }
     }
@@ -667,6 +733,64 @@ mod tests {
     use super::super::{camera, cases};
     use super::*;
     #[test]
+    fn capsule_meets_each_closed_leaf_then_walks_through_and_stays_inside_fence() {
+        use super::super::hospital_doors::{HospitalDoors, PORTALS};
+        let shape = capsule();
+        let k = motor();
+        let work = Workspace::default();
+        for (i, d) in PORTALS.iter().enumerate() {
+            let axis = if d.along_z {
+                Vec3::X
+            } else if d.center.z > 8. {
+                Vec3::Z
+            } else {
+                Vec3::NEG_Z
+            };
+            let start = d.center - axis * 1.1;
+            let mut f = FirstPersonController::new(
+                default(),
+                start,
+                RigidBody::KinematicPositionBased,
+                &shape,
+            );
+            let mut out = default();
+            let mut doors = HospitalDoors::default();
+            let mut push = |walker: &mut FirstPersonController, frames: usize| {
+                for _ in 0..frames {
+                    walker.advance(1. / 60., axis.xz(), false, &shape, &k, &mut out);
+                }
+            };
+            push(&mut f, 26);
+            assert!(
+                (f.at() - d.center).dot(axis) < -RADIUS,
+                "closed {i} {:?}",
+                f.at()
+            );
+            doors.toggle(i, f.at());
+            doors.tick(0.65, f.at());
+            f.space.sync(&doors, &work);
+            push(&mut f, 14);
+            assert!(
+                (f.at() - d.center).dot(axis) > 0.42,
+                "open {i} {:?}",
+                f.at()
+            );
+            doors.tick(10., f.at());
+            assert_eq!(doors.amount(i), 1.);
+            doors.toggle(i, d.center);
+            assert!(doors.0[i].open);
+            doors.toggle(i, f.at());
+            assert!(!doors.0[i].open);
+            doors.tick(0.1, d.center);
+            assert!(doors.0[i].open);
+            if d.center.z > 8. {
+                push(&mut f, 140);
+                assert!((14.10..14.16).contains(&f.at().z));
+            }
+        }
+    }
+
+    #[test]
     fn capsule_grounds_slides_and_stops_at_the_table_at_multiple_frame_rates() {
         for hz in [30, 60, 144] {
             let shape = capsule();
@@ -674,7 +798,7 @@ mod tests {
             let mut out = default();
             let mut f = FirstPersonController::new(
                 default(),
-                world::SPAWN + Vec3::Y * 0.15,
+                vec3(-0.49, 0.15, 2.50),
                 RigidBody::KinematicPositionBased,
                 &shape,
             );
@@ -694,7 +818,7 @@ mod tests {
                     .abs()
                     > 0.;
             }
-            let front = world::TABLE.max.z + RADIUS;
+            let front = 0.38 + RADIUS;
             assert!(
                 moved && out.grounded && (front..front + 0.04).contains(&f.at().z),
                 "{:?}",
@@ -703,12 +827,20 @@ mod tests {
             for _ in 0..hz / 5 {
                 f.advance(dt, vec2(1., -1.), true, &shape, &k, &mut out);
             }
-            assert!(f.at().x > 0.42 && f.at().z >= front - 0.002, "{:?}", f.at());
+            assert!(
+                f.at().x > -0.40 && f.at().z >= front - 0.002,
+                "{:?}",
+                f.at()
+            );
             for _ in 0..hz * 2 {
                 f.advance(dt, Vec2::X, true, &shape, &k, &mut out);
             }
             assert!(
-                f.at().x > 3.7 && f.at().x <= 4.25 - RADIUS && out.grounded,
+                f.at().x > -0.4
+                    && f.at().xz().distance(super::super::layout::STOOL.xz())
+                        >= 0.327 + RADIUS - 0.005
+                    && f.at().x < 0.1
+                    && out.grounded,
                 "{:?}",
                 f.at()
             );
@@ -773,6 +905,7 @@ mod tests {
             camera::overview(vec2(1280., 720.)),
         ));
         app.init_resource::<LocalView>()
+            .init_resource::<super::super::hospital_doors::HospitalDoors>()
             .init_resource::<dev::Panel>()
             .init_resource::<dev::DevTuneSettings>()
             .init_resource::<AccumulatedMouseMotion>()
@@ -784,9 +917,18 @@ mod tests {
             })
             .add_systems(
                 PreUpdate,
-                (dev::input, actions.run_if(dev::unblocked), cursor).chain(),
+                (
+                    dev::input,
+                    actions.run_if(dev::unblocked),
+                    super::super::terminal::input.run_if(dev::unblocked),
+                    cursor,
+                )
+                    .chain(),
             )
-            .add_systems(Update, (walk, camera::navigate).chain());
+            .add_systems(Update, (walk, camera::navigate, handoff).chain());
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.35));
         app.world_mut().resource_mut::<Rig>().enter(Room3d::Op);
         app.update();
         let station = view_state(&mut app);
@@ -794,6 +936,8 @@ mod tests {
         app.world_mut()
             .resource_mut::<Rig>()
             .enter(Room3d::ClinicHub);
+        app.update();
+        // Finish the return glide and let the KCC settle on the new slab.
         app.update();
         let start = view_state(&mut app);
         assert_eq!(start.0, FirstPersonRoam);
@@ -811,12 +955,45 @@ mod tests {
         for (target, overlay) in [
             (Hit::ClinicLedger, Overlay::Ledger),
             (Hit::SupplyShelf, Overlay::Supply),
+            (Hit::OfficePc, Overlay::Terminal),
         ] {
             app.world_mut().resource_mut::<LocalView>().focus = Some(target);
             key(&mut app, KeyCode::KeyE);
             assert_eq!(app.world().resource::<LocalView>().overlay, overlay);
             assert_eq!(view_state(&mut app).0, UiOverlay);
-            key(&mut app, KeyCode::Escape);
+            if overlay == Overlay::Terminal {
+                use super::super::terminal::Line;
+                let click = |app: &mut App, line: Line| {
+                    let w = app.world_mut();
+                    let mut window = w.query::<&mut Window>().single_mut(w).unwrap();
+                    let bounds = super::super::viewport(window.size());
+                    let size = vec2(
+                        Line::Close.rect().max.x + 16.,
+                        Line::Services.rect().min.y + 46.,
+                    );
+                    let p = bounds.center()
+                        + (line.rect().center() - size * 0.5) * ui::scale(bounds.size());
+                    window.set_cursor_position(Some(p));
+                    w.resource_mut::<ButtonInput<MouseButton>>()
+                        .press(MouseButton::Left);
+                    app.update();
+                    app.world_mut()
+                        .resource_mut::<ButtonInput<MouseButton>>()
+                        .reset_all();
+                };
+                let mut c = crate::career::Career::new(false);
+                c.begin_survival();
+                c.cash = 250;
+                app.world_mut().resource_mut::<Workspace>().preview = Some(c);
+                click(&mut app, Line::Item(0));
+                click(&mut app, Line::Item(0));
+                let hub = app.world().resource::<ClinicState>();
+                assert_eq!(hub.ledger().2, 250 - UPGRADES[0].price);
+                assert!(hub.owned().has(&UPGRADES[0]));
+                click(&mut app, Line::Close);
+            } else {
+                key(&mut app, KeyCode::Escape);
+            }
             assert_eq!(view_state(&mut app), start);
         }
         key(&mut app, KeyCode::Escape);

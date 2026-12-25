@@ -1,0 +1,42 @@
+# Office handoff · Minor Complications · Stage 3A.5
+
+Deliver one binary glTF scene at `assets/models/office.glb`. Use the first scene (index 0). The game places the root once. Model the Office in **local coordinates**. Do not bake the hospital translation into the file.
+
+## Floor and envelope
+
+Origin is the northwest finished interior floor corner. World origin of the room is (2.81, 0, 3.16). X increases east, Y up, Z south. All coordinates below are the final glTF coordinates in metres.
+
+| Envelope | Width × depth × height | Local ranges |
+|---|---|---|
+| Inside faces | 4.20 × 6.00 × 3.00 | X 0…4.20, Z 0…6, Y 0…3 |
+| Outside faces including slabs | 4.52 × 6.32 × 3.24 | X −0.16…4.36, Z −0.16…6.16, Y −0.12…3.12 |
+
+Build 0.16 m walls and 0.12 m floor and roof. Finish both faces of the walls, returns and roof. The Office owns the shared west wall. Model trim outside the finished openings. Leave the following apertures **fully cut through**.
+
+| Opening | Local cut | World cut | Width × height |
+|---|---|---|---|
+| West hospital door | X −0.16…0, Z 3.53…5.45, Y 0…2.30 | X 2.65…2.81, Z 6.69…8.61 | 1.92 × 2.30 |
+| West observation | X −0.16…0, Z 0.44…2.98, Y 0.84…2.14 | X 2.65…2.81, Z 3.60…6.14 | 2.54 × 1.30 |
+| East yard window | X 4.20…4.36, Z 3.32…5.38, Y 1.20…2.28 | X 7.01…7.17, Z 6.48…8.54 | 2.06 × 1.08 |
+
+Leave the moving door leaves, glazing and physics to Rust. The leaves telescope into 0.50 m pockets on each side inside the west wall. Avoid trim across the threshold. Stand just inside the west pane at local (0.8, 1.65, 1.94) and look west. All three waiting heads should be visible. Avoid opaque decals and deep mullions.
+
+## Optional reference empties
+
+| Name | Local X, Y, Z | World X, Y, Z |
+|---|---|---|
+| Office_Root | 0, 0, 0 | 2.81, 0, 3.16 |
+| Office_PC_Anchor | 3.51, 1.16, 1.94 | 6.32, 1.16, 5.10 |
+| Office_Desk | 3.55, 0, 1.94 | 6.36, 0, 5.10 |
+| Office_Door_Anchor | −0.08, 0, 4.49 | 2.73, 0, 7.65 |
+| Office_Window_Opening | −0.08, 1.49, 1.71 | 2.73, 1.49, 4.87 |
+
+Face the monitor toward −X. Keep the desk body inside local X 2.96…4.14, Z 0.94…2.94, top Y 0.80. Keep the seat inside X 2.01…2.81, Z 1.59…2.29, height 1.02. Keep the route between the west door, glass and chair open. No new blocking furniture without matching bounds in `clinic_world.rs`.
+
+## Export and swap
+
+1. Set metric scale, 1 unit = 1 m. Apply object rotations and scales. Keep the root at identity. Use Blender's glTF +Y up conversion once. Target +Y up and −Z forward. In Blender's Z-up scene, (X, Y, Z) maps to glTF (X, Z, −Y).
+2. Follow the [low-poly art bible](LOW_POLY_ART_BIBLE.md) and [style contract](STYLE_CONTRACT.md). Use flat normals, bevel key edges, muted matte enamel, olive, putty, charcoal and warm paper. Keep roughness near 0.94. Avoid live lights, cameras, glass, door leaves, collision proxies, emission, embedded UI and animation.
+3. Export the complete shell, trim, signs, desk, PC, chair and paperwork in scene 0. Pack any textures inside the GLB. Keep named empties as references if helpful. Check the exported bounds in a clean scene.
+4. Under Cargo put the file in the project's assets/models folder. For the packaged game use assets/models next to the executable, or the configured Bevy asset root. Restart. `office_assets::build` loads the scene under Office_Root when the file is present. If absent it builds OfficePlaceholderShell. Remove the file and restart to inspect the placeholder. A malformed file requires correction.
+5. The independently created OfficePcAnchor, interaction volume, shared windows, animated panels and walking solids continue to use Rust coordinates. The artist empties do not drive gameplay. Confirm E from the aisle, the window view, both sides of the door and exterior seams. Never compensate for an incorrect pivot by moving the gameplay anchor.

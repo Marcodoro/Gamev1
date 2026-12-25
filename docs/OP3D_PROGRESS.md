@@ -1,12 +1,12 @@
-# Minor Complications · Stage 3A · Minor_Complicationsv0.9.12.0 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
+# Minor Complications · Stage 3A.5 · Minor_Complicationsv0.9.12.1 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
 
 See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVED_TOOLS.md).
 
 ## Play
 
-- PLAY CLINIC and CONTINUE CLINIC enter Reception. Walk with WASD, hold Shift to hurry, and look with the mouse. Aim at a seated patient to hear their story in text. Press E to admit that patient. The OP table admits the oldest waiting patient or resumes the current chart. Exam still leads to the Office, storage and OP. The street door stays locked.
-- E at the right desk shows cash, rent, heat and equipment. The supply rack holds a Stage 3B notice. Esc closes those overlays or pauses walking. In pause use M for the title or P for practice when no chart is open.
-- RETURN TO CLINIC keeps the admitted chart. Leaving mid-incision or mid-suture clears the unfinished attempt and releases the blade reservation. Acknowledging a signed report refills the seat and returns you inside the bay. The last report opens the day ledger. Continue uses the existing Career checkpoint.
+- PLAY CLINIC and CONTINUE enter Reception. WASD walks, Shift hurries, mouse looks and E opens or closes the door in reach. Doors stay open. E on a seat admits that patient to Diagnose. E on the Diagnose table can call the next chart directly.
+- E at the Office PC reads intake and buys upgrades immediately. Esc closes the panel. The ledger and supply rack remain beside the south windows. E at the OP table starts practice without an admission.
+- Finish the referral in Diagnose. Walk to OP and use the actual table. Returning from a station releases the lens beside that table. Leaving an unfinished attempt keeps the chart and releases the blade reservation. Acknowledging a signed report refills the seat or opens day end. Esc pauses walking and M from pause returns to title.
 - F6 cycles External → Internal → Surface before signing or in direct OP practice. It clears the kit from the field, resets the case and returns to Overview. NEXT PATIENT is available in practice.
 - External has an open sleeve and a rigid forearm prop. CONFIRM FINDING selects the site. Surface has a chest seam visible after LIFT SHIRT. Internal stays concealed even at full lift.
 - For imaging, open the Exam monitor. Select a site, then X-RAY. The result names the scanned site. Other sites are clear.
@@ -30,9 +30,9 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - Heat and shoulder rows have zero weight and no template until complete kits return. Scheduled cases can use min_age Some(60).
 - Rerolls reject the last case, zone and size combination. Object shape, angle, seating, budget and extra fragment vary by seed.
 
-## Stage 3A · Walkable clinic
+## Stage 3A.5 · Continuous hospital
 
-See the [layout bible](CLINIC_LAYOUT_AND_FPS_BIBLE.md) and [FPS implementation and checks](FPS_CLINIC_PROGRESS.md). One shared 3D camera changes between roaming and fixed stations. F9 and overlays release the cursor. The walking world has its own Rapier space. Its four upgrade props follow the career ledger. The original treatment scenes, picking, instruments and settlement remain authoritative.
+See the [layout bible](CLINIC_LAYOUT_AND_FPS_BIBLE.md), [Blender handoff](BLENDER_ASSET_HANDOFF.md) and [verification record](FPS_CLINIC_PROGRESS.md). The walking camera shares the real OP and Diagnose fixtures. Only F9 bypasses travel. The separate walker never enters the bench simulation or tool picking. Upgrade purchases from the PC and end-of-day ledger share ownership and investment posting.
 
 ## Stage 2B · Survival economy
 
@@ -40,13 +40,13 @@ See the [layout bible](CLINIC_LAYOUT_AND_FPS_BIBLE.md) and [FPS implementation a
 - Each connected pair costs $7. At 2/5, omitting three pairs saves $21 less the $12 payout deduction, leaving $9 more. With the contract, three saved pairs are worth $15 and the advantage is $3. Read the patient's priorities before deciding.
 - Rent starts at $86 and rises $6 per day. Three neutral $85/$100/$118 jobs with $24 kits, 15 pairs and one $35 blade leave $91 before rent. This is a tuning example before bonuses, deductions and extra purchases.
 - Heat runs from 0 to 10. A spotless full closure can cool it. At 6–9, the third signed case triggers a $40 fine and removes two heat before rent. At 10 the license is revoked immediately. A short rent payment uses available cash and carries the unpaid amount forward. A second consecutive shortfall forecloses. Paying the full bill clears Final Notice.
-- After TOTALS, buy permanent upgrades before START DAY. Bulk Thread Contract costs $60 and reduces pairs to $5. Emergency Coagulant Kit costs $75 and slows vessel loss by 35% with the same repair window. Salvaged Surgical Lamp costs $95 and reduces off-line trauma by 25%. Quiet Paperwork Shredder costs $145 and removes at most one shortcut or incident heat per invoice.
+- Buy permanent upgrades at the Office PC or after TOTALS before START DAY. Bulk Thread Contract costs $60 and reduces pairs to $5. Emergency Coagulant Kit costs $75 and slows vessel loss by 35% with the same repair window. Salvaged Surgical Lamp costs $95 and reduces off-line trauma by 25%. Quiet Paperwork Shredder costs $145 and removes at most one shortcut or incident heat per invoice.
 - NEW GAME after shutdown starts a fresh clinic. F9 practice stays separate. +$500 TEST CASH funds practice. +$500 CLINIC, CLEAR SUSPICION / REVIVE and RESET OVERDUE explicitly edit the live clinic. Test grants are excluded from earned revenue.
 - Six revised intake excuses, emergency barks and report callbacks follow the [patient design bible](PATIENT_DESIGN_BIBLE.md). Watch for the crooked work cap, squared frames and asymmetrical head wrap. Motion stays on the head pivot.
 
 ## Stage 2A · Patient characters
 
-- Read the [core loop](CORE_LOOP_VISION.md) and [patient design bible](PATIENT_DESIGN_BIBLE.md). Aim at a waiting patient or the OP table for intake. Exam repeats the patient's words on the clipboard. Look for posture and one fitted accessory. A suit or a pair of glasses alone cannot tell you how someone will react.
+- Read the [core loop](CORE_LOOP_VISION.md) and [patient design bible](PATIENT_DESIGN_BIBLE.md). Aim at a waiting patient or the Diagnose table for intake. Exam repeats the patient's words on the clipboard. Look for posture and one fitted accessory. A suit or a pair of glasses alone cannot tell you how someone will react.
 - A wandering blade or vessel nick prompts a brief response at the play edge. The report recalls the incident even after repair. Otherwise it reacts to the actual Seal. Clinic totals remain on the daily sheet. The profile scales the base procedure fee once. It does not scale supplies or extras.
 - F9 shows numbered cases on the left. Click a name for Exam on the current case or a number in that person's row for direct OP. The two inactive cases remain prep-only. JUMP TO OP retains the person. Back from the test room restores the live session. Practices never post an invoice.
 
@@ -104,7 +104,7 @@ See the [layout bible](CLINIC_LAYOUT_AND_FPS_BIBLE.md) and [FPS implementation a
 
 ## Stage 5C.1
 
-- Exam signs the chart on entry to OP. Only the Office shortcut redirects an unsigned admission to Exam. The clipboard and routing share `Case::op_blocker`. SEND TO OP LOCKED shows whether Internal needs imaging or the matching site. F6 also updates the active admission.
+- Exam signs the referral before releasing you at the Diagnose table. Walk to OP when the chart is ready. The clipboard and routing share `Case::op_blocker`. SEND TO OP LOCKED shows whether Internal needs imaging or the matching site. F6 also updates the active admission.
 - Native resolution replaces the old 360 default. The shared 3D camera uses SMAA Medium and a depth prepass. The HUD stays separate. Existing 270 settings and new explicit 360P choices persist.
 - Save-isolated pointer runs on Intel Iris Xe at 1280×720 reached the OP overview through the clipboard. Native close-ups sampled 69–71 FPS. Exam briefly sampled 57 FPS.
 

@@ -272,16 +272,16 @@ pub(super) fn pointer_pixel(window: Vec2, cursor: Vec2, target: Vec2) -> Option<
     bounds.contains(cursor).then(|| (cursor - bounds.min) / bounds.size() * target)
 }
 
-pub(super) fn cursor_ray(window: &Window, lens: &Camera, global: &GlobalTransform) -> Option<Ray3d> {
+pub(super) fn cursor_ray(room:Room3d,window: &Window, lens: &Camera, global: &GlobalTransform) -> Option<Ray3d> {
     let pixel = pointer_pixel(window.size(), window.cursor_position()?, lens.logical_viewport_size()?)?;
-    lens.viewport_to_world(global, pixel).ok()
+    lens.viewport_to_world(global, pixel).ok().map(|ray|room.local_ray(ray))
 }
 
 impl Room3d {
     pub(super) fn pick(self, ray: Ray3d, table: &TablePlacement) -> Option<Station> {
         use std::sync::LazyLock;
         static OFFICE: LazyLock<[(Station, Aabb3d); 4]> = LazyLock::new(office::stations);
-        static EXAM: LazyLock<[(Station, Aabb3d); 6]> = LazyLock::new(super::exam::stations);
+        static EXAM: LazyLock<[(Station, Aabb3d); 4]> = LazyLock::new(super::exam::stations);
         let cast = RayCast3d::from_ray(ray, 30.);
         let stations: &[_] = match self {
             Self::ClinicHub => return None,
@@ -308,6 +308,7 @@ pub(super) fn navigate(
     time: Res<Time>,
     scroll: Option<Res<AccumulatedMouseScroll>>,
     panel: Option<Res<super::dev::Panel>>,
+    view_state: Option<Res<super::clinic_fps::LocalView>>,
     sockets: Query<(&PatientRoot, &PatientSockets)>,
     seam: Query<&GlobalTransform, With<super::fx::SeamRoot>>,
     mut camera: Single<(&Camera, &GlobalTransform, &mut Transform, &mut Projection),
@@ -315,7 +316,7 @@ pub(super) fn navigate(
 ) {
     if rig.room==Room3d::ClinicHub { return; }
     // Reframe even on the consumed F9 jump edge, without replaying its click.
-    let input=window.focused && !panel.is_some_and(|p|p.blocking());
+    let input=window.focused && !panel.is_some_and(|p|p.blocking()) && !view_state.is_some_and(|v|v.gliding());
     let (lens, global, pose, projection) = &mut *camera;
     let button = ui::button_at(&window, &rig, &work.case);
     let click = mouse.just_pressed(MouseButton::Left);
@@ -357,7 +358,7 @@ pub(super) fn navigate(
         } else if click && button == Some(ui::Button::Exam) {
             rig.pending = Some(Station::ExamDoor);
         } else if !done && !rig.zoomed() && rig.locked() && (button.is_none() || bench.dragging_floor())
-            && let Some(ray) = cursor_ray(&window, lens, global)
+            && let Some(ray) = cursor_ray(rig.room,&window, lens, global)
         {
             let prop = rig.room != Room3d::Office && bench.floor_pointer(ray, click);
             if !prop {
@@ -392,7 +393,7 @@ pub(super) fn navigate(
             MouseScrollUnit::Line => s.delta.y, MouseScrollUnit::Pixel => s.delta.y / 100.,
         });
         let snap = input && keys.just_pressed(KeyCode::KeyZ);
-        let ray = if held || snap || wheel != 0. { cursor_ray(&window, lens, global) } else { None };
+        let ray = if held || snap || wheel != 0. { cursor_ray(rig.room,&window, lens, global) } else { None };
         let full=rig.room.view(Station::Patient,&table);
         let locked=rig.locked();
         let target=rig.inspect(full,sites,work.case.zone(),ray,if locked{wheel}else{0.},locked && snap,held,time.delta_secs());
@@ -408,9 +409,10 @@ pub(super) fn navigate(
         let t = 0.24 - rig.bump;
         current.translation += current.rotation * Vec3::Y * STEP_BUMP * (-17.*t).exp() * (34.*t).cos();
     }
+    current.translation+=rig.room.offset();
     pose.set_if_neq(current);
     let fov = view.fov(super::viewport(window.size()).size());
-    let near = if rig.room==Room3d::Op || rig.station == Station::Patient || view.eye.distance(view.focus)<1.12 {
+    let near = if matches!(rig.room,Room3d::Op|Room3d::Exam) || rig.station == Station::Patient || view.eye.distance(view.focus)<1.12 {
         PATIENT_NEAR
     } else { 0.82 };
     if let Projection::Perspective(p) = projection.bypass_change_detection()

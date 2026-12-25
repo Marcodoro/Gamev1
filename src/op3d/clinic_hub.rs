@@ -139,7 +139,6 @@ impl PatientQueueEntry {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Target {
     Seat(usize),
-    Street,
     Next,
     Exam,
     Op,
@@ -207,9 +206,11 @@ impl ClinicState {
     }
 
     pub fn buy(&mut self, id:&str, work:&mut Workspace, game:&mut Game) -> bool {
-        if work.test_cash.is_some() || !self.day_complete() { return false; }
+        if work.test_cash.is_some() || self.day.survival.shutdown.is_some() { return false; }
         let c = work.preview.as_mut().unwrap_or(&mut game.c);
-        if !c.buy_upgrade(id) { return false; }
+        let purchased=if self.day_complete(){c.buy_upgrade(id)}else{c.purchase_equipment(id)};
+        if !purchased {return false;}
+        work.case.plan.summary.modifiers=c.survival.owned_upgrades.modifiers();
         self.sync_balance(c);
         if work.preview.is_none() { game.save(); }
         true
@@ -276,7 +277,7 @@ impl ClinicState {
         work.case.record.character = entry.character;
         debug_assert_eq!(work.case.def.visibility, entry.def.visibility);
     }
-    fn report(&mut self, line: &str) {
+    pub(super) fn report(&mut self, line: &str) {
         self.revision = self.revision.wrapping_add(1);
         self.remaining = 3.;
         self.notice.clear();
@@ -363,16 +364,17 @@ impl ClinicState {
 
     pub fn visit(&mut self, target: Target, work: &mut Workspace) -> Option<Room3d> {
         if self.day_complete() {return None;}
-        if target == Target::Street {
-            self.report("LOCKED  /  CLINIC HOURS");
-            return None;
-        }
         if target == Target::Menu {
             return None;
+        }
+        if target==Target::Exam && self.admitted() && work.case.active(Room3d::Op){
+            self.report("REFERRED   /   USE THE TABLE IN OP");return None;
         }
         if target == Target::Op {
             if self.active_patient.is_none() {
                 work.practice();
+            } else if work.case.exam.submitted && !work.case.active(Room3d::Op) {
+                self.report("TREAT IN DIAGNOSE");return None;
             } else if !work.case.exam.submitted {
                 self.report("REFER FROM EXAM FIRST");
                 return None;
@@ -431,6 +433,10 @@ impl ClinicState {
             _ => self.active_patient.or_else(||self.next()),
         }?;
         Some((visitor.name.0,visitor.name.1,visitor.character.dialogue.intake_lines))
+    }
+
+    pub fn waiting_note(&self)->Option<(&'static str,&'static str,[&'static str;2])>{
+        self.next().and_then(|e|self.intake(Target::Seat(e.seat)))
     }
 
     pub fn admitted(&self)->bool { self.active_patient.is_some() }
@@ -504,7 +510,7 @@ mod tests {
             .find(|e| e.def.visibility == cases::CaseVisibility::ExternalVisible)
             .unwrap();
         let p = SEATS[entry.seat];
-        let hit = super::super::clinic_world::pick(Ray3d::new(vec3(p.x, 2.4, p.y), Dir3::NEG_Y),&hub);
+        let hit = super::super::clinic_world::pick(Ray3d::new(vec3(p.x, 2.4, p.y), Dir3::NEG_Y),&hub,&default());
         let Some(super::super::clinic_world::InteractableKind::ExamineOrOperatePatient(target))=hit
             else { panic!("missed occupied chair") };
         assert_eq!(target, Target::Seat(entry.seat));
@@ -594,11 +600,9 @@ mod tests {
     }
 
     #[test]
-    fn practice_locked_room_and_resuming_do_not_consume_a_seat() {
+    fn practice_and_resuming_do_not_consume_a_seat() {
         let (mut game, mut work, mut hub) = clinic();
         let first = hub.next().unwrap();
-        assert_eq!(hub.visit(Target::Street, &mut work), None);
-        assert!(hub.notice.contains("LOCKED"));
         assert_eq!(hub.visit(Target::Op, &mut work), Some(Room3d::Op));
         assert!(work.case.practice);
         hub.arrive(&mut work, &mut game);
@@ -630,7 +634,7 @@ mod tests {
             for r in [Room3d::ClinicHub, Room3d::Exam, Room3d::Office, Room3d::Op] {
                 assert_eq!(
                     *world.get::<Visibility>(rooms.get(r).root).unwrap() == Visibility::Inherited,
-                    r == expected
+                    r != Room3d::Office
                 );
             }
         }
@@ -733,6 +737,9 @@ mod tests {
                 case.exam.zone = case.zone();
             }
             send(&mut app);
+            visible(&app, Room3d::ClinicHub);
+            app.world_mut().resource_mut::<ClinicState>().pending=Some(Target::Op);
+            app.update();
             visible(&app, Room3d::Op);
             assert_eq!(app.world().get::<BackgroundColor>(button).unwrap().0, TEAL);
             let work = app.world().resource::<Workspace>();
@@ -753,6 +760,7 @@ mod tests {
             assert_eq!(work.case.def.id, entry.def.id);
             assert!(!app.world().resource::<Rig>().zoomed());
             for destination in [Room3d::Exam, Room3d::Op] {
+                if destination==Room3d::Exam {
                 app.world_mut()
                     .resource_mut::<ButtonInput<KeyCode>>()
                     .press(KeyCode::Escape);
@@ -761,6 +769,7 @@ mod tests {
                     .resource_mut::<ButtonInput<KeyCode>>()
                     .reset_all();
                 visible(&app, Room3d::ClinicHub);
+                }
                 app.world_mut().resource_mut::<ClinicState>().pending =
                     Some(if destination == Room3d::Exam {
                         Target::Exam
@@ -768,7 +777,7 @@ mod tests {
                         Target::Op
                     });
                 app.update();
-                visible(&app, destination);
+                visible(&app, if destination==Room3d::Exam {Room3d::ClinicHub}else{destination});
                 assert_eq!(
                     app.world().resource::<Workspace>().case.record.seed,
                     entry.seed
@@ -778,7 +787,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_selected_floor_root_is_visible() {
+    fn treatment_roots_stay_visible_together() {
         let mut world = World::new();
         let mut rooms = super::super::Rooms::spawn(&mut world.commands());
         let order = [Room3d::ClinicHub, Room3d::Exam, Room3d::Office, Room3d::Op];
@@ -787,7 +796,7 @@ mod tests {
             world.flush();
             for r in order {
                 let v = world.get::<Visibility>(rooms.get(r).root).unwrap();
-                assert_eq!(*v == Visibility::Inherited, r == room);
+                assert_eq!(*v == Visibility::Inherited, (r==Room3d::Office)==(room==Room3d::Office));
             }
         }
     }

@@ -117,7 +117,6 @@ pub(super) fn spawn(commands: &mut Commands, assets: &AssetServer, op: &super::r
 // static pieces by finish *within* each independently moving assembly.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Assembly {
-    Shell,
     Table,
     Guard,
     Light,
@@ -154,7 +153,7 @@ fn group(node: &str, finish: &str) -> Option<Assembly> {
         return None;
     }
     Some(match node {
-        "Boden" | "Hauptwand" | "Cube.043" | "Cube.044" => Shell,
+        "Boden" | "Hauptwand" | "Cube.043" | "Cube.044" => return None, // The unified building supplies the continuous walls and floor.
         "Cube" | "Cube.001" | "Cube.002" | "Cube.003" | "Cube.004" | "Cube.005" | "Cube.006" => {
             Table
         }
@@ -303,7 +302,7 @@ fn assemble(
             continue;
         };
         let (owner, pivot) = match kind {
-            Shell | Light | Stand => (shell, ORIGIN),
+            Light | Stand => (shell, ORIGIN),
             Guard | Table => (table, ORIGIN),
             Cart => (cart, CART_PIVOT),
             Viewer => (viewer, VIEWER_PIVOT),
@@ -347,7 +346,7 @@ fn assemble(
             Mesh3d(meshes.add(batch.mesh())),
             MeshMaterial3d(mat.clone()),
         ));
-        if matches!(kind, Light | Shell | Viewer | Stand) {
+        if matches!(kind, Light | Viewer | Stand) {
             item.insert(bevy::light::NotShadowCaster);
         }
         if kind == Guard {
@@ -449,13 +448,7 @@ fn fit_room(
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
 ) {
-    let trim = materials.add(StandardMaterial {
-        base_color: Color::srgb_u8(63, 66, 65),
-        perceptual_roughness: 0.91,
-        ..default()
-    });
     let casing = materials.add(finish("Klinisch_HellBlau"));
-    let wall = materials.add(finish("Wand"));
     let frame = materials.add(StandardMaterial {
         base_color: CHARCOAL,
         perceptual_roughness: 0.87,
@@ -473,68 +466,6 @@ fn fit_room(
             ))
             .id()
     };
-    // Complete the missing ceiling and trim. The front stays open for the wide lens.
-    block(
-        commands,
-        room,
-        vec3(0., CEILING + 0.04, -0.28),
-        vec3(5.4, 0.08, 5.32),
-        &wall,
-    );
-    block(
-        commands,
-        room,
-        vec3(0., 0.07, BACK + 0.015),
-        vec3(5.1, 0.14, 0.036),
-        &trim,
-    );
-    block(
-        commands,
-        room,
-        vec3(0., 1.02, BACK + 0.024),
-        vec3(5.1, 0.09, 0.052),
-        &casing,
-    );
-    for x in [LEFT + 0.015, RIGHT - 0.015] {
-        block(
-            commands,
-            room,
-            vec3(x, 0.07, -0.29),
-            vec3(0.035, 0.14, 5.23),
-            &trim,
-        );
-    }
-    // Cube.044 ends at z=-1.064. Frame the opening on the cart side.
-    for z in DOOR.to_array() {
-        block(
-            commands,
-            room,
-            vec3(RIGHT, 1.08, z),
-            vec3(0.085, 2.16, 0.08),
-            &trim,
-        );
-    }
-    block(
-        commands,
-        room,
-        vec3(RIGHT, 2.14, DOOR.element_sum() * 0.5),
-        vec3(0.085, 0.10, 1.20),
-        &trim,
-    );
-    block(
-        commands,
-        room,
-        vec3(RIGHT + 0.088, 1.05, DOOR.element_sum() * 0.5),
-        vec3(0.10, 2.1, 1.13),
-        &casing,
-    );
-    block(
-        commands,
-        room,
-        vec3(RIGHT + 0.05, 1.28, 1.2),
-        vec3(0.10, 2.56, 2.29),
-        &wall,
-    );
     // Lamp diode clusters reduce to two quiet, diffuse faces under the housings.
     let diffuser = meshes.add(Cylinder::new(0.129, 0.008).mesh().resolution(28));
     let ceramic = materials.add(StandardMaterial {

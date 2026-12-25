@@ -230,10 +230,15 @@ impl Survival {
 
 impl Career {
     pub fn buy_upgrade(&mut self, id: &str) -> bool {
+        self.survival.ledger.closed && self.purchase_equipment(id)
+    }
+
+    /// Both the day sheet and the live terminal post exactly one investment.
+    pub fn purchase_equipment(&mut self, id: &str) -> bool {
         let Some(u) = UPGRADES.iter().find(|u| u.id == id) else {
             return false;
         };
-        if !self.survival.ledger.closed
+        if !self.survival.active
             || self.survival.shutdown.is_some()
             || self.survival.owned_upgrades.has(u)
             || self.cash < u.price

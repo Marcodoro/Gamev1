@@ -11,6 +11,13 @@ pub(super) enum Room3d {
     ClinicHub,
 }
 
+impl Room3d {
+    pub const fn offset(self)->Vec3 {
+        match self {Self::Exam=>super::clinic_world::EXAM,_=>Vec3::ZERO}
+    }
+    pub fn local_ray(self, mut ray:Ray3d)->Ray3d {ray.origin-=self.offset();ray}
+}
+
 pub(super) struct Room {
     pub kind: Room3d,
     pub root: Entity,
@@ -25,7 +32,7 @@ pub(super) struct Rooms {
 impl Rooms {
     pub fn spawn(commands: &mut Commands) -> Self {
         let rooms = [Room3d::Op, Room3d::Office, Room3d::Exam, Room3d::ClinicHub].map(|kind| {
-            let root = commands.spawn((Transform::default(), Visibility::Hidden)).id();
+            let root = commands.spawn((Transform::from_translation(kind.offset()), Visibility::Hidden)).id();
             Room { kind, root }
         });
         Self { rooms, current: None }
@@ -42,9 +49,9 @@ impl Rooms {
     pub fn show(&mut self, commands: &mut Commands, selected: Option<Room3d>) {
         if self.current == selected { return; }
         for room in &self.rooms {
-            if Some(room.kind) != self.current && Some(room.kind) != selected { continue; }
-            let visible = if Some(room.kind) == selected { Visibility::Inherited } else { Visibility::Hidden };
-            commands.entity(room.root).insert(visible);
+            // The operator changes control modes. The hospital never swaps sets.
+            let show=selected.is_some_and(|r| (r==Room3d::Office)==(room.kind==Room3d::Office));
+            commands.entity(room.root).insert(if show{Visibility::Inherited}else{Visibility::Hidden});
         }
         self.current = selected;
     }

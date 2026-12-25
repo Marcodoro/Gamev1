@@ -30,7 +30,7 @@ pub const TRAY: Surface = Surface {
     half: Vec2::new(0.151, 0.210),
     yaw: 0.,
 };
-pub const STOOL: Vec3 = Vec3::new(0.382, 0., 0.92);
+pub const STOOL: Vec3 = Vec3::new(0.62, 0., 0.92);
 pub const CART: Vec3 = Vec3::new(1.76, 0., -0.47);
 pub const CART_YAW: f32 = -0.31;
 pub const CART_PIVOT: Vec3 = Vec3::new(3.102, 0.08546, -5.43862);
@@ -38,7 +38,6 @@ pub const STOOL_PIVOT: Vec3 = Vec3::new(7., 0.10019, -1.6625);
 pub const FRAME_PIVOT: Vec3 = Vec3::new(9.524, 0.072, 2.237);
 pub const VIEWER_PIVOT: Vec3 = Vec3::new(-5.1215, 4.2523, 3.1793);
 pub const STAND: Vec3 = Vec3::new(0.815, 0., -2.445);
-pub const DOOR: Vec2 = Vec2::new(-1.064, 0.06);
 pub const XRAY: Vec3 = Vec3::new(-1.25, 1.57, BACK + 0.184);
 pub const FILM: Vec2 = Vec2::new(0.96, 0.72);
 pub const LCD: Vec2 = Vec2::new(0.94, 0.294);
@@ -52,7 +51,7 @@ pub const HEADS: [Vec3; 2] = [
 ];
 pub const KEY: Vec3 = Vec3::new(HEADS[0].x, HEADS[0].y - 0.025, HEADS[0].z);
 pub const FILL: [Vec3; 2] = [Vec3::new(-1.30, 1.96, 1.32), Vec3::new(1.23, 2.02, -0.78)];
-pub const OVERVIEW: (Vec3, Vec3, f32) = (Vec3::new(0., 2.05, 4.55), Vec3::new(0., 1.01, 0.), 36.);
+pub const OVERVIEW: (Vec3, Vec3, f32) = (Vec3::new(0., 2.12, 2.74), Vec3::new(0., 1.01, 0.), 59.);
 pub const PATIENT: (Vec3, Vec3, f32) = (Vec3::new(0.026, 1.944, 0.32), Vec3::new(0.026, 1.105, 0.), 84.);
 pub const PREP_EYE: Vec3 = Vec3::new(-0.28, 1.08, 0.79);
 pub const PREP_TARGET: Vec3 = Vec3::new(-0.20, 0., 0.012);
@@ -100,6 +99,7 @@ pub const OBSTACLES: &[(f32, f32, f32, f32)] = &[
     (LEFT - 0.05, 0., 0.05, 3.),
     (RIGHT + 0.05, 0., 0.05, 3.),
     (PREP.top.x, PREP.top.z, PREP.half.x, PREP.half.y),
+    (-2.01,1.04,0.36,0.29), // storage box below drawer travel
     (CART.x, CART.z, 0.44, 0.24),
     (STAND.x, STAND.z, 0.31, 0.30),
 ];

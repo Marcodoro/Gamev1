@@ -697,14 +697,15 @@ pub(super) fn prepare(
     kit: Res<patient::Kit>, fx: Res<super::fx::Kit>, mut hub: ResMut<super::clinic_hub::ClinicState>,
     mut meshes: ResMut<Assets<Mesh>>, table: Res<TablePlacement>, old: Query<Entity, With<PatientRoot>>,
     window: Single<&Window>, mouse: Res<ButtonInput<MouseButton>>,
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<KeyCode>>, view:Option<Res<super::clinic_fps::LocalView>>,
 ) {
     if rig.room == Room3d::Office { return; }
+    let walking=rig.room==Room3d::ClinicHub;
     let next = window.focused && mouse.just_pressed(MouseButton::Left)
         && ui::button_at(&window, &rig, &work.case) == Some(ui::Button::Next);
     let cycle=window.focused && keys.just_pressed(KeyCode::F6) && !work.case.exam.submitted;
     let next = next || cycle || (cfg!(debug_assertions) && window.focused && !work.case.exam.submitted && keys.just_pressed(KeyCode::KeyN));
-    if next {
+    if next && !walking && !view.is_some_and(|v|v.gliding()) {
         let signed = work.case.record.receipt.is_some();
         let previous = work.case.record.seed;
         let mut seed = next_seed(previous);

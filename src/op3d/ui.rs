@@ -114,6 +114,7 @@ pub(super) struct TitleStack;
 
 pub(super) fn menu(
     rig: Res<Rig>, mode: Res<super::Mode>, clinic: Res<Clinic>, warm: Res<super::Warmup>, level: Res<super::fx::GoreLevel>,
+    transition:Option<Res<super::clinic_fps::LocalView>>,
     mut layers: Query<(&Layer, &mut Node,Has<TitleStack>)>,
     mut rows: Query<(&MenuRow, &mut Text, &mut Node), Without<Layer>>,
 ) {
@@ -122,7 +123,7 @@ pub(super) fn menu(
         if stack && open && node.height != px(stack_height(mode.menu)) {
             node.height = px(stack_height(mode.menu));
         }
-        let display = if layer.menu == open && (open || rig.room!=Room3d::ClinicHub) { Display::Flex } else { Display::None };
+        let display = if layer.menu == open && (open || rig.room!=Room3d::ClinicHub && !transition.as_ref().is_some_and(|v|v.gliding())) { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
     }
     if !open { return; }
@@ -180,8 +181,7 @@ impl Button {
         match self {
             Self::Back => true,
             Self::Overview => rig.zoomed(),
-            Self::Office => rig.room != Room3d::Office && !rig.zoomed(),
-            Self::Exam => rig.room == Room3d::Op && !rig.zoomed(),
+            Self::Office | Self::Exam => false, // Physical doors take over navigation.
             Self::Next => done && !case.exam.submitted && rig.room != Room3d::Office && rig.locked(),
             Self::Shirt | Self::Spot => !done && rig.room==Room3d::Exam && rig.station==Station::Patient
                 && !rig.expanded && (self==Self::Shirt || case.visible() && !case.spotted && !case.exam.submitted),
@@ -268,6 +268,7 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
     )).id();
     super::clinic_hub::day_overview::spawn(commands,backdrop);
     super::clinic_fps::hud(commands,backdrop);
+    super::terminal::spawn(commands,backdrop);
     super::dev::spawn(commands,backdrop);
     let stack = commands.spawn((
         ChildOf(backdrop), TitleStack, Layer { menu: true },
@@ -728,7 +729,7 @@ pub(super) fn clipboard(
                 format!("{opening}\n{clue}")
             }
             Entry::Send => if blocker.is_some() { "SEND TO OP LOCKED" }
-                else if locked { "RETURN TO OP" } else { "SEND TO OP" }.to_owned(),
+                else if locked { "WALK TO OP" } else { "REFER TO OP" }.to_owned(),
         };
         if text.0 != value { text.0 = value; }
     }
