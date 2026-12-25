@@ -1,6 +1,9 @@
 //! Close-up contact is solved in millimetres on the moving SeamRoot tangent.
 //! The camera removes the site's curvature on input and fx adds it back on output.
-use super::{cases::AortaSpec, tools::ScalpelSpec};
+use super::{
+    cases::{HazardId, SurgicalHazardSpec},
+    tools::ToolSpec,
+};
 use bevy::math::{Vec2, Vec3, Vec3Swizzles};
 use bevy_rapier3d::rapier::{parry::query, prelude::*};
 
@@ -18,7 +21,7 @@ fn at(p: Vec2, y: f32) -> Vec3 {
 
 pub(super) struct StrokeHit {
     pub end: Vec2,
-    pub nick: Option<Vec2>,
+    pub contact: Option<(HazardId, Vec2)>,
 }
 
 // Bound the query to the indexed pair. The eye sensor includes a small pick
@@ -37,11 +40,11 @@ pub(super) fn eye_contact(tip: Vec2, eye: Vec2, pitch: f32) -> bool {
 pub(super) struct Field {
     world: PhysicsWorld,
     tip: RigidBodyHandle,
-    vessel: Option<ColliderHandle>,
+    sensors: Vec<(HazardId, ColliderHandle)>,
 }
 
 impl Field {
-    pub fn new(vessel: Option<AortaSpec>) -> Box<Self> {
+    pub fn new(hazards: &[SurgicalHazardSpec]) -> Box<Self> {
         // Separate solver so the whole desk is never advanced twice for one input.
         let mut world = PhysicsWorld {
             gravity: Vec3::ZERO,
@@ -58,17 +61,25 @@ impl Field {
                 ColliderBuilder::ball(NEEDLE_MM).mass(TIP_KG).sensor(true),
             )
             .0;
-        let vessel = vessel.map(|s| {
-            world.insert_collider(
-                ColliderBuilder::capsule_x(s.half_length * MM, s.radius * MM)
-                    .translation(s.center * MM)
-                    .sensor(true),
-                None,
-            )
-        });
+        let sensors = hazards
+            .iter()
+            .map(|s| {
+                let handle = world.insert_collider(
+                    ColliderBuilder::capsule_x(s.half_length * MM, s.radius * MM)
+                        .translation(s.center * MM)
+                        .sensor(true),
+                    None,
+                );
+                (s.id, handle)
+            })
+            .collect();
         // Build mass properties and prime the solver's buffers on admission.
         world.step();
-        Box::new(Self { world, tip, vessel })
+        Box::new(Self {
+            world,
+            tip,
+            sensors,
+        })
     }
 
     // A force-limited grip. Drive the tip body, then read the result of the
@@ -97,31 +108,27 @@ impl Field {
             / MM
     }
 
-    pub fn sweep(
-        &mut self,
-        spec: ScalpelSpec,
-        start: Vec2,
-        goal: Vec2,
-        dt: f32,
-    ) -> Option<StrokeHit> {
+    pub fn sweep(&mut self, spec: ToolSpec, start: Vec2, goal: Vec2, dt: f32) -> Option<StrokeHit> {
         if start.distance_squared(goal) < 1e-10 {
             return None;
         }
         let velocity = start.distance(goal) / dt.max(1. / 240.);
         let load = ((velocity * spec.cut_speed - RECKLESS_SPEED) / RECKLESS_SPEED).clamp(0., 1.);
-        let depth = spec.depth + EXTRA_REACH * load;
+        let depth = spec.cut_depth + EXTRA_REACH * load;
         let from = at(start, -depth);
         let to = self.drive(from, at(goal, -depth), dt, DRIVE_LIMIT * spec.cut_speed);
         let mut hit = StrokeHit {
             end: to.xz() / MM,
-            nick: None,
+            contact: None,
         };
-        if let Some(handle) = self.vessel {
+        let mut nearest = 1.;
+        let mut struck = None;
+        for (i, &(id, handle)) in self.sensors.iter().enumerate() {
             let vessel = &self.world.colliders[handle];
             let cast = query::cast_shapes(
                 &Pose::from_translation(from),
                 to - from,
-                &Ball::new(spec.radius * MM),
+                &Ball::new(spec.cut_width * 0.5 * MM),
                 vessel.position(),
                 Vec3::ZERO,
                 vessel.shape(),
@@ -130,20 +137,23 @@ impl Field {
                     ..Default::default()
                 },
             );
-            if let Ok(Some(contact)) = cast {
-                let p = from.lerp(to, contact.time_of_impact.clamp(0., 1.));
-                // The repair protects this conduit for the rest of the operation.
-                self.vessel = None;
+            if let Ok(Some(contact)) = cast
+                && contact.time_of_impact <= nearest
+            {
+                nearest = contact.time_of_impact.max(0.);
+                let p = from.lerp(to, nearest);
+                let surface = vessel
+                    .shape()
+                    .project_point(vessel.position(), p, false)
+                    .point;
                 hit.end = p.xz() / MM;
-                hit.nick = Some(
-                    vessel
-                        .shape()
-                        .project_point(vessel.position(), p, false)
-                        .point
-                        .xz()
-                        / MM,
-                );
+                hit.contact = Some((id, surface.xz() / MM));
+                struck = Some(i);
             }
+        }
+        // Only this sensor is protected by the repair. Others remain live.
+        if let Some(index) = struck {
+            self.sensors.swap_remove(index);
         }
         Some(hit)
     }
@@ -160,7 +170,7 @@ mod tests {
 
     #[test]
     fn tip_reaches_opposite_eye_and_handles_a_full_sweep() {
-        let mut field = Field::new(Some(AORTA));
+        let mut field = Field::new(&[AORTA]);
         let eye = vec2(0.014, 0.013);
         let tip = field.needle(Some(-eye), eye, 0.01);
         let goal = vec2(0.038, 0.);
@@ -170,7 +180,7 @@ mod tests {
             "tip {tip:?} eye {eye:?} end {:?} goal {goal:?}",
             hit.end
         );
-        assert!(hit.nick.is_none());
+        assert!(hit.contact.is_none());
         assert!(field.sweep(CHEAP, eye, eye, 0.016).is_none());
     }
 
@@ -179,12 +189,12 @@ mod tests {
         let start = vec2(-0.02, AORTA.center.z);
         let goal = vec2(0.02, AORTA.center.z);
         for spec in [PRECISION, CHEAP] {
-            let mut field = Field::new(Some(AORTA));
+            let mut field = Field::new(&[AORTA]);
             let hit = field.sweep(spec, start, goal, 0.05).unwrap();
-            assert!(hit.nick.is_some(), "swept to {:?}", hit.end);
+            assert!(hit.contact.is_some(), "swept to {:?}", hit.end);
             assert!(hit.end.x < 0.);
         }
-        let mut field = Field::new(Some(AORTA));
+        let mut field = Field::new(&[AORTA]);
         for n in 0..10 {
             let from = start.lerp(goal, n as f32 / 10.);
             let to = start.lerp(goal, (n + 1) as f32 / 10.);
@@ -192,7 +202,7 @@ mod tests {
                 field
                     .sweep(PRECISION, from, to, 0.02)
                     .unwrap()
-                    .nick
+                    .contact
                     .is_none()
             );
         }

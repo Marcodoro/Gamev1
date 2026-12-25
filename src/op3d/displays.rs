@@ -7,6 +7,11 @@ use Kind::*;
 use TreatmentZone::*;
 
 const FILM_SIZE: (u32,u32) = (160,120);
+const FILM_HALF: Vec2 = Vec2::new(70., 34.);
+
+pub(super) fn film_point(a: &super::cases::CaseAnatomySpec, p: Vec2) -> Vec2 {
+    vec2(10., 25.) + a.normalized(p) * FILM_HALF * 2.
+}
 const EXAM_SIZE: (u32,u32) = (224,168);
 const CART_SIZE: (u32,u32) = (160,50); // One live face spans both monitor mounts.
 const SAMPLE_HZ: f64 = 10.;
@@ -343,7 +348,37 @@ impl Canvas<'_> {
         }
     }
 
-    fn film(&mut self, film: Film, distant: bool,site:Option<super::seam::SiteAnchor>) {
+    fn planning_film(&mut self, a: &super::cases::CaseAnatomySpec) {
+        let project = |p: Vec2| {
+            let at = film_point(a, p);
+            (at.x.round() as i32, at.y.round() as i32)
+        };
+        self.rect(10,25,140,68,TISSUE);
+        self.outline(10,25,140,68,CORE);
+        for (i,&mark) in a.landmarks.iter().enumerate() {
+            self.disk(project(mark), 3, CORE);
+            self.disk(project(mark), 1 + (i & 1) as i32, CORTEX);
+        }
+        let px = FILM_HALF.x / a.half.x;
+        for h in &a.hazards {
+            let ends = [-h.half_length,h.half_length].map(|x| project(h.center.xz() + Vec2::X * x));
+            let radius = (h.radius * px).round() as i32;
+            self.stroke(ends[0],ends[1],radius,CORE);
+            self.stroke(ends[0],ends[1],(radius - 1).max(1),PALE);
+            self.line(ends[0],ends[1],TEAL);
+        }
+        let center = project(a.target_zone.center);
+        let radius = (a.target_zone.radius * px).round() as i32;
+        self.disk(center, radius, HOT);
+        self.disk(center, (radius-2).max(1), FILM);
+        self.disk(center, 1, CHALK);
+        self.ink_label("O TARGET",43,101,HOT);
+        if let Some(h) = a.hazards.first() {
+            self.ink_label(h.label,114,101,PALE);
+        }
+    }
+
+    fn film(&mut self, film: Film, distant: bool,site:Option<&super::cases::CaseAnatomySpec>) {
         self.rect(0,0,160,120,FILM);
         self.rect(3,3,154,114,[19,32,38,255]);
         self.outline(3,3,154,114,DIM);
@@ -366,12 +401,16 @@ impl Canvas<'_> {
                     Align => "OFFSET", Seam => "SEAM", Object => "OBJECT", Heat => "HEAT",
                 },
             };
-            self.label(tag,131,8);
+            self.ink_label(tag,131,8, if affected.is_some() {HOT} else {CHALK});
         }
         self.rect(7,19,146,1,DIM);
         for x in [9,150] { self.disk((x,110),2,CORE); }
+        if affected.is_some() && let Some(a) = site {
+            self.planning_film(a);
+            return;
+        }
         let offset = if affected==Some(Align) { 5 } else { 0 };
-        let (x,y) = match film.zone {
+        match film.zone {
             Forearm => {
                 self.stroke((26,82),(94,61),19,TISSUE);
                 self.stroke((94,61),(120,53),17,TISSUE);
@@ -393,7 +432,6 @@ impl Canvas<'_> {
                     self.bone((19,76),(51,66),4);
                     self.bone((59,63-offset),(87,55),4);
                 }
-                (55,64)
             }
             Shoulder => {
                 self.stroke((42,53),(97,53),26,TISSUE);
@@ -412,7 +450,6 @@ impl Canvas<'_> {
                 self.bone((102+offset,62),(123,100),6);
                 self.disk((98+offset,55),11,CORTEX);
                 self.disk((98+offset,55),9,CORE);
-                (89,55)
             }
             Torso => {
                 self.stroke((65,66),(95,66),39,TISSUE);
@@ -435,37 +472,9 @@ impl Canvas<'_> {
                         }
                     }
                 }
-                (118,66)
             }
         };
-        if let Some(action) = affected {
-            // Use the physical seat and local axis for both film sizes.
-            let (delta,angle)=site.map_or((Vec2::ZERO,0.),|s|(s.seat,s.angle));
-            let x=x+(delta.x*240.).round() as i32;
-            let y=y+(delta.y*560.).round() as i32;
-            let r = if distant { 16 } else { 12 };
-            let thick = if distant { 4 } else { 2 };
-            for side in [-1,1] {
-                for edge in [-1,1] {
-                    let u = x+side*r;
-                    let v = y+edge*r;
-                    self.rect(if side==1 { u-6 } else { u }, v, 6+thick, thick,HOT);
-                    self.rect(u,if edge==1 { v-6 } else { v },thick,6+thick,HOT);
-                }
-                self.rect(x+side*18-3,y,7,1,CORE);
-                self.rect(x,y+side*18-3,1,7,CORE);
-            }
-            match action {
-                Heat => { self.disk((x,y),4,HOT); self.disk((x,y),2,CORE); }
-                Seam => for i in -2..=2 {self.rect(x+i*4,y-2,2,6,HOT);},
-                Object => {
-                    let rise=(angle.sin()*9.).round() as i32;
-                    self.stroke((x-8,y+rise),(x+8,y-rise),2,HOT);
-                    self.disk((x-7,y+rise),3,HOT);
-                }
-                Align => self.line((x-2,y+1),(x+2,y-3),HOT),
-            }
-        }
+
     }
 
 }
@@ -517,7 +526,7 @@ mod tests {
             clues.insert((case.record.true_kind as usize,case.record.true_zone as usize));
         }
         let expected: std::collections::BTreeSet<_>=super::super::cases::REGISTRY.iter()
-            .filter(|d| d.weight>0 && !d.plan_template.is_empty())
+            .filter(|d| d.weight>0 && !d.steps.is_empty())
             .flat_map(|d|d.site().regions.iter().map(|z|(d.id as usize,*z as usize))).collect();
         assert_eq!(clues,expected);
         assert!(rows.len()>500);
@@ -678,7 +687,8 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clin
             Hud|Wave => chart && exam,
             Wide|WideWave => chart && !exam,
             Strip => active && !case.done() && patient,
-            Scan => active && patient && case.scan_result,
+            Scan => active && patient && case.show_film()
+                || exam && chart && case.exam.vitals.scanned().is_some(),
             Report => active && case.done(),
             Tray => matches!(rig.station,Station::PrepTable|Station::Tray),
         };
@@ -718,7 +728,12 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clin
                 let ink=if active && p.noisy() {HOT} else {last.map_or(PALE,reading_ink)};
                 canvas.trace(&case.rhythm,ink);
             }
-            Xray|Scan => canvas.film(f.film,f.distant,Some(case.plan.closure.site)),
+            Xray|Scan => {
+                let film = if !exam && p.cutting() && p.located {
+                    Film { zone: case.zone(), finding: Finding::Affected(case.record.true_kind) }
+                } else { f.film };
+                canvas.film(film,f.distant,Some(&p.spec.anatomy));
+            }
             Signal if !f.distant => canvas.rect(0,0,160,50,DARK),
             Signal => canvas.cart(case,f),
             Strip => canvas.strip(&work),
@@ -753,7 +768,7 @@ impl Canvas<'_> {
         self.ink_label("STEP",48,4,PALE);
         self.number((p.index+1) as i32,22,15);
         self.label("/",26,15);
-        self.number(p.steps.len() as i32,36,15);
+        self.number(p.spec.steps.len() as i32,36,15);
         use super::procedure::Phase;
         self.label(match step.phase {Phase::Prep=>"PREP",Phase::Core=>"CORE",Phase::Close=>"CLOSE",Phase::Recovery=>"RECOVERY"},62,15);
         let fill = if p.stitching() { (p.stitches().progress()*100.).round() as usize }
@@ -769,9 +784,9 @@ impl Canvas<'_> {
         if step.kind==Verify {
             self.button(SITE,caption(&mut buf,format_args!("SITE   {}   >",c.scan.label())),false);
             self.button(PRIMARY,if c.def.scheduled { "CHECK CHART" } else if c.site_known() && c.scan==c.zone() { "CONFIRM SITE" } else { "X-RAY AND VERIFY" },false);
-        } else if p.bleeding_active {
+        } else if p.interrupted() {
             let sutures = p.stitches();
-            self.ink_label(caption(&mut buf,format_args!("AORTA NICK   {}/{}",
+            self.ink_label(caption(&mut buf,format_args!("{} NICK   {}/{}",step.label,
                 sutures.count(), sutures.site.profile.pairs)),168,10,HOT);
             self.label(caption(&mut buf,format_args!("BLEED {}S  STABLE {}%",
                 p.grace_left().ceil() as i32, p.stability.round() as i32)),168,29);
@@ -786,24 +801,24 @@ impl Canvas<'_> {
             use super::tools::{CHEAP, PRECISION};
             let cut = &p.incision;
             if cut.drawing() {
-                self.label("DRAW YOUR MARK",168,10);
-                self.ink_label(if cut.hint { "START ON THE FIELD" } else { "COVER BOTH ENDS" },168,29,PALE);
-                self.label("MARKER",312,10);
+                self.label(if cut.mark >= 0.99 { "LIFT TO SET" } else { "MARK SKIN" },168,10);
+                self.button(AUX, if c.film_hidden { "X  SHOW X-RAY" } else { "X  HIDE X-RAY" }, false);
             } else {
-                self.button(SITE,caption(&mut buf,format_args!("CHEAP ${}  /  DEEP", CHEAP.cost)),true);
-                if p.proper_scalpel_charged {
-                    self.button(AUX,"PROPER  /  PAID",false);
+                let mark = |id| if p.blade_selected && p.blade.tool == id { "> " } else { "" };
+                self.button(SITE,caption(&mut buf,format_args!("{}RUSTY ${}  /  DEEP",mark(CHEAP.tool),CHEAP.use_cost)),true);
+                if p.summary.price(PRECISION) == 0 {
+                    self.button(AUX,caption(&mut buf,format_args!("{}PROPER  /  PAID",mark(PRECISION.tool))),false);
                 } else {
-                    self.button(AUX,caption(&mut buf,format_args!("PROPER ${}  /  FINE", PRECISION.cost)),false);
+                    self.button(AUX,caption(&mut buf,format_args!("{}PROPER ${}  /  FINE",mark(PRECISION.tool),PRECISION.use_cost)),false);
                 }
-                let tool = if p.insufficient { "LOW CASH" } else if !p.blade_selected { "PICK A SCALPEL" }
-                    else if cut.hint { "START ON FIELD" } else { p.blade.id.name() };
-                self.label(tool,312,10);
             }
-            if cut.drawing() || p.blade_selected && !p.insufficient {
-                self.ink_label(caption(&mut buf,format_args!("TRACE  {}%",(cut.front()*100.).round() as i32)),312,29,PALE);
+            if cut.mark > 0. && cut.progress == 0. {
+                self.button(PRIMARY,"CLEAR MARK",false);
+            } else if cut.drawing() {
+                self.ink_label(if cut.hint { "START ON SKIN" } else { "PEN READY" },312,20,PALE);
             } else {
-                self.ink_label("USE BUTTONS OR TRAY",312,29,PALE);
+                self.label(p.blade.display_name,312,10);
+                self.ink_label(if cut.dragging { "CUTTING" } else { "EXTEND CUT" },312,29,PALE);
             }
         } else if p.suturing() {
             let s=&p.closure;
@@ -880,7 +895,7 @@ impl Canvas<'_> {
         for (group,tier) in [ToolTier::Proper,ToolTier::Cheap].into_iter().enumerate() {
             let y = 8+group as i32*88;
             let cheap = tier==ToolTier::Cheap;
-            self.ink_label(if !exam && !cheap && work.case.plan.shortcuts.dirty_count()>0 {
+            self.ink_label(if !exam && !cheap && work.case.plan.summary.shortcuts.dirty_count()>0 {
                 "! UNWASHED IN DRAWER"
             } else if !cheap { "STERILE TRAY" } else if work.drawer.open {
                 "! CHEAP DRAWER" } else { "LEFT HANDLE / CHEAP" },70,y,if cheap {HOT} else {PALE});
@@ -890,7 +905,7 @@ impl Canvas<'_> {
                 let top = y+16+i as i32*16;
                 if work.hover_tool.is_some_and(|(t,_)| t==id) { self.rect(4,top-3,132,13,TEAL); }
                 let out = work.bench(room).outstanding().any(|o|o==id);
-                let dirty = !exam && work.case.plan.shortcuts.dirty(id);
+                let dirty = !exam && work.case.plan.summary.shortcuts.dirty(id);
                 self.ink_label(id.name(),64,top,if out || dirty {HOT} else {CHALK});
                 if dirty || out { self.ink_label("!",128,top,HOT); }
             }
@@ -935,12 +950,12 @@ impl Canvas<'_> {
                 self.label(&value,316,y);
             }
         } else { self.label("NO PROCEDURE",228,84); }
-        let aorta = bill.shortcuts.aorta_note();
+        let complication = bill.lines.complication;
         if let Some(result) = bill.shortcuts.closure.filter(|r| r.early()) {
             let mut line = [0;48];
-            self.ink_label(caption(&mut line,format_args!("{result}")),if aorta.is_some() { 94 } else { 180 },130,HOT);
+            self.ink_label(caption(&mut line,format_args!("{result}")),if complication.is_some() { 94 } else { 180 },130,HOT);
         }
-        if let Some(note) = aorta {
+        if let Some(note) = complication {
             self.ink_label(note,if bill.shortcuts.early() { 266 } else { 180 },130,HOT);
         }
         self.rect(16,140,328,1,DIM);
@@ -951,15 +966,14 @@ impl Canvas<'_> {
         }
         if !c.placebo() {
             let notes=bill.shortcuts;
-            if notes.dirty_count()>0 || notes.office_prep || notes.dull_blade || p.proper_scalpel_charged {
-                let mut line=[0;48];
+            let lines = bill.lines;
+            let mut line = [0;48];
+            if lines.trauma > 0 || lines.mistakes > 0 {
+                self.ink_label(caption(&mut line,format_args!("{} SLIPS   SCENIC ROUTE -{}   BLADE -${}",
+                    lines.mistakes, lines.trauma, lines.fees)),180,201,HOT);
+            } else if notes.dirty_count()>0 || notes.office_prep || lines.fees>0 {
                 let prep=if notes.office_prep {"OFFICE PREP   "} else {""};
-                let blade=if notes.dull_blade {"CHEAP   "} else {""};
-                let mut fee_buf=[0;48];
-                let fee=if p.proper_scalpel_charged {
-                    caption(&mut fee_buf,format_args!("PROPER -${}   ",p.blade_fee()))
-                } else {""};
-                self.ink_label(caption(&mut line,format_args!("{prep}{blade}{fee}UNWASHED {}",notes.dirty_count())),180,201,HOT);
+                self.ink_label(caption(&mut line,format_args!("{prep}BLADE -${}   UNWASHED {}",lines.fees,notes.dirty_count())),180,201,PALE);
             }
             self.label(&format!("{} MISTAKES    {} S DELAY    PEAK LOSS {}%    {}",
                 p.errors,p.delay as i32,p.loss.peak.round(),if p.flagged { "LATE RETURN" } else { "TOOLS IN" }),180,186);

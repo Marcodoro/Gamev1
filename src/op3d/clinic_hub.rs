@@ -5,33 +5,49 @@ use super::{
 };
 use bevy::{prelude::*, ui::DeprecatedInteraction as Interaction};
 use std::fmt::Write;
-use super::{chart, procedure::ProcedurePlan};
+use super::{chart, procedure::{ComplicationState, ProcedureSummary}};
 
 const PATCH_DEDUCTION: i32 = 6;
 const PATCH_SUSPICION: i32 = 1;
 const ABORT_SUSPICION: i32 = 8;
 
-// Pure quote shared by preview, signed report and hub. The guarded Case::settle
-// posts the reservation as supplies exactly once, never as a second purchase.
-pub(super) fn score_operation(mut bill: chart::Invoice, plan: &ProcedurePlan) -> chart::Invoice {
-    let notes = plan.shortcuts;
+const TRAUMA_MAX: i32 = 12;
+const TRAUMA_PER_RISK: i32 = 3;
+
+// SCALABILITY: one pure settlement calculation serves both previews and the
+// guarded signed invoice. Apply Step 2 character modifiers here. Post the day
+// ledger and Step 3 walk-in/economy effects at ClinicState::settle, after the
+// receipt guard succeeds. Field systems never write to the clinic.
+pub(super) fn resolve_procedure_outcome(mut bill: chart::Invoice, summary: &ProcedureSummary) -> chart::Invoice {
+    let notes = summary.shortcuts;
     bill.shortcuts = notes;
     if let Some(result) = notes.closure.filter(|r| r.early()) {
         bill.payout = (bill.payout - chart::EARLY_CLOSE_DEDUCTION).max(0);
         bill.risk += result.shortcut_suspicion;
     }
-    if notes.aorta_nicked {
-        if notes.aorta_repaired {
-            bill.payout = (bill.payout - PATCH_DEDUCTION).max(0);
-            bill.risk += PATCH_SUSPICION;
-        } else {
-            bill.payout = 0;
-            bill.risk += ABORT_SUSPICION;
-            bill.complaint = true;
+    for record in &summary.complications {
+        match (record.hazard.kind, record.state) {
+            (cases::HazardKind::MajorVessel { .. }, ComplicationState::Repaired) => {
+                bill.payout = (bill.payout - PATCH_DEDUCTION).max(0);
+                bill.risk += PATCH_SUSPICION;
+                bill.lines.complication = Some(record.hazard.patched_note);
+            }
+            (_, ComplicationState::Aborted) => {
+                bill.payout = 0;
+                bill.risk += ABORT_SUSPICION;
+                bill.complaint = true;
+                bill.lines.complication = Some(record.hazard.aborted_note);
+            }
+            (_, ComplicationState::Active) => {}
         }
     }
-    bill.supplies = (bill.supplies - chart::DRAWER_SAVING * notes.dirty_count()).max(0)
-        + plan.blade_fee();
+    let trauma = (summary.cut.trauma.round() as i32).clamp(0, TRAUMA_MAX);
+    bill.lines.trauma = trauma;
+    bill.lines.fees = summary.fees;
+    bill.lines.mistakes = summary.cut.mistakes;
+    bill.payout = (bill.payout - trauma).max(0);
+    bill.risk += (trauma + TRAUMA_PER_RISK - 1) / TRAUMA_PER_RISK;
+    bill.supplies = (bill.supplies - chart::DRAWER_SAVING * notes.dirty_count()).max(0) + summary.fees;
     bill.risk += chart::DRAWER_SUSPICION * notes.dirty_count()
         + chart::OFFICE_PREP_SUSPICION * i32::from(notes.office_prep);
     bill
@@ -168,27 +184,6 @@ impl Default for ClinicState {
 }
 
 impl ClinicState {
-    // Spendable cash changes on contact. Practice and abandoned attempts never
-    // write to the saved Career. A signed invoice reconciles the reservation.
-    pub fn access(&mut self, plan: &mut ProcedurePlan, point: Option<Vec2>, press: bool, down: bool, dt: f32) {
-        if !plan.cutting() || plan.bleeding_active { return; }
-        let cost = plan.blade.cost;
-        let unpaid = cost > 0 && !plan.proper_scalpel_charged;
-        if !plan.incision.drawing() {
-            if !plan.blade_selected { return; }
-            plan.insufficient = unpaid && self.cash < cost;
-            if plan.insufficient {
-                plan.incision.cancel();
-                return;
-            }
-        }
-        let before = plan.incision.progress;
-        plan.access(point, press, down, dt);
-        if unpaid && (plan.incision.progress > before || plan.bleeding_active) {
-            self.cash -= cost;
-            plan.proper_scalpel_charged = true;
-        }
-    }
 
     pub fn settle(&mut self, work: &mut Workspace, game: &mut Game) {
         if work.case.record.receipt.is_some() { return; }
@@ -258,7 +253,7 @@ impl ClinicState {
             self.cases_completed += 1;
             self.report(if work.case.plan.aborted() { "ABORTED   " } else { "CASE COMPLETE   " });
             let _ = write!(self.notice, "{:+} EUR", bill.net() - work.case.record.purchases);
-            if let Some(note) = bill.shortcuts.aorta_note() {
+            if let Some(note) = bill.lines.complication {
                 let _ = write!(self.notice, "   /   {note}");
             }
             if let Some(result) = bill.shortcuts.closure.filter(|r| r.early()) {
@@ -279,9 +274,9 @@ impl ClinicState {
             Self::load(work, self.next().unwrap());
         } else if work.case.record.receipt.is_none() && {
             let plan = &work.case.plan;
-            plan.blade_selected || plan.proper_scalpel_charged || plan.shortcuts.aorta_nicked
+            plan.blade_selected || plan.summary.fees > 0 || !plan.summary.complications.is_empty()
                 || plan.incision.mark > 0. || plan.closure.count() > 0 || plan.closure.armed
-                || plan.shortcuts.closure.is_some()
+                || plan.summary.shortcuts.closure.is_some()
         } {
             work.bench.clear_patient();
             work.drawer.close();
@@ -1068,11 +1063,11 @@ mod tests {
             assert_eq!(hub.suspicion, before.heat + signed.risk);
             assert_eq!(hub.cases_completed, 1);
             assert_eq!(hub.notice.contains("optimistic"), early);
-            assert_eq!(work.case.plan.shortcuts, Default::default());
+            assert_eq!(work.case.plan.summary.shortcuts, Default::default());
             hub.visit(Target::Next, &mut work);
             assert_eq!(work.case.plan.closure.count(), 0);
             assert!(work.case.record.receipt.is_none());
-            assert_eq!(work.case.plan.shortcuts, Default::default());
+            assert_eq!(work.case.plan.summary.shortcuts, Default::default());
         }
     }
 

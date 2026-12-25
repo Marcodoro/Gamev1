@@ -164,6 +164,7 @@ struct Field {
     tone: u32,
     action: Action,
     revision: u32,
+    marks: u32,
     seed: u64,
     finish: u8,
     dressing:bool,
@@ -208,11 +209,12 @@ mod contact_tests {
         case.plan.finish();
         let mut paint = Transfer::default();
         paint.update(&case, true);
-        let mut mesh = geometry::ribbon(false);
+        let mut mesh = geometry::ribbon();
         for pass in 0..2 {
             for j in 0..=48 {
                 let x = 0.038 * (1. - j as f32 / 24.);
-                let offset = if pass == 0 { 0. } else { 0.007 + (x * 120.).sin() * 0.004 };
+                let target = case.plan.spec.anatomy.target_zone.center;
+                let offset = if pass == 0 { -0.012 } else { target.y + ((x - target.x) * 120.).sin() * 0.002 };
                 case.plan.access(Some(vec2(x, offset)), j == 0, true, 0.016);
                 case.plan.tick(0.016, None, 0, &mut Vec::new());
                 if pass == 0 {
@@ -225,15 +227,15 @@ mod contact_tests {
             assert_eq!(paint.map.iter().all(|v| *v == 0), pass == 0);
         }
         let p = &mut case.plan;
-        assert!(p.incision.deviation > 0.2 && p.delay > 0. && p.incision.complete());
-        assert!(p.incision.path.sample(0.5) > 0.006);
+        assert!(p.summary.cut.deviation() > 0.2 && p.delay > 0. && p.incision.complete());
+        assert!((p.incision.path.sample(0.5) - p.incision.path.sample(0.8)).abs() > 0.0001);
         for _ in 0..210 {
             p.tick(0.016, None, 0, &mut Vec::new());
         }
         paint.update(&case, true);
         assert!(paint.fabric.iter().enumerate().any(|(i, a)| *a > 0 && (i as i32 / WIDTH - 40).abs() > 21));
         let p = &mut case.plan;
-        geometry::fit_ribbon(&mut mesh,&p.closure,&p.incision,false,false);
+        geometry::fit_ribbon(&mut mesh,&p.closure,&p.incision,false);
         let vertices=mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
         assert!(vertices.iter().all(|v|v[1]-p.closure.site.height(vec2(v[0],v[2]))<=geometry::RIM_Y+0.00001));
         assert!(p.accessed);
@@ -259,6 +261,7 @@ struct WetFrame {
     soak: u8,
     contact: bool,
     landed: u64,
+    intensity: u16,
     enabled: bool,
 }
 struct Transfer {
@@ -293,6 +296,7 @@ impl Transfer {
         let key = WetFrame {
             seed: case.record.seed,
             contact: loss.trace_end > 0.,
+            intensity: (loss.visual_amount * 100.).round() as u16,
             landed: loss
                 .drops
                 .iter()
@@ -316,6 +320,9 @@ impl Transfer {
             self.fabric.fill(0);
             self.cotton.fill(0);
         }
+        // Keep absorbed pigment across slider changes, then re-tint the
+        // existing masks without advancing the simulation or respawning drops.
+        self.changed |= self.last.is_some_and(|old| old.intensity != key.intensity);
         self.last = Some(key);
         self.map.fill(0);
         let site = p.closure.site;
@@ -366,7 +373,7 @@ impl Transfer {
             // Front advances down the crown. Each neighbouring stamp overlaps
             // the last so a stain can only reach the binding from the field.
             let fringe = loss.channel(i);
-            let reach = t.sqrt() * (0.005 + fringe * (0.04 + cut.deviation * 0.008));
+            let reach = t.sqrt() * (0.005 + fringe * (0.04 + p.summary.cut.deviation() * 0.008));
             for k in 0..=(reach * 1000.) as usize {
                 let d = k as f32 * 0.001;
                 let wave = (noise * 190. + d * 242.).sin();
@@ -396,6 +403,8 @@ impl Transfer {
     }
     fn textile(&self, data: &mut [u8], cotton: bool) {
         let key = self.last.unwrap();
+        let gain = (key.intensity as f32 * 0.01).sqrt();
+        let scale = |v: u8| (v as f32 * gain) as u8;
         for (n, texel) in data.chunks_exact_mut(4).enumerate() {
             let (x, y) = self::texel(n);
             let i = y * WIDTH as usize + x;
@@ -414,9 +423,9 @@ impl Transfer {
                 let uv = vec2(x as f32 / WIDTH as f32 - centre, y as f32 / HEIGHT as f32 - 0.53);
                 let distance = (uv * vec2(2.4, 0.6)).length();
                 let a = (((key.soak as f32 * 0.01).sqrt() * 0.72 - distance) * 425.).clamp(0., 187.) as u8;
-                tint(texel, a.max(self.cotton[i]), [134, 58, 51]);
+                tint(texel, scale(a.max(self.cotton[i])), [134, 58, 51]);
             } else {
-                tint(texel, self.fabric[i], [141, 49, 42]);
+                tint(texel, scale(self.fabric[i]), [141, 49, 42]);
             }
         }
     }
@@ -436,8 +445,8 @@ impl SurfaceStainCanvas {
             let old=self.key.filter(|k| k.seed==case.record.seed).map_or(0,|k| k.finish);
             old.saturating_add((dt*1150.).ceil() as u8)
         } else {0};
-        let key = Some(Field { tone, action:p.current().kind, revision:p.wash.revision,
-            seed:case.record.seed,finish,dressing:p.dressing,partial:p.shortcuts.early() });
+        let key = Some(Field { tone, action:p.current().kind, revision:p.wash.revision, marks:p.incision.revision,
+            seed:case.record.seed,finish,dressing:p.dressing,partial:p.summary.shortcuts.early() });
         if self.key!=key {
             self.key=key;
             self.dirty=true;
@@ -513,12 +522,28 @@ pub(super) fn upload(
     }
     let Some(mut image) = images.get_mut(&kit.image) else { return };
     let Some(data) = image.data.as_deref_mut() else { return };
+    let p = &work.case.plan;
+    let a = &p.spec.anatomy;
+    let projection = Vec2::from_angle(a.anchor.angle);
+    let showing_plan = p.cutting();
+    let gain = p.loss.visual_amount.sqrt();
     for (n, pixel) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = texel(n);
         let i = y * WIDTH as usize + x;
         *pixel = canvas.pixel(&work.case.plan.wash, x as i32, y as i32);
         if enabled && !work.case.plan.dressing && !work.case.done() {
-            tint(pixel, canvas.transfer.map[i], [111, 43, 37]);
+            let amount = (canvas.transfer.map[i] as f32 * gain).min(255.);
+            tint(pixel, amount as u8, [111, 43, 37]);
+        }
+        if showing_plan {
+            let uv = (vec2((n % TEXELS) as f32, (n / TEXELS) as f32) + Vec2::splat(0.5)) / TEXELS as f32;
+            let surface = (uv - Vec2::splat(0.5)) * vec2(0.24, 0.12);
+            let local = projection.rotate(surface - a.anchor.seat);
+            if let Some(color) = p.incision.pigment(a.normalized(local)) {
+                *pixel = rgb(color);
+            } else if let Some(index) = a.landmarks.iter().position(|m| local.distance_squared(*m) < 0.0019_f32.powi(2)) {
+                *pixel = rgb([0x79594b, 0x937361, 0x825c48][index]);
+            }
         }
     }
     canvas.dirty = false;
@@ -541,7 +566,7 @@ pub(super) struct Kit {
     towel:Handle<Mesh>,
     cotton:Handle<StandardMaterial>,
     recess:Handle<Mesh>,
-    ribbon:Handle<Mesh>,ink:Handle<Mesh>,
+    ribbon:Handle<Mesh>,
     marker:Handle<Mesh>,
     strand:Handle<Mesh>,
     pub blade:Handle<Mesh>,
@@ -553,6 +578,7 @@ pub(super) struct Kit {
     pub worn: Handle<StandardMaterial>,
     pub residue: Handle<StandardMaterial>,
     pub nylon: Handle<StandardMaterial>,
+    pub sterile: Handle<StandardMaterial>,
     slate: Handle<StandardMaterial>,
     bevel: Handle<StandardMaterial>,
 }
@@ -589,10 +615,10 @@ impl Kit {
             rounded:cache.get(MeshId::Bevel,meshes),blade:cache.resolve(super::tools::BLADE.source,meshes),
             props:super::procedure::PROPS.map(|p|cache.resolve(p.source,meshes)),
             recess:meshes.add(geometry::recess()),
-            ribbon:meshes.add(geometry::ribbon(false)),ink:meshes.add(geometry::ribbon(true)),
+            ribbon:meshes.add(geometry::ribbon()),
             disc:cache.get(MeshId::Hex,meshes),
             colors: MARKS.map(|spec| matte(spec.color)),
-            residue:matte(0x8b5a43),worn:matte(0x7d7366),nylon:matte(0x162636),slate:matte(0x49474a),bevel:matte(0x956f5d),
+            sterile:matte(0xd0cec0),residue:matte(0x8b5a43),worn:matte(0x7d7366),nylon:matte(0x162636),slate:matte(0x49474a),bevel:matte(0x956f5d),
         }
     }
 }
@@ -662,10 +688,8 @@ pub(super) struct SeamRoot;
 #[derive(Component, Clone, Copy)]
 pub(super) enum Part {
     Bed,
-    Guide,
-    Ink,
-    Blade,
-    Vessel,
+    Blade(super::ToolId),
+    Vessel(usize),
     Pulse,
     Pen,
     Retractor(bool),
@@ -714,20 +738,26 @@ pub(super) fn exam_site(
     }
 }
 
-fn mount_seam(commands: &mut Commands, kit: &Kit, plate: Entity, site: SiteAnchor) {
+fn mount_seam(commands: &mut Commands, kit: &Kit, plate: Entity, anatomy: &super::cases::CaseAnatomySpec) {
+    let site = anatomy.anchor;
     let root = commands.spawn((ChildOf(plate), SeamRoot, site.tangent(), Visibility::Inherited)).id();
+    if site.profile.reveal.progressive() {
+        for spec in super::tools::SCALPELS {
+            let pivot = commands.spawn((ChildOf(root), Part::Blade(spec.tool), super::patient::Motion,
+                Visibility::Hidden, Transform::IDENTITY, MeshMaterial3d(kit.rail.clone()))).id();
+            super::tools::blade_model(commands, pivot, kit, spec.visual_style);
+        }
+    }
     let mut add = |part: Part, mat: &Handle<StandardMaterial>| {
         let mesh = match part {
             Part::Drop(_) | Part::Pulse => &kit.drop,
             Part::Eye(_) => &kit.disc,
             Part::Bead(_) => &kit.trace,
-            Part::Blade => &kit.blade,
+            Part::Blade(_) => unreachable!("blade models have their own pivot"),
             Part::Bed => &kit.ribbon,
             Part::Pen => &kit.marker,
-            Part::Retractor(_) | Part::Vessel => &kit.strand,
+            Part::Retractor(_) | Part::Vessel(_) => &kit.strand,
             Part::Handle | Part::Thread(..) | Part::Preview | Part::Needle => &kit.strand,
-            Part::Guide => &kit.cube,
-            Part::Ink => &kit.ink,
         };
         commands.spawn((
             ChildOf(root),
@@ -742,12 +772,10 @@ fn mount_seam(commands: &mut Commands, kit: &Kit, plate: Entity, site: SiteAncho
         ));
     };
     add(Part::Bed, &kit.bevel);
-    add(Part::Guide, &kit.slate);
-    add(Part::Ink, &kit.nylon);
-    add(Part::Blade, &kit.rail);
+
     add(Part::Pen, &kit.slate);
-    if site.profile.aorta.is_some() {
-        add(Part::Vessel, &kit.stain);
+    if !anatomy.hazards.is_empty() {
+        for i in 0..anatomy.hazards.len() { add(Part::Vessel(i), &kit.stain); }
         add(Part::Pulse, &kit.stain);
     }
     for side in [true, false] {
@@ -759,7 +787,7 @@ fn mount_seam(commands: &mut Commands, kit: &Kit, plate: Entity, site: SiteAncho
     for i in 0..super::loss::DROPS {
         add(Part::Drop(i), &kit.stain);
     }
-    let capacity = if site.profile.aorta.is_some() {
+    let capacity = if !anatomy.hazards.is_empty() {
         site.profile.pairs.max(super::seam::Closure::MAX_REPAIR_PAIRS)
     } else { site.profile.pairs };
     for pair in 0..capacity {
@@ -782,7 +810,7 @@ fn link(a:Vec3,b:Vec3,r:f32)->Transform {
         .with_scale(vec3(r,d.length()+r*0.22,r))
 }
 
-type RibbonKey = (u64, bool, bool, super::seam::Stroke, super::seam::Stroke, f32, f32);
+type RibbonKey = (u64, bool, bool, super::seam::Stroke, f32, f32);
 pub(super) fn seam_view(
     work: Res<Workspace>,
     kit: Res<Kit>,
@@ -795,34 +823,24 @@ pub(super) fn seam_view(
     let c = &case.plan.closure;
     let open = case.slot_open();
     let closing = case.plan.stitching();
-    let emergency = case.plan.bleeding_active;
+    let emergency = case.plan.interrupted();
     let cutting = case.plan.cutting();
     let cut = &case.plan.incision;
     let loss = &case.plan.loss;
-    let key = (case.record.seed, cutting, open, cut.path, cut.ink, cut.spread, c.width());
+    let key = (case.record.seed, cutting, open, cut.path, cut.spread, c.width());
     if *last != Some(key) {
-        let changed = last.is_none_or(|old| {
-            old.0 != key.0
-                || old.1 != key.1
-                || old.2 != key.2
-                || old.3 != key.3
-                || old.5 != key.5
-                || old.6 != key.6
-        });
         *last = Some(key);
-        if changed {
+        {
             if let Some(mut mesh) = meshes.get_mut(&kit.window) {
                 geometry::fit_cover(&mut mesh, c, cut, cutting, open);
             }
             if (open || cut.progress > 0.)
                 && let Some(mut mesh) = meshes.get_mut(&kit.ribbon)
             {
-                geometry::fit_ribbon(&mut mesh, c, cut, cutting, false);
+                geometry::fit_ribbon(&mut mesh, c, cut, cutting);
             }
         }
-        if cutting && let Some(mut mesh) = meshes.get_mut(&kit.ink) {
-            geometry::fit_ribbon(&mut mesh, c, cut, true, true);
-        }
+
     }
     let h = c.site.profile.half.x;
     let site = c.site;
@@ -835,10 +853,8 @@ pub(super) fn seam_view(
         } else {
             match part {
                 Part::Bed if open || cut.progress > 0. => Some(Transform::IDENTITY),
-                Part::Guide if cutting && case.plan.located && cut.drawing() => {
-                    Some(Transform::from_xyz(0., 0.00013, 0.).with_scale(vec3(2. * h, 0.00010, 0.00042)))
-                }
-                Part::Vessel if cutting && cut.progress > 0. => site.profile.aorta.map(|spec| {
+                Part::Vessel(i) if emergency || cut.progress > 0. && (cutting || case.plan.current().kind == Action::Extract)
+                    => case.plan.spec.anatomy.hazards.get(i).map(|spec| {
                     let end = |x: f32| {
                         let p = spec.center.xz() + Vec2::X * x;
                         vec3(p.x, site.height(p) + spec.center.y, p.y)
@@ -846,18 +862,18 @@ pub(super) fn seam_view(
                     link(end(-spec.half_length), end(spec.half_length), spec.radius * 2.)
                 }),
                 Part::Pulse if emergency && *level == GoreLevel::Mild => {
-                    let size = 0.0026 + 0.00055 * (case.plan.bleed_secs * 7.).sin();
+                    let elapsed = case.plan.active_interrupt.as_ref().unwrap().active.elapsed;
+                    let size = (0.0026 + 0.00055 * (elapsed * 7.).sin()) * loss.visual_amount.sqrt();
                     Some(Transform::from_translation(at(c.origin)).with_scale(vec3(size, size*0.68, size)))
                 }
-                Part::Ink if cutting && !emergency && cut.mark > 0. => Some(Transform::IDENTITY),
+
                 Part::Pen if cutting && cut.drawing() => cut.tip.map(|p| {
                     Transform::from_translation(at(p) - Vec3::Y * 0.00043).with_rotation(
                         Quat::from_rotation_arc(Vec3::X, vec3(0.032, 0.053, 0.025).normalize()),
                     )
                 }),
-                Part::Blade if cutting && !emergency && case.plan.blade_selected && !cut.drawing() => cut.tip.map(|p| {
-                    let finish = if cut.dull { &kit.worn } else { &kit.rail };
-                    if material.0 != *finish { material.0=finish.clone(); }
+                Part::Blade(id) if cutting && !emergency && case.plan.blade_selected && case.plan.blade.tool == id
+                    && !cut.drawing() => cut.tip.map(|p| {
                     Transform::from_translation(
                         at(p) + Vec3::Y * if cut.dragging { -super::tools::BLADE.clearance } else { 0.003 },
                     )
@@ -876,7 +892,9 @@ pub(super) fn seam_view(
                     Some(link(at(rim), at(rim) + vec3(0.013, 0.021, s * 0.061), 0.0026))
                 }
                 Part::Drop(i) if *level == GoreLevel::Mild && loss.drops[i].radius > 0. => {
-                    Some(loss.drops[i].shape())
+                    let mut drop = loss.drops[i].shape();
+                    drop.scale *= loss.visual_amount.sqrt();
+                    Some(drop)
                 }
                 Part::Bead(i) if *level == GoreLevel::Mild && loss.trace_end > 0. && !closing && !case.plan.dressing => {
                     let r = loss.beads[i];
@@ -888,14 +906,14 @@ pub(super) fn seam_view(
                         let x = (2. * u - 1.) * h;
                         let (mid, width) = c.site.section(cut, c, cutting, u);
                         let z = mid + width * loss.direction(i);
-                        let scale = size.sqrt() * r;
+                        let scale = (size * loss.visual_amount).sqrt() * r;
                         Some(
                             Transform::from_translation(at(vec2(x, z)) - Vec3::Y * 0.00036)
                                 .with_scale(vec3(scale * 0.0040, 0.00042, scale * 0.0017)),
                         )
                     }
                 }
-                Part::Eye(e) if (closing && (c.armed || emergency) || case.plan.shortcuts.early())
+                Part::Eye(e) if (closing && (c.armed || emergency) || case.plan.summary.shortcuts.early())
                     && e.pair < c.site.profile.pairs && !c.done(e.pair) => {
                     let active = c.selected.is_some_and(|s| s.pair == e.pair) || c.hover == Some(e);
                     let mat = if active { &kit.rail } else { &kit.nylon };
@@ -956,7 +974,7 @@ pub(super) fn mount(
         exam_site(commands, kit, undraped, case.plan.closure.site, case.plan.object, case.def.has_object());
     }
     drape(commands, kit, sheet, plate);
-    mount_seam(commands, kit, plate, case.plan.closure.site);
+    mount_seam(commands, kit, plate, &case.plan.spec.anatomy);
     if case.def.has_object() {
         let obj = case.plan.object;
         for index in 0..=usize::from(obj.second) {

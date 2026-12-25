@@ -82,7 +82,7 @@ pub(super) struct SiteProfile {
     pub opening: Opening,
     pub reveal: RevealSpec,
     pub closure: ClosureSpec,
-    pub aorta: Option<super::cases::AortaSpec>,
+    pub hazards: &'static [super::cases::SurgicalHazardSpec],
     pub eye: Vec3,
     pub fov: f32,
 }
@@ -94,7 +94,7 @@ impl std::ops::Deref for SiteProfile {
 }
 pub(super) const STANDARD: SiteProfile = SiteProfile {
     opening: Opening::Intact,
-    aorta: None,
+    hazards: &[],
     reveal: RevealSpec::AlwaysVisible,
     closure: ClosureSpec {
         half: Vec2::new(0.038, 0.013),
@@ -109,7 +109,7 @@ pub(super) const STANDARD: SiteProfile = SiteProfile {
     fov: 27.,
 };
 pub(super) const INTERNAL: SiteProfile = SiteProfile {
-    aorta: Some(super::cases::AORTA),
+    hazards: &[super::cases::AORTA],
     reveal: RevealSpec::ProgressiveSlit {
         axis: 0.,
         unlock: 0.95,
@@ -182,8 +182,7 @@ pub(super) enum AccessMode {
 
 pub const SAMPLES: usize = 32;
 
-// Fixed samples in site space. Coverage, not drag direction, determines completion.
-// One column lookup serves the marker, blade, contact effects and the paired rims.
+// The fitted opening and closure rims use a compact cross-section cache.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Stroke {
     pub z: [f32; SAMPLES],
@@ -214,34 +213,56 @@ impl Stroke {
         let a = i as usize;
         self.z[a].lerp(self.z[(a + 1).min(SAMPLES - 1)], i - a as f32)
     }
-    fn paint(&mut self, a: Vec2, b: Vec2, dull: bool) {
+    fn paint(&mut self, a: Vec2, b: Vec2) {
         let (a, b) = if a.x > b.x { (b, a) } else { (a, b) };
-        let lo = Self::index(a.x);
-        let hi = Self::index(b.x);
-        for i in lo..=hi {
+        for i in Self::index(a.x)..=Self::index(b.x) {
             self.mask |= 1 << i;
             let f = (i as f32 / (SAMPLES - 1) as f32 - a.x) / (b.x - a.x).max(0.00001);
-            let z = a.y.lerp(b.y, f.clamp(0., 1.));
-            // A worn edge catches and releases under lateral load. Sample by
-            // distance, so a fast swipe and many small moves leave the same teeth.
-            let chatter = if dull {
-                const TEETH: [f32; 6] = [0., 0.6, -0.8, 0.2, -0.4, 1.];
-                TEETH[i % TEETH.len()] * (0.0015 - z.abs()*0.06).max(0.)
-            } else { 0. };
-            self.z[i] = z + chatter;
+            self.z[i] = a.y.lerp(b.y, f.clamp(0., 1.));
         }
     }
-    fn coverage(&mut self) -> f32 {
-        // Allow a slight miss at either end. Interior gaps still need contact.
-        if self.mask & 2 != 0 && self.mask & 1 == 0 {
-            self.mask |= 1;
-            self.z[0] = self.z[1];
-        }
-        if self.mask & (1 << 30) != 0 && self.mask & (1 << 31) == 0 {
-            self.mask |= 1 << 31;
-            self.z[31] = self.z[30];
-        }
-        self.mask.count_ones() as f32 / SAMPLES as f32
+}
+
+// One bounded 2D contact map per pen/edge. No polyline search, and crossing
+// a previous stroke or drawing vertically never erases earlier marks.
+const ROWS: usize = 48;
+const COLS: usize = ROWS * 2;
+const MIN_MARK: f32 = 0.012;
+const SAMPLE_SPACING: f32 = 0.00065;
+const INK_TOLERANCE: i32 = 3;
+const TRAUMA_UNIT: f32 = 0.012;
+
+struct Trace([u128; ROWS]);
+impl Default for Trace {
+    fn default() -> Self { Self([0; ROWS]) }
+}
+impl Trace {
+    fn cell(uv: Vec2) -> IVec2 {
+        (uv * vec2((COLS - 1) as f32, (ROWS - 1) as f32)).round().as_ivec2()
+    }
+    fn put(&mut self, uv: Vec2) {
+        let p = Self::cell(uv.clamp(Vec2::ZERO, Vec2::ONE));
+        self.0[p.y as usize] |= 1 << p.x;
+    }
+    fn near(&self, uv: Vec2, margin: i32) -> bool {
+        if !uv.cmpge(Vec2::ZERO).all() || !uv.cmple(Vec2::ONE).all() { return false; }
+        let p = Self::cell(uv);
+        let mask = ((1u128 << (margin * 2 + 1)) - 1) << (p.x - margin).max(0);
+        ((p.y - margin).max(0)..=(p.y + margin).min(ROWS as i32 - 1))
+            .any(|i| self.0[i as usize] & mask != 0)
+    }
+}
+
+#[derive(Default, Debug, Clone, Copy)]
+pub(super) struct CutQuality {
+    pub travel: f32,
+    pub off_line: f32,
+    pub mistakes: u16,
+    pub trauma: f32,
+}
+impl CutQuality {
+    pub fn deviation(self) -> f32 {
+        (self.off_line / self.travel.max(SAMPLE_SPACING)).clamp(0., 1.)
     }
 }
 
@@ -250,137 +271,127 @@ pub(super) struct Incision {
     pub mark: f32,
     pub progress: f32,
     pub spread: f32,
-    pub ink: Stroke,
     pub path: Stroke,
     pub tip: Option<Vec2>,
     pub dragging: bool,
-    pub dull: bool,
     pub hint: bool,
+    pub revision: u32,
+    pub edge_loss: f32,
+    ink: Trace,
+    cuts: Trace,
+    mark_len: f32,
     previous: Option<Vec2>,
+    previous_dir: Option<Vec2>,
+    outside_ink: bool,
+    reached: bool,
     pull: f32,
     base_spread: f32,
-    pub deviation: f32,
 }
+
+use super::cases::CaseAnatomySpec;
+
 impl Incision {
     pub fn cancel(&mut self) {
         self.dragging = false;
         self.tip = None;
         self.previous = None;
+        self.previous_dir = None;
         self.hint = false;
     }
-    pub fn drawing(&self) -> bool {
-        self.mark < 1.
-    }
-    pub fn complete(&self) -> bool {
-        self.progress >= 1.
-    }
-    pub fn front(&self) -> f32 {
-        if self.drawing() {
-            self.mark
-        } else {
-            self.progress
+    pub fn clear_mark(&mut self) {
+        if self.progress == 0. {
+            let revision = self.revision.wrapping_add(1);
+            *self = Self { revision, ..Default::default() };
         }
     }
+    pub fn drawing(&self) -> bool { self.mark < 1. }
+    pub fn complete(&self) -> bool { self.progress >= 1. }
+
     pub fn centre(&self, t: f32) -> f32 {
         self.path.sample(t) * (1. - self.spread * 0.92)
     }
-    pub fn stroke_start(&self, site: SiteAnchor) -> Option<Vec2> {
-        self.previous.map(|p| vec2((p.x * 2. - 1.) * site.profile.half.x, p.y))
+    pub fn stroke_start(&self) -> Option<Vec2> { self.previous }
+
+    pub fn pigment(&self, uv: Vec2) -> Option<u32> {
+        if self.cuts.near(uv, 1) { Some(0x754c40) }
+        else if self.ink.near(uv, 1) { Some(0x273b42) }
+        else { None }
     }
 
-    pub fn bound(site: SiteAnchor, mut p: Vec2) -> Vec2 {
-        let h = site.profile.half.x;
-        p.x = p.x.clamp(-h, h);
-        let extent = 0.024 - 0.005 * (p.x / h).powi(4);
-        let (sin, cos) = site.angle.sin_cos();
-        let z0 = if cos.abs() >= sin.abs() { (site.seat.y - sin * p.x) / cos } else { 0. };
-        p.y = p.y.clamp(-extent - z0, extent - z0);
-        p
-    }
-
-    pub fn drag(
-        &mut self,
-        site: SiteAnchor,
-        point: Option<Vec2>,
-        press: bool,
-        down: bool,
-        dt: f32,
-    ) {
-        let Some(mut p) = point.filter(|p| p.is_finite()) else {
-            self.cancel();
-            return;
-        };
-        let h = site.profile.half.x;
-        let t = (p.x / h * 0.5 + 0.5).clamp(0., 1.);
-        if !down {
-            self.dragging = false;
-            self.previous = None;
+    pub fn lift(&mut self) {
+        if self.mark_len >= MIN_MARK { self.mark = 1.; }
+        if self.reached {
+            self.progress = 1.;
+            self.spread = 1.;
         }
-        if press && down {
-            self.dragging = p.x.abs() < h + 0.011 && p.y.abs() <= 0.023;
-            self.hint = !self.dragging;
-            self.previous = None;
+        self.cancel();
+    }
+
+    pub fn begin(&mut self, point: Vec2, anatomy: &CaseAnatomySpec) {
+        self.cancel();
+        self.dragging = point.abs().cmple(anatomy.half + Vec2::splat(0.005)).all();
+        self.hint = !self.dragging;
+        if self.dragging {
+            let p = point.clamp(-anatomy.half, anatomy.half);
+            self.previous = Some(p);
+            self.tip = Some(p);
             self.pull = p.y;
             self.base_spread = self.spread;
         }
-        // Only the physical edge of the field limits the tool. Neither pass
-        // magnets to the guide. Lifting/repressing cannot join distant points.
-        p = Self::bound(site, p);
-        // A sideways pull on a previously cut portion still spreads the rims.
-        if self.dragging && !self.drawing() && self.path.contains(t) {
-            self.spread = self
-                .spread
-                .max((self.base_spread + (p.y - self.pull).abs() / 0.022).min(1.));
-        }
-        if self.dragging {
-            let sample = vec2(t, p.y);
-            if let Some(last) = self.previous.replace(sample) {
-                let drawing = self.drawing();
-                let (stroke, pass) = if drawing {
-                    (&mut self.ink, &mut self.mark)
-                } else {
-                    (&mut self.path, &mut self.progress)
-                };
-                stroke.paint(last, sample, !drawing && self.dull);
-                *pass = stroke.coverage();
-                if !drawing {
-                    if site.profile.reveal.ready(*pass) {
-                        // Only one column can be missing at the 95% handoff.
-                        for i in 1..SAMPLES - 1 {
-                            if stroke.mask & (1 << i) == 0 {
-                                stroke.z[i] = (stroke.z[i - 1] + stroke.z[i + 1]) * 0.5;
-                            }
-                        }
-                        stroke.mask = u32::MAX;
-                        *pass = 1.;
-                    }
-                    self.spread = self.spread.max(site.profile.reveal.width(*pass));
-                }
-                if *pass >= 1. {
-                    self.dragging = false;
-                    self.previous = None;
-                    if !drawing {
-                        let mut err = 0.;
-                        for i in 0..SAMPLES {
-                            let z = self.path.z[i];
-                            let slope = (z - self.path.z[i.saturating_sub(1)]).abs();
-                            err += 0.45 * z.abs() + 0.55 * (z - self.ink.z[i]).abs() + slope * 1.35;
-                        }
-                        self.deviation = (err / (SAMPLES as f32 * 0.009)).min(1.);
-                    }
-                }
+    }
+
+    // Only the field boundary limits the tool. Ink is read for grading and
+    // display, never to alter the velocity, contact point or direction.
+    pub fn segment(&mut self, a: &CaseAnatomySpec, end: Vec2, tool: super::tools::ToolSpec, grade: &mut CutQuality) {
+        let Some(start) = self.previous.replace(end) else { return };
+        let delta = end - start;
+        let length = delta.length();
+        if length < 1e-6 { return; }
+        let steps = (length / SAMPLE_SPACING).ceil() as usize;
+        let direction = delta / length;
+        let distance = length / steps as f32;
+        self.tip = Some(end);
+        self.revision = self.revision.wrapping_add(1);
+        if self.drawing() {
+            for i in 0..=steps {
+                self.ink.put(a.normalized(start.lerp(end, i as f32 / steps as f32)));
             }
+            self.mark_len += length;
+            self.mark = (self.mark_len / MIN_MARK).min(0.99);
+            return;
         }
-        if self.dull && self.dragging && !self.drawing() && self.path.contains(t) {
-            p.y = self.path.sample(t);
+        let target = a.target_zone;
+        let closest = start + direction * (target.center - start).dot(direction).clamp(0., length);
+        self.reached |= closest.distance(target.center) <= target.radius + tool.cut_width * 0.5;
+        let kink = self.previous_dir.replace(direction).is_some_and(|d| d.dot(direction) < 0.25);
+        if kink {
+            grade.mistakes = grade.mistakes.saturating_add(1);
+            grade.trauma += tool.off_line_trauma_mult * 0.5;
         }
-        self.tip = Some(if self.dragging || press {
-            p
-        } else {
-            self.tip.unwrap_or(p).lerp(p, 1. - (-35. * dt).exp())
-        });
+        for i in 1..=steps {
+            let uv = a.normalized(start.lerp(end, i as f32 / steps as f32));
+            let off = !self.ink.near(uv, INK_TOLERANCE);
+            let extra = grade.travel > a.half.x * 2.;
+            if off && !self.outside_ink { grade.mistakes = grade.mistakes.saturating_add(1); }
+            self.outside_ink = off;
+            if off { grade.off_line += distance; }
+            if off || extra {
+                grade.trauma += distance * tool.off_line_trauma_mult / TRAUMA_UNIT;
+            }
+            grade.travel += distance;
+            self.cuts.put(uv);
+        }
+        let column = |p: Vec2| vec2(a.normalized(p).x, p.y);
+        self.path.paint(column(start), column(end));
+        self.edge_loss = tool.edge_loss;
+        let travel = grade.travel / (a.half.x * 2.);
+        self.progress = travel.min(0.94);
+        self.spread = self.spread.max((self.base_spread + (end.y - self.pull).abs() / 0.022).min(1.))
+            .max(a.anchor.profile.reveal.width(self.progress));
+        if self.reached && a.anchor.profile.reveal.ready(travel) { self.lift(); }
     }
 }
+
 pub(super) fn rim_factor(x: f32) -> f32 {
     let t = (1. - x.abs()).max(0.);
     (t * 5.7).min(0.484 + t * 1.83).min(0.78 + t * 0.49).min(1.)

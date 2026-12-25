@@ -466,7 +466,7 @@ fn sheet() -> Mesh {
 pub fn cover() -> Mesh {
     sheet()
 }
-pub fn ribbon(_ink: bool) -> Mesh {
+pub fn ribbon() -> Mesh {
     sheet()
 }
 
@@ -576,31 +576,18 @@ pub fn fit_cover(mesh: &mut Mesh, c: &Closure, cut: &Incision, cutting: bool, op
     }
 }
 
-pub fn fit_ribbon(mesh: &mut Mesh, c: &Closure, cut: &Incision, cutting: bool, ink: bool) {
+pub fn fit_ribbon(mesh: &mut Mesh, c: &Closure, cut: &Incision, cutting: bool) {
     let mut grid = [[Vertex::default(); ROW]; COLUMNS];
     let site = c.site;
     for (j, column) in grid.iter_mut().enumerate() {
         let i = j.saturating_sub(1).min(SAMPLES - 1);
         let u = i as f32 / (SAMPLES - 1) as f32;
         let x = site.profile.half.x * (2. * u - 1.);
-        let (mid, width) = if ink {
-            (
-                cut.ink.z[i],
-                if cut.ink.contains(u) && !cut.path.contains(u) {
-                    0.00054
-                } else {
-                    0.
-                },
-            )
-        } else {
-            site.section(cut, c, cutting, u)
-        };
+        let (mid, width) = site.section(cut, c, cutting, u);
         for (pt, &(lateral, h, shade)) in column.iter_mut().zip(CROSS.iter()) {
             let z = mid + lateral * width;
             let y = site.height(vec2(x, z))
-                + if ink {
-                    0.00038
-                } else if width > 0. {
+                + if width > 0. {
                     h
                 } else {
                     0.
@@ -608,7 +595,7 @@ pub fn fit_ribbon(mesh: &mut Mesh, c: &Closure, cut: &Incision, cutting: bool, i
             *pt = Vertex {
                 p: vec3(x, y, z),
                 uv: vec2(u, lateral),
-                ao: if ink { 1. } else { shade },
+                ao: shade,
             };
         }
     }
@@ -1033,7 +1020,7 @@ mod tests {
                     } else {
                         assert!(uncovered >= previous);
                         if j == 15 {
-                            assert_eq!(p.incision.progress, 0.5);
+                            assert!((p.incision.progress - j as f32 / steps as f32).abs() < 0.001);
                             assert!(case.exposed() && !case.prop_present());
                             halfway = uncovered;
                         }

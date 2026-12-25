@@ -20,7 +20,7 @@ const PULSE_VELOCITIES: [Vec3; 3] = [
 ];
 pub const DROPS: usize = PULSE_START + PULSE_VELOCITIES.len();
 const _: () = assert!(DROPS <= u64::BITS as usize);
-const WORN_EDGE_LOSS: f32 = 8.;
+
 
 #[derive(Clone, Copy, Default)]
 pub struct Drop {
@@ -92,6 +92,7 @@ impl Drop {
 }
 
 pub(super) struct Loss {
+    pub visual_amount: f32,
     pub value: f32,
     pub peak: f32,
     pub soak: f32,
@@ -109,6 +110,7 @@ impl Loss {
     pub fn new(seed: u64) -> Self {
         let mut dice = super::patient::Dice(seed ^ 0x4288_af37);
         Self {
+            visual_amount: 1.,
             value: 0.,
             peak: 0.,
             soak: 0.,
@@ -123,12 +125,10 @@ impl Loss {
         }
     }
 
-    pub fn cut(&mut self, progress: f32, delta: f32, dull: bool) {
+    pub fn cut(&mut self, progress: f32, extra_loss: f32) {
         self.trace(progress);
-        if dull {
-            self.value = (self.value + delta*WORN_EDGE_LOSS).min(100.);
-            self.peak = self.peak.max(self.value);
-        }
+        self.value = (self.value + extra_loss).min(MAX_SOAK);
+        self.peak = self.peak.max(self.value);
     }
 
     pub fn pulse(&mut self, site: super::seam::SiteAnchor, nick: Vec2) {
@@ -140,7 +140,9 @@ impl Loss {
     pub fn bleed(&mut self, site: super::seam::SiteAnchor, nick: Vec2, elapsed: f32, dt: f32, rate: f32) {
         self.value = (self.value + rate * dt).min(MAX_SOAK);
         self.peak = self.peak.max(self.value);
-        if ((elapsed + dt) / PULSE_PERIOD).floor() > (elapsed / PULSE_PERIOD).floor() {
+        // Presentation only. Never change the bleed rate or the deadline.
+        let period = PULSE_PERIOD / self.visual_amount.sqrt();
+        if ((elapsed + dt) / period).floor() > (elapsed / period).floor() {
             self.pulse(site, nick);
         }
     }
@@ -157,7 +159,7 @@ impl Loss {
 
     // Capillary spread from nine seeded contact points. The active blade footprint
     // determines which sources can feed. Surgical towel pressure changes the rate.
-    pub fn flow(&mut self, cut: &super::seam::Incision, dt: f32, open: bool) {
+    pub fn flow(&mut self, cut: &super::seam::Incision, deviation: f32, dt: f32, open: bool) {
         if !open || self.trace_end == 0. {
             return;
         }
@@ -165,7 +167,7 @@ impl Loss {
             if self.snag != Some(i) && !cut.path.contains((i as f32 + self.beads[i] - 0.16) / 9.) {
                 continue;
             }
-            let rate = self.beads[i] * (0.39 + cut.deviation * 0.52 + self.value * 0.012);
+            let rate = self.beads[i] * (0.39 + deviation * 0.52 + self.value * 0.012);
             let feed = if self.control > 0. { -0.33 } else { rate };
             *wet = (*wet + dt * feed).clamp(0., 1.);
         }
@@ -211,7 +213,9 @@ impl Loss {
             let dir = self.direction(i);
             let (mid, w) = c.site.section(cut, c, cutting, u);
             let p = vec2((2. * u - 1.) * c.site.profile.half.x, mid + w * dir);
-            let n = if cut.dull { WORN_EDGE } else { CLEAN_EDGE };
+            let intensity = (cut.edge_loss / super::tools::CHEAP.edge_loss).clamp(0., 1.);
+            let base = CLEAN_EDGE as f32 + (WORN_EDGE - CLEAN_EDGE) as f32 * intensity;
+            let n = ((base * self.visual_amount.sqrt()).round() as usize).clamp(1, WORN_EDGE);
             for j in 0..n {
                 let k = i * WORN_EDGE + j;
                 let noise = self.beads[(i + 2 * j) % SOURCES];
@@ -219,7 +223,7 @@ impl Loss {
                 let lateral = [0.09,0.24,0.315,-0.27,0.19][j];
                 let v = vec3(
                     (noise - 0.77) * 1.53 + 0.046 * (j as f32 - 1.),
-                    0.38 + 0.26 * noise + if cut.dull {0.078} else {0.},
+                    0.38 + 0.26 * noise + intensity * 0.078,
                     dir * lateral,
                 );
                 self.drops[k] = Drop::launch(c.site, p, v, r);
@@ -356,14 +360,14 @@ mod tests {
         let mut loss = Loss::new(14);
         let mut cut = Incision::default();
         for _ in 0..4 {
-            loss.flow(&cut, 0.016, true);
+            loss.flow(&cut, 0., 0.016, true);
             loss.droplets(&cut, c, true, 0.016);
         }
         assert!(loss.drops.iter().all(|d| d.radius == 0.));
         cut.path.mask = u32::MAX;
         cut.spread = 1.;
         loss.trace(1.);
-        loss.flow(&cut, 0.016, true);
+        loss.flow(&cut, 0., 0.016, true);
         loss.droplets(&cut, c, true, 0.016);
         let first = loss.drops[0];
         assert!(first.radius > 0. && (first.at.y - c.site.height(first.at.xz())).abs() < 0.003);

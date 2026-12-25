@@ -1,4 +1,5 @@
 //! Exercise the real tray, field, admission and invoice paths together.
+use super::super::procedure::ProcedurePlan;
 use super::super::tools::{CHEAP, PRECISION};
 use super::{tests::clinic, *};
 
@@ -8,7 +9,7 @@ fn access_case() -> (Game, Workspace, ClinicState) {
         .queue
         .iter()
         .flatten()
-        .find(|e| e.def.site().profile.aorta.is_some())
+        .find(|e| !e.def.site().profile.hazards.is_empty())
         .unwrap()
         .seat;
     hub.visit(Target::Seat(seat), &mut work);
@@ -27,35 +28,37 @@ fn access_case() -> (Game, Workspace, ClinicState) {
 
 fn trace(hub: &mut ClinicState, plan: &mut ProcedurePlan, z: f32, end: f32) {
     let h = plan.closure.site.profile.half.x;
-    hub.access(plan, Some(vec2(-h, z)), true, true, 0.016);
-    hub.access(plan, Some(vec2(end, z)), false, true, 0.016);
-    hub.access(plan, None, false, false, 0.016);
+    plan.use_field(Some(vec2(-h, z)), true, true, 0.016, hub.cash);
+    plan.use_field(Some(vec2(end, z)), false, true, 0.016, hub.cash);
+    plan.use_field(None, false, false, 0.016, hub.cash);
 }
 
 fn pristine(p: &ProcedurePlan) {
-    assert!(!p.blade_selected && !p.proper_scalpel_charged && !p.insufficient);
-    assert!(!p.bleeding_active && p.repair.is_none() && p.bleed_secs == 0.);
-    assert_eq!(p.shortcuts, chart::Shortcuts::default());
+    assert!(!p.blade_selected && p.blade_fee() == 0 && !p.insufficient);
+    assert!(p.active_interrupt.is_none() && p.summary.complications.is_empty());
+    assert_eq!(p.summary.shortcuts, chart::Shortcuts::default());
+    assert_eq!(p.summary.cut.travel, 0.);
+    assert!(p.summary.used.is_empty());
     assert_eq!(p.closure.count(), 0);
     assert!(!p.dressing && !p.closure.armed && p.incision.progress == 0.);
 }
 
 #[test]
 fn only_a_real_cut_reserves_the_fee_and_a_broke_clinic_can_always_cut() {
-    assert_eq!((CHEAP.cost, PRECISION.cost), (0, 35));
+    assert_eq!((CHEAP.use_cost, PRECISION.use_cost), (0, 35));
     assert!(
-        CHEAP.depth > PRECISION.depth
-            && CHEAP.radius > PRECISION.radius
+        CHEAP.cut_depth > PRECISION.cut_depth
+            && CHEAP.cut_width > PRECISION.cut_width
             && CHEAP.cut_speed > PRECISION.cut_speed
     );
-    for balance in [0, PRECISION.cost - 1, PRECISION.cost] {
+    for balance in [0, PRECISION.use_cost - 1, PRECISION.use_cost] {
         let (mut game, mut work, mut hub) = access_case();
         hub.cash = balance;
         let before = work.career(&game).cash;
-        work.take_tool(&mut game, PRECISION.id).unwrap();
+        work.take_tool(&mut game, PRECISION.tool).unwrap();
         work.bench.release();
         assert_eq!(work.career(&game).cash, before);
-        work.bring_tool(&mut game, PRECISION.id, true).unwrap();
+        work.bring_tool(&mut game, PRECISION.tool, true).unwrap();
         let p = &mut work.case.plan;
         let h = p.closure.site.profile.half.x;
         trace(&mut hub, p, 0., h);
@@ -64,41 +67,151 @@ fn only_a_real_cut_reserves_the_fee_and_a_broke_clinic_can_always_cut() {
             (p.incision.mark, p.incision.progress, hub.cash),
             (1., 0., balance)
         );
-        assert!(!p.proper_scalpel_charged);
-        trace(&mut hub, p, 0., 0.);
-        let paid = balance >= PRECISION.cost;
+        assert!(p.blade_fee() == 0);
+        trace(&mut hub, p, 0., -0.022);
+        let paid = balance >= PRECISION.use_cost;
         assert_eq!(p.insufficient, !paid);
         assert_eq!(p.incision.progress > 0., paid);
-        assert_eq!(p.proper_scalpel_charged, paid);
-        let remaining = balance - if paid { PRECISION.cost } else { 0 };
-        assert_eq!(hub.cash, remaining);
-        work.bring_tool(&mut game, CHEAP.id, true).unwrap();
+        assert_eq!(p.blade_fee() == PRECISION.use_cost, paid);
+        let remaining = balance - if paid { PRECISION.use_cost } else { 0 };
+        assert_eq!(hub.cash - p.blade_fee(), remaining);
+        work.bring_tool(&mut game, CHEAP.tool, true).unwrap();
         if paid {
-            work.bring_tool(&mut game, PRECISION.id, true).unwrap();
+            work.bring_tool(&mut game, PRECISION.tool, true).unwrap();
         }
         let p = &mut work.case.plan;
         trace(&mut hub, p, 0., h);
         assert!(p.accessed && !p.insufficient);
-        assert_eq!(hub.cash, remaining);
+        assert_eq!(hub.cash - p.blade_fee(), remaining);
         assert_eq!(work.career(&game).cash, before);
     }
+}
+
+#[test]
+fn film_landmarks_match_the_seated_prop_and_rapier_plane() {
+    use super::super::{displays::film_point, fx::seated_pose};
+    for def in cases::REGISTRY
+        .iter()
+        .filter(|d| !d.site().profile.hazards.is_empty())
+    {
+        for seed in 0..16 {
+            let c = cases::Case::from_def(seed, def, def.site().regions[0]);
+            let p = &c.plan;
+            let a = &p.spec.anatomy;
+            let film_min = film_point(a, -a.half);
+            let film_size = film_point(a, a.half) - film_min;
+            let seated = seated_pose(p, false).translation.xz();
+            assert!(a.to_socket(a.target_zone.center).distance(seated) < 1e-6);
+            let check = |local: Vec2, socket: Vec2| {
+                let projected = (film_point(a, local) - film_min) / film_size;
+                let physical = p.closure.site.plane(socket);
+                assert!(local.distance(physical) < 1e-6);
+                assert!(projected.distance(a.normalized(physical)) < 1e-5);
+            };
+            check(a.target_zone.center, seated);
+            for local in a.landmarks {
+                check(local, a.to_socket(local));
+            }
+            for hazard in &a.hazards {
+                let local = hazard.center.xz();
+                check(local, a.to_socket(local));
+                let mut field = super::super::field::Field::new(&a.hazards);
+                let reach = Vec2::X * a.half.x;
+                let hit = field
+                    .sweep(CHEAP, local - reach, local + reach, 0.016)
+                    .unwrap();
+                assert_eq!(hit.contact.unwrap().0, hazard.id);
+            }
+        }
+    }
+}
+
+#[test]
+fn unrailed_vertical_miss_marks_the_real_skin_then_can_be_extended() {
+    let (_, mut work, _) = access_case();
+    let p = &mut work.case.plan;
+    let drag = |p: &mut ProcedurePlan, from: Vec2, to: Vec2| {
+        p.use_field(Some(from), true, true, 0.016, 0);
+        p.use_field(Some(to), false, true, 0.016, 0);
+        p.use_field(None, false, false, 0.016, 0);
+    };
+    let end = Vec2::Y * 0.012;
+    let mark = vec2(-0.032, 0.);
+    drag(p, mark, mark + Vec2::Y * 0.003);
+    assert!(p.incision.drawing());
+    p.clear_mark();
+    drag(p, mark - end, mark + end);
+    assert!(
+        p.incision
+            .pigment(p.spec.anatomy.normalized(mark))
+            .is_some()
+    );
+    p.clear_mark();
+    assert!(
+        p.incision.drawing()
+            && p.incision
+                .pigment(p.spec.anatomy.normalized(mark))
+                .is_none()
+    );
+    drag(p, mark + end, mark - end);
+    assert!(!p.incision.drawing());
+    p.choose_blade(CHEAP.tool);
+    let miss = -mark;
+    drag(p, miss - end, miss + end);
+    assert!(p.cutting() && !p.interrupted() && !p.accessed);
+    assert!(
+        p.summary.cut.trauma > 0. && p.summary.cut.mistakes > 0 && p.summary.cut.deviation() > 0.99
+    );
+    assert!(
+        p.incision
+            .pigment(p.spec.anatomy.normalized(miss))
+            .is_some()
+    );
+    let mistakes = p.summary.cut.mistakes;
+    p.clear_mark();
+    assert_eq!(p.summary.cut.mistakes, mistakes);
+    assert!(!p.incision.drawing());
+    let target = p.spec.anatomy.target_zone.center;
+    let safe = Vec2::Y * -p.spec.anatomy.hazards[0].center.z.signum();
+    drag(p, target + safe * 0.012, target);
+    assert!(p.accessed && !p.interrupted());
+    assert_eq!(p.summary.fees, 0);
+    assert!(p.summary.cut.travel > 0.03);
+}
+
+#[test]
+fn registry_links_rust_and_clean_models_to_the_right_handles() {
+    use super::super::tools::{SCALPELS, ToolVisualStyle};
+    for (spec, id, style) in [
+        (CHEAP, "cheap_rusty_scalpel", ToolVisualStyle::Rusty),
+        (PRECISION, "proper_scalpel", ToolVisualStyle::CleanSurgical),
+    ] {
+        let linked = spec.tool.scalpel().unwrap();
+        assert_eq!((linked.id, linked.visual_style), (id, style));
+        assert_eq!(SCALPELS.iter().filter(|s| s.id == id).count(), 1);
+    }
+    assert_ne!(CHEAP.dock_x, PRECISION.dock_x);
 }
 
 #[test]
 fn vessel_contact_interrupts_access_until_the_last_repair_eyelet() {
     for (requested, expected) in [(0, 1), (1, 1), (2, 2), (3, 2)] {
         let (mut game, mut work, mut hub) = access_case();
-        work.bring_tool(&mut game, CHEAP.id, true).unwrap();
+        work.bring_tool(&mut game, CHEAP.tool, true).unwrap();
         let p = &mut work.case.plan;
         let h = p.closure.site.profile.half.x;
-        let spec = p.closure.site.profile.aorta.as_mut().unwrap();
-        spec.aorta_repair_pairs = requested;
+        let spec = &mut p.spec.anatomy.hazards[0];
+        let cases::HazardKind::MajorVessel {
+            repair_pairs_required,
+            ..
+        } = &mut spec.kind;
+        *repair_pairs_required = requested;
         let z = spec.center.z;
         trace(&mut hub, p, z, h);
-        assert!(!p.bleeding_active && p.incision.mark == 1.);
+        assert!(!p.interrupted() && p.incision.mark == 1.);
         trace(&mut hub, p, z, h);
-        assert!(p.bleeding_active && p.shortcuts.aorta_nicked && !p.shortcuts.aorta_repaired);
-        assert_eq!(p.current().label, "AORTA NICK");
+        assert!(p.interrupted() && p.summary.complications[0].state == ComplicationState::Active);
+        assert_eq!(p.current().label, cases::AORTA.label);
         assert!(p.patient_line().unwrap().contains("Fix that"));
         assert!(p.cutting() && p.stitching() && p.finish_seal().is_err());
         assert_eq!(p.stitches().site.profile.pairs, expected);
@@ -117,16 +230,20 @@ fn vessel_contact_interrupts_access_until_the_last_repair_eyelet() {
         let p = &mut work.case.plan;
         assert!(p.stitches().armed);
         for i in 0..expected {
-            assert!(p.bleeding_active);
+            assert!(p.interrupted());
             p.sew_pair(i);
         }
-        assert!(!p.bleeding_active && p.shortcuts.aorta_repaired && p.calm > 0.);
+        assert!(
+            !p.interrupted()
+                && p.summary.complications[0].state == ComplicationState::Repaired
+                && p.calm > 0.
+        );
         assert_eq!(p.closure.count(), 0);
-        assert_eq!(p.shortcuts.aorta_note(), Some("Aorta nick — patched"));
+        assert_eq!(p.summary.complications[0].hazard.id, cases::AORTA.id);
         assert!(p.patient_line().unwrap().contains("finish it cleanly"));
         assert_eq!(p.incision.progress, partial);
         trace(&mut hub, p, 0., h);
-        assert!(p.accessed && !p.bleeding_active);
+        assert!(p.accessed && !p.interrupted());
     }
 }
 
@@ -134,19 +251,21 @@ fn vessel_contact_interrupts_access_until_the_last_repair_eyelet() {
 fn unpatched_nick_times_out_to_one_aborted_invoice() {
     let (mut game, mut work, mut hub) = access_case();
     let p = &mut work.case.plan;
-    p.choose_blade(CHEAP.id);
+    p.choose_blade(CHEAP.tool);
     let h = p.closure.site.profile.half.x;
     trace(&mut hub, p, 0., h);
-    trace(&mut hub, p, cases::AORTA.center.z, h);
+    let z = p.spec.anatomy.hazards[0].center.z;
+    trace(&mut hub, p, z, h);
     let mut effects = vec![];
-    while p.grace_left() > 1. {
+    assert!(p.interrupted());
+    for _ in 0..((p.grace_left() - 1.) / 0.1) as usize {
         p.tick(0.1, None, 1, &mut effects);
     }
-    assert!(!p.done() && p.bleeding_active && p.stability > 0.);
+    assert!(!p.done() && p.interrupted() && p.stability > 0.);
     for _ in 0..20 {
         p.tick(0.1, None, 1, &mut effects);
     }
-    assert!(p.aborted() && !p.bleeding_active && !p.accessed);
+    assert!(p.aborted() && !p.interrupted() && !p.accessed);
     hub.settle(&mut work, &mut game);
     let bill = work.case.record.receipt.unwrap();
     assert!(bill.complaint && bill.risk >= ABORT_SUSPICION && bill.payout == 0);
@@ -164,10 +283,11 @@ fn partial_seal_and_patch_are_scored_together_and_reset_on_retirement() {
     let cash = hub.cash;
     let p = &mut work.case.plan;
     let h = p.closure.site.profile.half.x;
-    p.choose_blade(PRECISION.id);
+    p.choose_blade(PRECISION.tool);
     trace(&mut hub, p, 0., h);
-    trace(&mut hub, p, cases::AORTA.center.z, h);
-    assert!(p.bleeding_active && p.proper_scalpel_charged);
+    let z = p.spec.anatomy.hazards[0].center.z;
+    trace(&mut hub, p, z, h);
+    assert!(p.interrupted() && p.blade_fee() == PRECISION.use_cost);
     p.sew_pair(0);
     trace(&mut hub, p, 0., h);
     assert!(p.accessed);
@@ -180,20 +300,24 @@ fn partial_seal_and_patch_are_scored_together_and_reset_on_retirement() {
     p.finish();
     p.finish();
     let quote = chart::Invoice {
+        lines: Default::default(),
         shortcuts: Default::default(),
         payout: 100,
         supplies: 0,
         risk: 0,
         complaint: false,
     };
-    let scored = score_operation(quote, p);
+    let scored = resolve_procedure_outcome(quote, &p.summary);
     assert_eq!(
         scored.payout,
-        100 - chart::EARLY_CLOSE_DEDUCTION - PATCH_DEDUCTION
+        100 - chart::EARLY_CLOSE_DEDUCTION - PATCH_DEDUCTION - scored.lines.trauma
     );
     assert_eq!(
         (scored.supplies, scored.risk),
-        (PRECISION.cost, 3 + PATCH_SUSPICION)
+        (
+            PRECISION.use_cost,
+            3 + PATCH_SUSPICION + (scored.lines.trauma + TRAUMA_PER_RISK - 1) / TRAUMA_PER_RISK
+        )
     );
     let heat = hub.suspicion;
     hub.settle(&mut work, &mut game);
@@ -220,11 +344,12 @@ fn hub_return_preserves_the_chart_and_new_sessions_drop_the_whole_attempt() {
         let seed = work.case.record.seed;
         let balance = hub.cash;
         let p = &mut work.case.plan;
-        p.choose_blade(PRECISION.id);
+        p.choose_blade(PRECISION.tool);
         let h = p.closure.site.profile.half.x;
         trace(&mut hub, p, 0., h);
-        trace(&mut hub, p, cases::AORTA.center.z, h);
-        assert!(p.bleeding_active && p.proper_scalpel_charged);
+        let z = p.spec.anatomy.hazards[0].center.z;
+        trace(&mut hub, p, z, h);
+        assert!(p.interrupted() && p.blade_fee() == PRECISION.use_cost);
         if new_session {
             work.session = None;
             work.enter(&game);

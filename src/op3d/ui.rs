@@ -282,6 +282,7 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
         Node { position_type: PositionType::Absolute, ..default() },
     )).id();
     super::clinic_hub::hud(commands,backdrop);
+    super::dev::spawn(commands,backdrop);
     let stack = commands.spawn((
         ChildOf(backdrop), TitleStack, Layer { menu: true },
         Node {
@@ -495,7 +496,9 @@ pub(super) fn panels(window: Single<&Window>, rig: Res<Rig>, work: Res<Workspace
             Overlay::Wide => !done && rig.station==Station::Monitor && rig.room==Room3d::Op,
             Overlay::Chart => !done && rig.room==Room3d::Exam && (rig.station==Station::Monitor || patient && (rig.expanded || work.exam_bench.held().is_some())),
             Overlay::Strip => !done && active && patient && !(rig.room==Room3d::Exam && rig.expanded),
-            Overlay::Film => !done && active && patient && work.case.scan_result && !rig.expanded,
+            Overlay::Film => !done && (active && patient && work.case.show_film() && !rig.expanded
+                || rig.room == Room3d::Exam && (rig.station == Station::Monitor || rig.expanded)
+                    && work.case.exam.vitals.scanned().is_some()),
             Overlay::Tray => !done && matches!(rig.station,Station::PrepTable|Station::Tray),
         };
         let display = if show { Display::Flex } else { Display::None };
@@ -665,7 +668,7 @@ pub(super) fn clipboard(
     for (choice,state,mut bg,mut node) in &mut choices {
         let display = visible(match choice {
             Choice::Extra(2) => chart.age>=60,
-            Choice::Treat => super::cases::REGISTRY.iter().any(|d| d.target_room==Room3d::Exam && d.weight>0 && !d.plan_template.is_empty()),
+            Choice::Treat => super::cases::REGISTRY.iter().any(|d| d.target_room==Room3d::Exam && d.weight>0 && !d.steps.is_empty()),
             _ => true,
         });
         if node.display != display { node.display = display; }
@@ -722,7 +725,7 @@ pub(super) fn clipboard(
             Entry::Answer(i) => if asked[i] { chart.answers[i] } else { "Click to ask." }.to_owned(),
             Entry::KitRisk if d.path == Path::Placebo => format!("ACCEPTANCE {}%   /   REFUSAL +24 SUSPICION",chart.acceptance()),
             Entry::KitRisk if d.path==Path::Cheap => {
-                let blade = if work.case.def.plan_template.iter().any(|s| s.kind==super::procedure::Action::Access) {
+                let blade = if work.case.plan.spec.steps.iter().any(|s| s.kind==super::procedure::Action::Access) {
                     "   /   CHOOSE BLADE IN OP"
                 } else { "" };
                 format!("LEFT DRAWER   /   +{} SUSPICION\nOFFICE VODKA +{} RISK{blade}",c.risk(d.path.risk()),super::chart::OFFICE_PREP_SUSPICION)
@@ -798,7 +801,7 @@ pub(super) fn update(
     let mut line = [0; 48];
     let op = rig.room == Room3d::Op;
     let hint = if op && p.insufficient && rig.station == Station::Patient {
-            super::displays::caption(&mut line, format_args!("Insufficient cash (${}) — use Cheap Scalpel", p.blade.cost))
+            super::displays::caption(&mut line, format_args!("Insufficient cash (${}) — use Cheap Scalpel", p.blade.use_cost))
         }
         else if let Some(line) = p.patient_line().filter(|_| op) { line }
         else if work.notice.1 > 0. { work.notice.0 }
@@ -843,7 +846,7 @@ pub(super) fn update(
             Field::Hint => {
                 let display = if hint.is_empty() { Display::None } else { Display::Flex };
                 if node.display != display { node.display = display; }
-                color.set_if_neq(TextColor(if hint==super::cases::EXTRA_SCAN || hint == "LOW CASH" || p.bleeding_active || p.insufficient || hint.starts_with("TRANSFER") || hint.starts_with("EXAM ONLY") { AMBER } else { INK }));
+                color.set_if_neq(TextColor(if hint==super::cases::EXTRA_SCAN || hint == "LOW CASH" || p.interrupted() || p.insufficient || hint.starts_with("TRANSFER") || hint.starts_with("EXAM ONLY") { AMBER } else { INK }));
                 if text.0 != hint { text.0 = hint.into(); }
                 continue;
             }
@@ -855,7 +858,8 @@ pub(super) fn update(
                     let fill = if work.cash_flash.1 > 0. { work.cash_flash.0 } else { CHARCOAL };
                     bg.set_if_neq(BackgroundColor(fill));
                 }
-                let available = if work.case.record.receipt.is_some() { c.cash } else { c.cash - p.blade_fee() };
+                let balance = work.test_cash.unwrap_or(c.cash);
+                let available = if work.case.record.receipt.is_some() { balance } else { balance - p.blade_fee() };
                 let value = Some((work.preview.is_some(), available));
                 if *cash == value { continue; }
                 *cash = value;

@@ -16,24 +16,88 @@ pub struct SiteDef {
     pub regions: &'static [TreatmentZone],
     pub profile: SiteProfile,
 }
-// Metres in the same tangent frame as the incision. Only configured sites have a vessel.
-#[derive(Clone, Copy)]
-pub(super) struct AortaSpec {
+pub(super) type HazardId = &'static str;
+
+// SCALABILITY: register a hazard in the site profile. Its ID joins the Rapier
+// sensor, interrupt and receipt. New kinds supply their own response and score,
+// without adding organ flags to Case, HUD or save data.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum HazardKind {
+    MajorVessel { bleed_rate: f32, repair_pairs_required: usize },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SurgicalHazardSpec {
+    pub id: HazardId,
+    pub patched_note: &'static str,
+    pub aborted_note: &'static str,
+    pub label: &'static str,
     pub center: Vec3,
     pub half_length: f32,
     pub radius: f32,
-    pub aorta_repair_pairs: usize,
     pub grace_secs: f32,
-    pub loss_per_sec: f32,
+    pub kind: HazardKind,
 }
-pub(super) const AORTA: AortaSpec = AortaSpec {
+
+pub(super) const AORTA: SurgicalHazardSpec = SurgicalHazardSpec {
+    id: "aorta", label: "AORTA",
+    patched_note: "Aorta nick — patched", aborted_note: "Aorta nick — aborted",
     center: Vec3::new(0., -0.006, 0.011),
-    half_length: 0.016,
-    radius: 0.0025,
-    aorta_repair_pairs: 1,
-    grace_secs: 60.,
-    loss_per_sec: 0.85,
+    half_length: 0.016, radius: 0.0025, grace_secs: 60.,
+    kind: HazardKind::MajorVessel { bleed_rate: 0.85, repair_pairs_required: 1 },
 };
+
+#[derive(Clone, Copy)]
+pub(super) struct TargetZone {
+    pub center: Vec2,
+    pub radius: f32,
+}
+
+// SCALABILITY: resolve anatomy once at admission, in metres relative to the
+// moving socket. Add landmarks, target footprints and hazard rows here. Film,
+// contact and world models consume this same plane, never separate pixel offsets.
+pub(super) struct CaseAnatomySpec {
+    pub half: Vec2,
+    pub landmarks: [Vec2; 3],
+    pub target_zone: TargetZone,
+    pub hazards: Vec<SurgicalHazardSpec>,
+    pub anchor: super::seam::SiteAnchor,
+}
+
+impl CaseAnatomySpec {
+    pub fn resolve(profile: SiteProfile, object: procedure::Object, seed: u64) -> Self {
+        let half = vec2(profile.half.x, 0.018);
+        let mut rng = Dice(seed ^ 0x7d1d_78da);
+        let center = if profile.reveal.progressive() {
+            vec2((rng.next() % 21) as f32 - 10., (rng.next() % 9) as f32 - 4.) * 0.001
+        } else { Vec2::ZERO };
+        let mut hazards = profile.hazards.to_vec();
+        // Flip the layout as a unit so the lower and upper approaches vary.
+        if rng.next() & 1 != 0 {
+            for hazard in &mut hazards { hazard.center.z *= -1.; }
+        }
+        Self {
+            half,
+            landmarks: [vec2(-0.88, -0.8), vec2(0.82, -0.67), vec2(-0.62, 0.84)].map(|p| p * half),
+            target_zone: TargetZone { center, radius: 0.0045 },
+            hazards,
+            anchor: super::seam::SiteAnchor::new(profile, object),
+        }
+    }
+
+    pub fn to_socket(&self, local: Vec2) -> Vec2 {
+        self.anchor.seat + Vec2::from_angle(-self.anchor.angle).rotate(local)
+    }
+
+    pub fn normalized(&self, local: Vec2) -> Vec2 {
+        (local / self.half + Vec2::ONE) * 0.5
+    }
+}
+
+pub(super) struct CaseSpec {
+    pub anatomy: CaseAnatomySpec,
+    pub steps: Vec<OperationStep>,
+}
 
 const HIDDEN: &[SiteDef] = &[SiteDef { regions: &exam::ZONES, profile: super::seam::INTERNAL }];
 #[derive(Clone, Copy, Default)]
@@ -57,7 +121,7 @@ pub(super) struct CaseDef {
     pub base_payout: i32,
     pub time_budget_secs: f32,
     pub risk_weight: f32,
-    pub plan_template: &'static [OperationStep],
+    pub steps: &'static [OperationStep],
 }
 
 impl CaseDef {
@@ -76,7 +140,7 @@ impl CaseDef {
             );
         }
         let mut plan = ProcedurePlan::new(
-            self.plan_template,
+            if self.steps.is_empty() { procedure::PREP_ONLY } else { self.steps },
             seed,
             object,
             self.time_budget_secs,
@@ -85,7 +149,7 @@ impl CaseDef {
         );
         plan.wash.exclude((!profile.reveal.progressive()).then_some(plan.closure.site));
         if self.modifiers.require_prep {
-            for step in &mut plan.steps {
+            for step in &mut plan.spec.steps {
                 if step.phase == procedure::Phase::Prep {
                     step.allow_skip = false;
                 }
@@ -119,7 +183,7 @@ const FOREIGN: CaseDef = CaseDef {
     base_payout: 100,
     time_budget_secs: 110.,
     risk_weight: 1.,
-    plan_template: procedure::RETRIEVAL,
+    steps: procedure::RETRIEVAL,
 };
 
 // Future scheduled appointments use scheduled:true and e.g. min_age:Some(60).
@@ -136,14 +200,14 @@ pub(super) const REGISTRY: &[CaseDef] = &[
         base_payout: 64,
         time_budget_secs: 75.,
         risk_weight: 0.75,
-        plan_template: &[],
+        steps: &[],
         ..FOREIGN
     },
     CaseDef {
         visibility: InternalHidden,
         sites: HIDDEN,
         label: "INTERNAL FOREIGN OBJECT",
-        plan_template: procedure::INTERNAL,
+        steps: procedure::INTERNAL,
         rarity: Rarity::Uncommon,
         weight: 70,
         severity_range: (3, 4),
@@ -159,7 +223,7 @@ pub(super) const REGISTRY: &[CaseDef] = &[
         sites: &[SiteDef { regions: &[Torso], profile: STANDARD }],
         weight: 32,
         base_payout: 85,
-        plan_template: procedure::SURFACE,
+        steps: procedure::SURFACE,
         ..FOREIGN
     },
     CaseDef {
@@ -173,14 +237,14 @@ pub(super) const REGISTRY: &[CaseDef] = &[
         severity_range: (2, 3),
         base_payout: 78,
         time_budget_secs: 82.,
-        plan_template: &[],
+        steps: &[],
         ..FOREIGN
     },
     CaseDef {
         visibility: InternalHidden,
         sites: HIDDEN,
         label: "INTERNAL FOREIGN OBJECT",
-        plan_template: procedure::INTERNAL,
+        steps: procedure::INTERNAL,
         rarity: Rarity::Rare,
         severity_range: (4, 5),
         base_payout: 142,
@@ -191,7 +255,7 @@ pub(super) const REGISTRY: &[CaseDef] = &[
 ];
 
 fn draw<'a>(rows: &'a [CaseDef], age: i32, rng: &mut Dice) -> Option<&'a CaseDef> {
-    let eligible = |d: &&CaseDef| d.weight>0 && !d.plan_template.is_empty() && d.min_age.is_none_or(|a| age>=i32::from(a));
+    let eligible = |d: &&CaseDef| d.weight>0 && !d.steps.is_empty() && d.min_age.is_none_or(|a| age>=i32::from(a));
     let tiers = POOL.map(|(tier,w)| {
         let total: u32 = rows.iter().filter(eligible).filter(|d| d.rarity==tier).map(|d| d.weight).sum();
         (tier,if total>0 { w } else { 0 },total)
@@ -271,6 +335,7 @@ pub(super) struct Case {
     pub wrong_exam: bool,
     pub scan: TreatmentZone,
     pub scan_result: bool,
+    pub film_hidden: bool,
 }
 
 fn signature(seed: u64) -> (Kind,TreatmentZone,usize,Room3d) {
@@ -301,8 +366,8 @@ pub(super) fn cycle_seed(seed:u64)->u64 {
     let current=row(seed);
     // Each distinct playable presentation appears once, irrespective of rarity.
     let key=|d:&CaseDef|(d.id,d.visibility);
-    let playable=REGISTRY.iter().enumerate().filter(|(i,d)|d.weight>0 && !d.plan_template.is_empty()
-        && !REGISTRY[..*i].iter().any(|r|r.weight>0 && !r.plan_template.is_empty() && key(r)==key(d)));
+    let playable=REGISTRY.iter().enumerate().filter(|(i,d)|d.weight>0 && !d.steps.is_empty()
+        && !REGISTRY[..*i].iter().any(|r|r.weight>0 && !r.steps.is_empty() && key(r)==key(d)));
     let Some((_,target))=playable.clone().chain(playable).skip_while(|(_,d)|key(d)!=key(current)).nth(1)
         else {return next_seed(seed)};
     seed_for(seed.wrapping_add(1),target)
@@ -330,8 +395,12 @@ pub(super) fn admission(c: &crate::career::Career) -> u64 {
 
 impl Case {
     pub fn first(seed: u64) -> Self {
+        let (def,zone) = select(seed, PatientChart::new(seed).age);
+        Self::from_def(seed, def, zone)
+    }
+
+    pub fn from_def(seed: u64, def: &'static CaseDef, zone: TreatmentZone) -> Self {
         let chart = PatientChart::new(seed);
-        let (def,zone) = select(seed,chart.age);
         let mut object = procedure::Object::new(seed,chart.severity,def.rarity==Rarity::Rare,def.props);
         // Keep both lips within the 60 mm skin window at every generated angle.
         object.angle*=0.23;
@@ -353,7 +422,7 @@ impl Case {
             },
             def, exam, rebuild: true, practice: false,
             rhythm: super::rhythm::Rhythm::new(seed,plan.baseline,chart.severity), plan,
-            wrong_room: false, wrong_exam: false, scan: zone, scan_result: false,
+            wrong_room: false, wrong_exam: false, scan: zone, scan_result: false, film_hidden: false,
         }
     }
 
@@ -381,7 +450,7 @@ impl Case {
             && (self.slot_open() || self.plan.cutting() && self.plan.incision.progress > 0.)
     }
     pub fn slot_open(&self) -> bool {
-        if self.plan.shortcuts.early() { return true; }
+        if self.plan.summary.shortcuts.early() { return true; }
         !self.placebo()
             && !self.plan.dressing
             && !self.done()
@@ -432,7 +501,7 @@ impl Case {
     pub fn placebo(&self) -> bool { self.exam.submitted && self.record.decisions.path==Path::Placebo }
     pub fn done(&self) -> bool { self.placebo() || self.plan.done() }
     pub fn active(&self,room: Room3d) -> bool {
-        (self.exam.submitted || self.practice) && self.def.target_room==room
+        if self.practice { room == Room3d::Op } else { self.exam.submitted && self.def.target_room == room }
     }
 
     pub fn fees(&self, game: &crate::game::Game, c: &crate::career::Career) -> Fees {
@@ -444,7 +513,7 @@ impl Case {
     pub fn prep_quality(&self) -> i32 {
         let mut total = 0;
         let mut clean = 0;
-        for step in &self.plan.steps {
+        for step in &self.plan.spec.steps {
             if step.phase==procedure::Phase::Prep {
                 total += 1;
                 if !step.skipped && step.completed { clean += 1; }
@@ -456,9 +525,9 @@ impl Case {
     pub fn complications(&self) -> u32 {
         let plan = &self.plan;
         u32::from(plan.critical) + u32::from(plan.flagged) + u32::from(plan.errors>=4)
-            + u32::from(plan.shortcuts.aorta_nicked)
+            + plan.summary.complications.len() as u32
             + u32::from(!self.record.diagnosis_correct && !self.placebo())
-            + plan.steps.iter().filter(|s| s.skipped).count() as u32
+            + plan.spec.steps.iter().filter(|s| s.skipped).count() as u32
     }
 
     pub fn report(&self,fees: Fees) -> (Invoice,i32) {
@@ -467,7 +536,7 @@ impl Case {
         let mut rep = if bill.complaint { -3 } else { 2 };
         if !self.placebo() {
             let p = &self.plan;
-            let skips = p.steps.iter().filter(|s| s.skipped).count() as i32;
+            let skips = p.spec.steps.iter().filter(|s| s.skipped).count() as i32;
             let penalty = (p.overdue()*0.45).ceil() as i32 + i32::from(p.errors)*4
                 + skips*9 + (100-p.accuracy())/5 + p.loss.peak as i32/6
                 + 12*i32::from(p.critical);
@@ -476,7 +545,7 @@ impl Case {
             rep -= (i32::from(p.errors) + skips + (p.overdue()/12.).ceil() as i32
                 + 2*i32::from(p.critical)).min(15);
             bill.complaint |= p.critical || p.errors>=8;
-            bill = super::clinic_hub::score_operation(bill, p);
+            bill = super::clinic_hub::resolve_procedure_outcome(bill, &p.summary);
         }
         // Room penalties are posted once, with the signed invoice.
         if self.wrong_room { bill.supplies += 28; bill.risk += 18; }
@@ -504,7 +573,7 @@ impl Case {
 
     pub fn kit(&self) -> impl Iterator<Item=ToolId> + '_ {
         let cheap = self.record.decisions.path==Path::Cheap;
-        self.def.plan_template.iter().flat_map(move |s| {
+        self.plan.spec.steps.iter().flat_map(move |s| {
             let id = if cheap { s.alternate.or(s.required_tool) } else { s.required_tool };
             let cover = (s.kind==procedure::Action::Seal).then_some(if cheap { ToolId::Pad } else { ToolId::Dressing });
             [id,cover].into_iter().flatten()
@@ -534,15 +603,12 @@ impl Case {
         if self.record.receipt.is_some() { return; }
         if self.practice {
             self.scan_result = false;
-            self.plan = Self::first(self.record.seed).plan;
+            self.plan = Self::from_def(self.record.seed, self.def, self.zone()).plan;
             if self.wrong_exam { self.plan.delay=12.; }
         }
         self.practice = false;
         self.exam.record(&mut self.record);
-        if self.record.decisions.path == Path::Cheap {
-            self.plan.choose_blade(ToolId::CheapScalpel);
-            self.plan.blade_selected = false;
-        }
+
         self.exam.submitted = true;
         self.scan = self.record.diagnosed_zone;
         self.plan.located = self.exam.located || self.spotted;
@@ -551,9 +617,10 @@ impl Case {
 
     // Returning to the hub abandons this attempt, never the signed diagnosis.
     pub fn restart_operation(&mut self) {
-        self.plan = Self::first(self.record.seed).plan;
+        self.plan = Self::from_def(self.record.seed, self.def, self.zone()).plan;
         self.plan.located = self.exam.located || self.spotted;
         self.scan_result = false;
+        self.film_hidden = false;
         self.rebuild = true;
         if self.wrong_exam { self.plan.delay = 12.; }
     }
@@ -567,13 +634,17 @@ impl Case {
     }
 
     pub fn zone(&self) -> TreatmentZone { self.record.true_zone }
+    pub fn show_film(&self) -> bool {
+        self.scan_result || (self.plan.cutting() && !self.plan.interrupted() && !self.film_hidden)
+    }
+
     pub fn film(&self) -> Film {
         let r = &self.record;
         let Some(zone) = self.exam.vitals.scanned() else {
             return Film { zone: self.scan, finding: Finding::NoScan };
         };
         let finding = if zone!=r.true_zone { Finding::Normal }
-            else if self.done() && !self.placebo() && r.diagnosis_correct { Finding::Resolved(r.true_kind) }
+            else if self.done() && !self.plan.aborted() && !self.placebo() && r.diagnosis_correct { Finding::Resolved(r.true_kind) }
             else { Finding::Affected(r.true_kind) };
         Film { zone,finding }
     }
@@ -612,7 +683,7 @@ pub(super) fn prepare(
         work.bench.clear_patient();
         work.exam_bench.clear_patient();
         work.case = Case::first(seed);
-        hub.refresh_funds(&work, &clinic.game);
+        if work.test_cash.is_none() { hub.refresh_funds(&work, &clinic.game); }
         if !signed && !practice { hub.replace_unsigned(seed); }
         if practice { work.practice(); }
         work.drawer.close();
@@ -640,7 +711,9 @@ pub(super) fn prepare(
         &mut work.bench,
         Room3d::Op,
     );
-    work.case.plan.closure.site.radius = sockets.get(work.case.zone()).half.z;
+    let radius = sockets.get(work.case.zone()).half.z;
+    work.case.plan.spec.anatomy.anchor.radius = radius;
+    work.case.plan.closure.site.radius = radius;
     let socket = sockets.get(work.case.zone());
     let sheet = meshes.add(super::geometry::surgical_drape(&sockets, socket));
     let frame = super::garment::opening(
@@ -682,7 +755,7 @@ pub(super) fn prepare(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     fn example(v:CaseVisibility)->Case {
         (0..1000).map(Case::first).find(|c|c.def.visibility==v).unwrap()
@@ -769,12 +842,13 @@ mod tests {
         c.plan.access(Some(vec2(0.06,0.)),true,true,dt);
         assert!(c.plan.incision.hint);
         for i in 0..=30 {c.plan.access(point(i as f32/30.,0.),i==0,true,dt);}
+        c.plan.access(None,false,false,dt);
         assert_eq!((c.plan.incision.mark,c.plan.incision.progress,c.plan.loss.trace_end),(1.,0.,0.));
         assert!(!c.slot_open() && !c.prop_present());
         c.plan.access(None,false,false,dt);
-        for i in 0..=15 {c.plan.access(point(i as f32/30.,0.),i==0,true,dt);}
+        for i in 0..=7 {c.plan.access(point(i as f32/30.,0.),i==0,true,dt);}
         let mid=c.plan.incision.progress;
-        assert!((0.45..0.55).contains(&mid));
+        assert!((0.20..0.26).contains(&mid));
         c.plan.access(point(0.9,0.02),false,false,dt);
         c.plan.access(point(0.3,0.),false,false,dt);
         c.plan.access(None,false,false,dt);
@@ -784,9 +858,9 @@ mod tests {
         let reset=Case::first(c.record.seed);
         assert_eq!((reset.plan.incision.mark,reset.plan.incision.progress,reset.plan.loss.trace_end),(0.,0.,0.));
         assert!(!reset.prop_present() && !reset.plan.focused());
-        for i in 15..=30 {
+        for i in 7..=30 {
             let last=c.plan.incision.progress;
-            c.plan.access(point(i as f32/30.,0.),i==15,true,dt);
+            c.plan.access(point(i as f32/30.,0.),i==7,true,dt);
             assert!(last<=c.plan.incision.progress);
             assert_eq!(c.prop_present(),c.plan.incision.progress>=0.95);
         }
@@ -813,7 +887,7 @@ mod tests {
             props: &[Shape::Ring],
             modifiers: Modifiers { require_prep: true },
             visibility: InternalHidden,
-            plan_template: procedure::INTERNAL,
+            steps: procedure::INTERNAL,
             ..FOREIGN
         };
         let mut c = Case::first(81);
@@ -858,7 +932,7 @@ mod tests {
         assert!(tested>50);
     }
 
-    fn field_app() -> (App,u64) {
+    pub(in crate::op3d) fn field_app() -> (App,u64) {
         use super::super::{Clinic, Game, clinic_hub::ClinicState, fx, style::MeshCache};
         let mut app = App::new();
         let mut meshes = Assets::default();
@@ -945,7 +1019,7 @@ mod tests {
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F6);
         app.update();
         let work = app.world().resource::<Workspace>();
-        assert_eq!(work.case.plan.shortcuts, Default::default());
+        assert_eq!(work.case.plan.summary.shortcuts, Default::default());
         assert_eq!(work.case.plan.closure.count(), 0);
     }
 
@@ -964,18 +1038,18 @@ mod tests {
             c.scan = c.zone();
             c.xray(true);
             c.plan.finish();
-            for end in [0.038, 0.] {
+            for end in [0.038, -0.024] {
                 c.plan.access(Some(vec2(-0.038, 0.)), true, true, 0.016);
                 c.plan.access(Some(vec2(end, 0.)), false, true, 0.016);
                 c.plan.access(None, false, false, 0.016);
             }
             assert!(c.exposed() && !c.prop_present());
             c.plan.choose_blade(ToolId::CheapScalpel);
-            let z = c.plan.closure.site.profile.aorta.unwrap().center.z;
+            let z = c.plan.spec.anatomy.hazards[0].center.z;
             c.plan.access(Some(vec2(-0.03, z)), true, true, 0.016);
             c.plan.access(Some(vec2(0., z)), false, true, 0.016);
-            assert!(c.plan.bleeding_active);
-            c.plan.proper_scalpel_charged = true;
+            assert!(c.plan.interrupted());
+            assert!(c.plan.blade_fee() > 0);
         }
         app.update();
         let world = app.world_mut();
@@ -991,8 +1065,8 @@ mod tests {
         assert_eq!(c.record.seed, cycle_seed(original));
         assert_eq!(c.record.appearance_summary, patient::generate_appearance(c.record.seed).appearance_summary);
         assert!(work.bench.held().is_none() && c.def.visibility == Surface);
-        assert!(c.plan.repair.is_none() && !c.plan.bleeding_active && !c.plan.proper_scalpel_charged);
-        assert_eq!(c.plan.shortcuts, Default::default());
+        assert!(c.plan.active_interrupt.is_none() && c.plan.summary.complications.is_empty() && c.plan.blade_fee() == 0);
+        assert_eq!(c.plan.summary.shortcuts, Default::default());
         assert_eq!(c.plan.closure.count(), 0);
         assert_eq!((c.plan.incision.path.mask, c.plan.incision.spread, c.plan.grip), (0, 0., 0.));
         assert_eq!(world.resource::<Rig>().zoom, 0.);
@@ -1015,9 +1089,9 @@ mod tests {
             assert_eq!(c.plan.wash.coverage(),0.);
             let s=&c.plan.closure;
             assert!(!s.armed && s.selected.is_none() && s.tip.is_none() && s.count()==0);
-            assert!(c.plan.steps.iter().map(|s|s.kind).eq(c.def.plan_template.iter().map(|s|s.kind)));
-            assert_eq!(c.plan.steps.iter().any(|s|s.kind==procedure::Action::Extract),v!=Surface);
-            assert_eq!(c.plan.steps.iter().any(|s|s.kind==procedure::Action::Access),v==InternalHidden);
+            assert!(c.plan.spec.steps.iter().map(|s|s.kind).eq(c.def.steps.iter().map(|s|s.kind)));
+            assert_eq!(c.plan.spec.steps.iter().any(|s|s.kind==procedure::Action::Extract),v!=Surface);
+            assert_eq!(c.plan.spec.steps.iter().any(|s|s.kind==procedure::Action::Access),v==InternalHidden);
         }
     }
 
@@ -1045,10 +1119,11 @@ mod tests {
                 }
             }
             assert!(p.wash.coverage() > 0.);
-            assert_eq!(p.shortcuts.office_prep, path == Path::Cheap);
+            assert_eq!(p.summary.shortcuts.office_prep, path == Path::Cheap);
             assert_eq!(p.loss.value, 0.);
             assert!(p.loss.drops.iter().all(|d| d.radius == 0.));
             p.finish();
+            p.choose_blade(if path == Path::Cheap { ToolId::CheapScalpel } else { ToolId::Scalpel });
             let h = p.closure.site.profile.half.x;
             for pass in 0..2 {
                 p.access(Some(vec2(-h, 0.)), true, true, 0.016);
@@ -1056,19 +1131,19 @@ mod tests {
                 p.access(None, false, false, 0.016);
                 if pass == 0 {
                     assert_eq!((p.incision.progress, p.loss.value), (0., 0.));
-                    assert!(!p.shortcuts.dull_blade);
+                    assert_eq!(p.blade_fee(),0);
                 }
             }
             assert!(p.accessed);
             p.tick(0.016, None, 0, &mut vec![]);
             let launched = p.loss.drops.iter().filter(|d| d.radius > 0.).count();
-            results.push((before.supplies, p.incision.deviation, p.loss.peak, launched));
+            results.push((before.supplies, p.summary.cut.deviation(), p.loss.peak, launched));
             let bill = c.report(fees).0;
-            assert_eq!(bill.shortcuts.dull_blade, path == Path::Cheap);
+            assert_eq!(bill.lines.fees, if path == Path::Cheap { 0 } else { super::super::tools::PRECISION.use_cost });
             assert_eq!(bill.risk - before.risk, if path == Path::Cheap { OFFICE_PREP_SUSPICION } else { 0 });
         }
         let (clean, cheap) = (results[0], results[1]);
-        assert!(cheap.0 < clean.0 && cheap.1 > clean.1 && cheap.2 > clean.2 && cheap.3 > clean.3);
+        assert!(cheap.0 < clean.0 && cheap.1 == clean.1 && cheap.2 > clean.2 && cheap.3 > clean.3);
     }
 
     #[test]

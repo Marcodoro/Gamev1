@@ -238,10 +238,10 @@ impl Bench {
 
     pub fn supply_blades(&mut self, career: &crate::career::Career) {
         for spec in super::tools::SCALPELS {
-            let tool = spec.id.quote(career);
+            let tool = spec.tool.quote(career);
             self.stock(tool);
-            self.spawn(tool, spec.id.dock());
-            if self.grip.is_none() { self.put_back(spec.id); }
+            self.spawn(tool, spec.tool.dock());
+            if self.grip.is_none() { self.put_back(spec.tool); }
         }
     }
     pub fn prepare_pan(&mut self, object: super::procedure::Object) {
@@ -927,10 +927,10 @@ mod tests {
             bench.advance(DT, None, 0.);
         }
         for spec in super::super::tools::SCALPELS {
-            let (t, pos, _, _) = bench.poses().find(|(t,..)| t.id == spec.id).unwrap();
+            let (t, pos, _, _) = bench.poses().find(|(t,..)| t.id == spec.tool).unwrap();
             assert!(TRAY.contains(pos) && (pos.y - TRAY.top.y - t.half.y).abs() < 0.003);
             let ray = bevy::shape::Ray3d::new(pos + Vec3::Y, bevy::prelude::Dir3::NEG_Y);
-            assert_eq!(super::super::hit_tool(&bench, ray, false).unwrap().id, spec.id);
+            assert_eq!(super::super::hit_tool(&bench, ray, false).unwrap().id, spec.tool);
         }
         let pos = bench.world.bodies[id].translation();
         assert!(TRAY.contains(pos) && (pos.y - TRAY.top.y - tool.half.y).abs() < 0.003);

@@ -123,27 +123,45 @@ pub const BLADE: ToolDef = ToolDef {
     clearance: 0.00055,
     ..instrument(Scalpel, "PROPER SCALPEL", Design::Blade, DEFINITIONS.len(), BLADE_HALF, BLADE_HALF.z, Action::Access)
 };
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum BladeFinish { Utility, Machined }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ToolVisualStyle { Rusty, CleanSurgical }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToolCategory { Scalpel }
+
+// SCALABILITY: register an instrument once. The inventory handle links its
+// bay, cost, physical envelope and both model instances. A new category
+// supplies a contact handler, while more blades use the same sweep.
 #[derive(Clone, Copy)]
-pub(super) struct ScalpelSpec {
-    pub id: ToolId,
-    pub cost: i32,
+pub(super) struct ToolSpec {
+    pub id: &'static str,
+    pub tool: ToolId,
+    pub display_name: &'static str,
+    pub category: ToolCategory,
+    pub use_cost: i32,
     pub cut_speed: f32,
-    pub depth: f32,
-    pub radius: f32,
-    pub finish: BladeFinish,
+    pub cut_width: f32,
+    pub cut_depth: f32,
+    pub off_line_trauma_mult: f32,
+    pub visual_style: ToolVisualStyle,
+    pub edge_loss: f32,
+    pub dock_x: f32,
+    pub tier: ToolTier,
 }
-pub(super) const CHEAP: ScalpelSpec = ScalpelSpec {
-    id: CheapScalpel, cost: 0, cut_speed: 1.65, depth: 0.0048,
-    radius: 0.0031, finish: BladeFinish::Utility,
+
+pub(super) const CHEAP: ToolSpec = ToolSpec {
+    id: "cheap_rusty_scalpel", tool: CheapScalpel, display_name: "RUSTY SCALPEL",
+    category: ToolCategory::Scalpel, use_cost: 0, cut_speed: 1.65,
+    cut_depth: 0.0048, cut_width: 0.0062, off_line_trauma_mult: 1.65,
+    visual_style: ToolVisualStyle::Rusty, edge_loss: 8., dock_x: -0.012, tier: ToolTier::Cheap,
 };
-pub(super) const PRECISION: ScalpelSpec = ScalpelSpec {
-    id: Scalpel, cost: 35, cut_speed: 0.94, depth: 0.0014,
-    radius: 0.0012, finish: BladeFinish::Machined,
+pub(super) const PRECISION: ToolSpec = ToolSpec {
+    id: "proper_scalpel", tool: Scalpel, display_name: "PROPER SCALPEL",
+    category: ToolCategory::Scalpel, use_cost: 35, cut_speed: 0.94,
+    cut_depth: 0.0014, cut_width: 0.0024, off_line_trauma_mult: 0.8,
+    visual_style: ToolVisualStyle::CleanSurgical, edge_loss: 0., dock_x: 0.012, tier: ToolTier::Proper,
 };
-pub(super) const SCALPELS: [ScalpelSpec; 2] = [CHEAP, PRECISION];
+pub(super) const SCALPELS: &[ToolSpec] = &[PRECISION, CHEAP];
 pub(super) const CATALOG: [ToolId; DEFINITIONS.len()] = {
     let mut list = [Swab; DEFINITIONS.len()];
     let mut i = 0;
@@ -211,11 +229,14 @@ impl ToolId {
 
     pub fn def(self) -> ToolDef {
         match self {
-            Scalpel => BLADE,
-            CheapScalpel => ToolDef {
-                id: self, label: "CHEAP SCALPEL", dock: BLADE.dock + 1,
-                offset: Vec3::new(-BLADE.offset.x, 0., 0.), ..BLADE
-            },
+            Scalpel | CheapScalpel => {
+                let spec = self.scalpel().unwrap();
+                ToolDef {
+                    id: self, label: spec.display_name,
+                    dock: BLADE.dock + SCALPELS.iter().position(|row| row.id == spec.id).unwrap(),
+                    offset: Vec3::new(spec.dock_x, 0., 0.), ..BLADE
+                }
+            }
             Diagnostic(id) => ToolDef {
                 action: None,
                 ..instrument(
@@ -231,8 +252,8 @@ impl ToolId {
             _ => DEFINITIONS[CATALOG.iter().position(|&id| id == self).unwrap()],
         }
     }
-    pub fn scalpel(self) -> Option<ScalpelSpec> {
-        SCALPELS.into_iter().find(|spec| spec.id == self)
+    pub fn scalpel(self) -> Option<ToolSpec> {
+        SCALPELS.iter().copied().find(|s| s.tool == self && s.category == ToolCategory::Scalpel)
     }
 
     pub fn name(self) -> &'static str {
@@ -249,7 +270,8 @@ impl ToolId {
     pub fn tier(self) -> ToolTier {
         match self {
             Diagnostic(id) => id.spec().tier,
-            Wipe | Pliers | Tape | Pad | CheapScalpel => ToolTier::Cheap,
+            Scalpel | CheapScalpel => self.scalpel().unwrap().tier,
+            Wipe | Pliers | Tape | Pad => ToolTier::Cheap,
             _ => ToolTier::Proper,
         }
     }
@@ -353,14 +375,14 @@ pub(super) struct Residue(ToolId);
 pub(super) fn return_bays(work: Res<super::Workspace>,rig: Res<super::Rig>,
     mut bays: Query<(&ReturnBay,&mut Visibility)>,
     mut marks: Query<(&Residue,&mut Visibility),Without<ReturnBay>>) {
-    let notes = work.case.plan.shortcuts;
+    let notes = work.case.plan.summary.shortcuts;
     for (mark,mut vis) in &mut marks {
         vis.set_if_neq(if notes.dirty(mark.0) {Visibility::Inherited} else {Visibility::Hidden});
     }
     let count = rig.room==Room3d::Op && work.case.plan.current().kind==super::procedure::Action::Count;
     for (bay,mut vis) in &mut bays {
         let out = work.bench.outstanding().any(|id| id==bay.0);
-        let show = count && !notes.dirty(bay.0) && if bay.1 { !out && work.case.plan.used.contains(&bay.0) } else { out };
+        let show = count && !notes.dirty(bay.0) && if bay.1 { !out && work.case.plan.summary.used.contains(&bay.0) } else { out };
         vis.set_if_neq(if show { Visibility::Inherited } else { Visibility::Hidden });
     }
 }
@@ -375,33 +397,51 @@ fn count(room: Room3d) -> usize {
 }
 
 // Model follows the same Bench body used for picking, carrying and returns.
-pub(super) fn scalpel(commands: &mut Commands, parent: Entity, kit: &super::fx::Kit) {
-    for spec in SCALPELS {
-        let utility = spec.finish == BladeFinish::Utility;
-        let root = commands.spawn((
-            ChildOf(parent), Model(spec.id), super::patient::Motion,
-            Transform::default(), Visibility::Hidden,
-        )).id();
-        let scale = if utility { vec3(1.9, 2.1, 2.6) } else { vec3(1.9, 1.9, 1.9) };
+// One tip-local model for tray, hand and cutting close-up.
+pub(super) fn blade_model(commands: &mut Commands, parent: Entity, kit: &super::fx::Kit, style: ToolVisualStyle) {
+    let edge = match style {
+        ToolVisualStyle::Rusty => &kit.worn,
+        ToolVisualStyle::CleanSurgical => &kit.rail,
+    };
+    commands.spawn((ChildOf(parent), Mesh3d(kit.blade.clone()), MeshMaterial3d(edge.clone()),
+        Transform::IDENTITY, bevy::light::NotShadowCaster));
+    let mut piece = |x: f32, y: f32, size: Vec3, roll: f32, mat: &Handle<StandardMaterial>| {
         commands.spawn((
-            ChildOf(root), Mesh3d(kit.blade.clone()),
-            MeshMaterial3d(if utility {kit.worn.clone()} else {kit.rail.clone()}),
-            Transform::from_translation(BLADE.tip)
-                .with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2))
-                .with_scale(scale),
+            ChildOf(parent), Mesh3d(kit.rounded.clone()), MeshMaterial3d(mat.clone()),
+            Transform::from_xyz(x,y,0.).with_rotation(Quat::from_rotation_z(roll)).with_scale(size),
             bevy::light::NotShadowCaster,
         ));
-        // Chunky, uneven putty wrap versus a narrow dark ferrule.
-        for z in if utility { &[0.022, 0.044, 0.067][..] } else { &[0.038][..] } {
-            commands.spawn((
-                ChildOf(root), Mesh3d(kit.rounded.clone()),
-                MeshMaterial3d(if utility {kit.residue.clone()} else {kit.nylon.clone()}),
-                Transform::from_xyz(0., 0., *z)
-                    .with_rotation(Quat::from_rotation_x(if utility { -0.13 } else { 0. }))
-                    .with_scale(vec3(0.015, 0.021, if utility {0.016} else {0.007})),
-                bevy::light::NotShadowCaster,
-            ));
+    };
+    match style {
+        ToolVisualStyle::Rusty => {
+            piece(0.010, -0.0004, vec3(0.005,0.004,0.002), -0.15, &kit.residue);
+            piece(0.016, 0.0003, vec3(0.004,0.0048,0.0023), 0.07, &kit.residue);
+            piece(0.054, 0., vec3(0.055,0.0092,0.0066), -0.016, &kit.residue);
+            for (x, roll) in [(0.036, -0.16), (0.044, 0.08), (0.072, -0.1)] {
+                piece(x, 0., vec3(0.0056,0.010,0.0071), roll, &kit.worn);
+            }
         }
+        ToolVisualStyle::CleanSurgical => {
+            piece(0.055, 0., vec3(0.065,0.0085,0.006), 0., &kit.sterile);
+            piece(0.026, 0., vec3(0.004,0.0089,0.0065), 0., &kit.nylon);
+            piece(0.079, 0., vec3(0.003,0.009,0.0065), 0., &kit.rail);
+        }
+    }
+}
+
+pub(super) fn scalpel(commands: &mut Commands, parent: Entity, kit: &super::fx::Kit) {
+    for spec in SCALPELS {
+        let root = commands.spawn((
+            ChildOf(parent), Model(spec.tool), super::patient::Motion,
+            Transform::default(), Visibility::Hidden,
+        )).id();
+        let tip = commands.spawn((
+            ChildOf(root), Visibility::Inherited,
+            Transform::from_translation(BLADE.tip)
+                .with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2))
+                .with_scale(Vec3::splat(1.9)),
+        )).id();
+        blade_model(commands, tip, kit, spec.visual_style);
     }
 }
 // Local to PREP.top. The rear lip must remain inside the cabinet at full travel.

@@ -1,4 +1,4 @@
-# Minor Complications · Stage 5D.2 · Minor_Complicationsv0.9.10.1 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
+# Minor Complications · Stage 5D.2 · Minor_Complicationsv0.9.10.2 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
 
 See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVED_TOOLS.md).
 
@@ -14,12 +14,13 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - Direct OP opens practice with a borrowed kit. PREVIEW has a separate ledger. Clinic invoices post once.
 - Hold the tool on the top strip and drag it to the site, or pick one from the prep table and hold T to transfer.
 - The left handle exposes the cheap drawer. Q/E turn, T carries back. Esc/RMB returns to Overview. Debug N rerolls.
-- SCROLL and Z keep anchored zoom. The default 360P canvas follows the full window aspect. F9 toggles native and 360P. Settings also offers 270P. FPS / ms is on by default in debug and release.
+- SCROLL and Z keep anchored zoom. The default 360P canvas follows the full window aspect. Shift+F9 toggles native and 360P with dev tools enabled. Settings also offers 270P. FPS / ms is on by default in debug and release.
 - Keep UNLIMITED_CASH enabled in both builds until explicitly disabled by the user. €99,999 refills without replacing saved cash.
 
 ## Active case and equipment
 
-- Exam requires a matching X-ray or steady probe and the matching clipboard site to send an internal case to OP. Practice uses X-RAY AND VERIFY instead. After prep, drag the marker along the work area, release, then choose a blade and trace the mark. Either direction works. Resume over any missed sections. The edges part behind the blade. A lateral drag can widen the exposed part. At 95% the cut completes. Grip with forceps and drag slowly to the right. Select the suture kit and join matching edges by clicking or dragging.
+- Internal cases require matching imaging and a matching clipboard site. Practice uses X-RAY AND VERIFY. Read the film by matching the three skin landmarks, target ring and vessel stripe. X toggles the film during Access.
+- Drag freely on the skin for at least 12 mm and lift. CLEAR MARK works until the first cut. Select a blade and cut through the target. Lift to expose it. A miss remains visible and can be extended in any direction. Grip with forceps and drag slowly right. Select the suture kit and join matching edges.
 - Surface Closure restores the torso Seal protocol from commit 20fdf5e. The night-cart archive is a different design. The restored case uses the current prep, suture, dressing and count flow without extraction.
 - Both scalpels rest in the tray’s centre channel beside the swab, forceps, suture kit and sterile dressing. Hold T while carrying a blade or use its strip button after marking. Both routes move the same tool.
 - The drawer has the office glass, loose pliers, budget kit and off-brand pad. The two kits reuse the Strip and Tape inventory slots.
@@ -28,10 +29,16 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - Heat and shoulder rows have zero weight and no template until complete kits return. Scheduled cases can use min_age Some(60).
 - Rerolls reject the last case, zone and size combination. Object shape, angle, seating, budget and extra fragment vary by seed.
 
+## Step 1B · OP test mode
+
+- F9 opens the test panel in both builds. Choose a registry row or JUMP TO OP for the current case. Authored cases start after prep. The two inactive rows offer PREP ONLY. Use +$500 TEST CASH to fund the isolated test balance. RESET STATE starts the selected test over at $0. Back from practice restores the parked session. Set `DEV_TEST_TOOLS_ENABLED` to false before distribution.
+- BLOOD AMOUNT runs from 0.10 to 4.00, default 1.00. Drag for live visual feedback and release to log once. It leaves loss, scoring and the repair timer unchanged.
+- `CaseAnatomySpec` supplies the X-ray and physical site. A `SurgicalHazardSpec` contact suspends the current case step via `ComplicationInterrupt`. `ToolSpec` controls rusty and clean models, cost and reach. `ProcedureSummary` tracks the attempt until `resolve_procedure_outcome` grades it. Off-line cuts, extra travel and reversals can cost up to 12 in trauma deductions and 4 suspicion.
+
 ## OP shortcuts
 
-- Access uses your blade choice independently of the signed kit. CHEAP costs $0 and has a faster, wider, deeper cut. PROPER reserves $35 on first cutting contact. Lifting, marking and switching are free. The signed invoice includes the fee once. The existing unlimited build balance remains enabled.
-- On internal sites, sweeping too far toward the lower edge can nick the conduit. A fast slash adds reach even with PROPER. TAKE SUTURE and drag between matching eyes within 60 seconds. Resume the unfinished cut. The default repair needs one pair and costs 6 payout and 1 suspicion. A timeout ends the case with zero payout, a complaint and 8 extra suspicion.
+- Access uses your blade choice independently of the signed kit. RUSTY costs $0 and has a faster, wider, deeper cut. PROPER reserves $35 on first cutting contact. Lifting, marking and switching are free. The signed invoice includes the fee once. The existing unlimited build balance remains enabled.
+- On internal sites, sweeping across the vessel stripe can nick the conduit. A fast slash adds reach even with PROPER. TAKE SUTURE and drag between matching eyes within 60 seconds. Resume the unfinished cut. The default repair needs one pair and costs 6 payout and 1 suspicion. A timeout ends the case with zero payout, a complaint and 8 extra suspicion.
 - Seal counts only its own stitches. FINISH (2/5) [RISK] keeps the two real bridges and leaves the other eyes open through dressing and report. This costs 12 payout and 1 suspicion. The report shows “2/5 pairs — optimistic”. A full set finishes automatically without the shortcut penalty.
 - The budget kit retains its existing prep risk. Blade wear and loss follow actual cutting contact.
 - At tool count choose CLEAN RETURN (included in the quoted kit) or DRAWER on a used tool (+€1 saved, +1 suspicion per occupied bay). For a manual return, hold the tool, press T and release over the open drawer. Unwashed instruments settle in the drawer and block their bay for the rest of the case.
@@ -40,7 +47,7 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 ## Stage 5D.2
 
 - [The low-poly art bible](LOW_POLY_ART_BIBLE.md) is the authoritative art reference. The game version is embedded from the first line of this document.
-- The layer 0 camera uses 360 physical rows and a rounded aspect-correct width (640 at 16:9, 860 at 3440×1440). Nearest upscale uses the existing layer 1 ImageNode and native UI camera. MSAA and screen-space AA are off. F9 invalidates the cached view. Mouse input follows the actual lens extent, including DPI scaling and non-integer canvas ratios. The monitor keeps its mounted aspect.
+- The layer 0 camera uses 360 physical rows and a rounded aspect-correct width (640 at 16:9, 860 at 3440×1440). Nearest upscale uses the existing layer 1 ImageNode and native UI camera. MSAA and screen-space AA are off. Switching resolution invalidates the cached view. Mouse input follows the actual lens extent, including DPI scaling and non-integer canvas ratios. The monitor keeps its mounted aspect.
 - Only static steel and fabric use precomputed mips. Bevy 0.20.1 updates the base level on reused textures, leaving the old white levels visible at a distance. Live 128² work surfaces now have one nearest-sampled level. The key is 17,600 lm. The close field uses contact shading and suspends the room shadow pass.
 - During verification the patient wears the gown and the visible object sits in an open cuff. CONFIRM SITE or X-RAY AND VERIFY fits the surgical drape over the patient. The site frame locates the chamfered opening. The sheet clears the hands and shoes and drops over both sides and the foot. The surgical towel rests on the binding.
 - Mirrored upper limbs use torso and thigh caps. Smaller hands, thumbs, shoulder cuffs and the shared faceted head work in all three poses. Each head has seeded 2.2–5.5 second pauses, paired 80/60/120 ms shutters, pupils, occasional double blinks and small changes of gaze.
@@ -54,7 +61,7 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - The Main Menu reads the version token after `Minor_Complications` in the document title at setup. `include_str!` embeds it in standalone builds. Keep the token on the first line. See [Add 3D content](CODE_MAP.md#add-3d-content) for the authoring checklist and [low-poly art bible](LOW_POLY_ART_BIBLE.md) for the art reference.
 - `style.rs` caches shared handles and defines the matte palette and facet budgets. Eight-sided lofts, mirrored arms, stepped cuffs, beveled shoes and seeded hair, brows and accessories replace the smooth patient. Each BodyArchetype resolves to the same proportions in the waiting area, Exam and OP. A new queue seat prefers a different build while retaining its case presentation. Assigned patients retain their seeds.
 - The fitted opening, imaging mark, faceted work plane, surgical drape, folded surgical towel and three-link thread bridges share the socket and site profile. Steel uses a 0.49 roughness factor with a filtered brushed texture. Coated parts stay matte. The surgical drape has a twelve-sided binding with extra chamfer clearance across the broadest socket. ToolDef supplies the tray slot, bounds, grip, contact and action. The existing room anchors, single shadow key, SMAA Medium and native UI remain.
-- CaseDef selects sites, props and prep modifiers. PropDef supplies a mesh, finish, seat, hit volume and lift. RevealSpec and ClosureSpec share the same dimensions. Hidden geometry is seated on admission, shadowless and covered until blade contact. Two panels then part in either direction under the blade. The picking gate unlocks at 95%. Forceps follow the lift. Surface uses no prop. External keeps its sleeve opening and excluded wash footprint.
+- CaseDef selects sites, props and prep modifiers. PropDef supplies a mesh, finish, seat, hit volume and lift. RevealSpec and ClosureSpec share the same dimensions. Hidden geometry is seated on admission, shadowless and covered until blade contact. Two panels then part in either direction under the blade. Target exposure unlocks picking. Forceps follow the lift. Surface uses no prop. External keeps its sleeve opening and excluded wash footprint.
 - LOSS FX MILD uses a pool of 18 faceted droplets. Contact displaces them locally, short gravity steps carry them to the surface or fabric and the existing maps carry the contact trace. Surgical towel pressure clears settled drops. OFF hides both layers. Neither prep nor the marker emits droplets.
 - Intel Iris Xe release samples in an isolated 1280×720 window averaged 66 FPS in OP overview, 75 at the tray, 57 while marking, 54 during access, 55 during extraction and 66 in closure. The 360P preset sampled 61–78 FPS in the same intervals. These are short samples from the final capture build. Use 360P for more headroom on integrated graphics.
 

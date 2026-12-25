@@ -8,6 +8,7 @@ mod displays;
 mod exam;
 mod fx;
 mod field;
+mod dev;
 mod garment;
 mod lighting;
 mod layout;
@@ -51,6 +52,9 @@ const AMBER: Color = Color::srgb_u8(0xc9, 0x8b, 0x32);
 use style::CHARCOAL;
 
 pub struct OpRoomPlugin;
+
+// Both build profiles use the same gate. Disable before distribution.
+pub const DEV_TEST_TOOLS_ENABLED: bool = true;
 
 // Keep the refill active in debug and release until the user requests otherwise.
 const UNLIMITED_CASH: bool = true;
@@ -113,6 +117,8 @@ impl Plugin for OpRoomPlugin {
                 warm.pending = pending;
             });
         app.init_resource::<Warmup>()
+            .init_resource::<dev::Panel>()
+            .init_resource::<dev::DevTuneSettings>()
             .init_resource::<Mode>()
             .init_resource::<fx::GoreLevel>()
             .init_resource::<fx::SurfaceStainCanvas>()
@@ -122,14 +128,17 @@ impl Plugin for OpRoomPlugin {
             .init_resource::<scene::TablePlacement>()
             .insert_resource(DirectionalLightShadowMap { size: lighting::SHADOW_SIZE })
             .add_systems(Startup, setup)
-            .add_systems(PreUpdate, (switch, fund_build).chain().after(InputSystems))
+            .add_systems(PreUpdate, (dev::input, switch.run_if(dev::unblocked), fund_build).chain().after(InputSystems))
             .add_systems(Update, (resize, ui::resize, lighting::sync_room_lighting.before(camera::navigate)))
-            .add_systems(Update, (camera::navigate,
-                (cases::prepare, interact, sync_models, tools::return_bays, patient::animate, garment::animate, ui::clipboard, ui::accounts, ui::update, ui::panels).chain().run_if(playing).run_if(|rig:Res<Rig>|rig.room!=Room3d::ClinicHub),
+            .add_systems(Update, (camera::navigate.run_if(dev::unblocked),
+                (cases::prepare, interact, sync_models, tools::return_bays, patient::animate, garment::animate, ui::clipboard, ui::accounts, ui::update, ui::panels).chain().run_if(playing).run_if(dev::unblocked).run_if(|rig:Res<Rig>|rig.room!=Room3d::ClinicHub),
                 (fx::sync, collection::sync, fx::seam_view, fx::upload, loss::hand).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
-                lighting::field_shadows, clinic_hub::occupants, patient::blink.run_if(playing), clinic_hub::update, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
+                lighting::field_shadows, clinic_hub::occupants, patient::blink.run_if(playing), clinic_hub::update.run_if(dev::unblocked), displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
         app.add_systems(Update, ui::fps.run_if(playing));
+        if DEV_TEST_TOOLS_ENABLED {
+            app.add_systems(Update, dev::render.run_if(|mode: Res<Mode>| mode.active()));
+        }
         #[cfg(debug_assertions)]
         app.add_systems(Update, scene::adjust_table.before(camera::navigate)
                 .run_if(playing));
@@ -311,7 +320,8 @@ fn switch(
 ) {
     use ui::{MenuAction, MenuState};
     if clinic.smoke { return; }
-    if mode.active() && window.focused && keys.just_pressed(KeyCode::F9) {
+    if mode.active() && window.focused && keys.just_pressed(KeyCode::F9)
+        && (!DEV_TEST_TOOLS_ENABLED || keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight)) {
         // Also invalidate a sleeping title screen when replacing the target.
         mode.set_changed();
         let pref = &mut clinic.game.prefs.resolution;
@@ -435,6 +445,7 @@ struct Workspace {
     case: cases::Case,
     session: Option<(bool, bool, u32, i32)>,
     preview: Option<Career>,
+    test_cash: Option<i32>,
     issued: Vec<Lot>,
     loaned: Vec<ToolId>,
     drawer: tools::Drawer,
@@ -450,7 +461,7 @@ impl Default for Workspace {
             bench: Bench::new(scene::TablePlacement::default().surface()),
             exam_bench: exam::bench(),
             case: cases::Case::first(0),
-            session: None, preview: None, issued: Vec::new(), loaned: Vec::new(),
+            session: None, preview: None, test_cash: None, issued: Vec::new(), loaned: Vec::new(),
             drawer: tools::Drawer::default(), hover_tool: None,
             hint: "", notice: ("", 0.), cash_flash: (CHARCOAL, 0.),
         }
@@ -618,8 +629,8 @@ impl Workspace {
         let p = &self.case.plan;
         !p.done()
             && p.current().kind == procedure::Action::Count
-            && p.used.contains(&id)
-            && !p.shortcuts.dirty(id)
+            && p.summary.used.contains(&id)
+            && !p.summary.shortcuts.dirty(id)
             && self.bench.eligible_return(id)
     }
 
@@ -630,7 +641,7 @@ impl Workspace {
         if dirty {
             self.drawer.open = true;
             self.bench.toss(id);
-            self.case.plan.shortcuts.stash(id);
+            self.case.plan.summary.shortcuts.stash(id);
             self.notice = ("UNWASHED / DRAWER", 1.2);
         } else {
             self.bench.release();
@@ -788,9 +799,12 @@ fn interact(
         return;
     }
     let closing=active && !exam && patient && work.case.plan.stitching();
-    let cutting=active && !exam && patient && work.case.plan.cutting() && !work.case.plan.bleeding_active;
+    let cutting=active && !exam && patient && work.case.plan.cutting() && !work.case.plan.interrupted();
     if !closing || !window.focused || !rig.locked() {work.case.plan.stitches_mut().cancel();}
     if !cutting || !window.focused || !rig.locked() {work.case.plan.incision.cancel();}
+    if cutting && keys.just_pressed(KeyCode::KeyX) {
+        work.case.film_hidden = !work.case.film_hidden;
+    }
     let overlay = exam && patient && rig.expanded;
     if exam && patient && !overlay && rig.locked() && click && window.focused {
         match ui::button_at(&window,&rig,&work.case) {
@@ -820,8 +834,12 @@ fn interact(
     if window.focused && click && let Some(point) = pointer {
         use procedure::Action;
         let step = work.case.plan.current();
-        if cutting && !work.case.plan.incision.drawing() && (ui::SITE.contains(point) || ui::AUX.contains(point)) {
-            let id = if ui::SITE.contains(point) { tools::CHEAP.id } else { tools::PRECISION.id };
+        if cutting && ui::PRIMARY.contains(point) && work.case.plan.incision.progress == 0. {
+            work.case.plan.clear_mark();
+        } else if cutting && work.case.plan.incision.drawing() && ui::AUX.contains(point) {
+            work.case.film_hidden = !work.case.film_hidden;
+        } else if cutting && !work.case.plan.incision.drawing() && (ui::SITE.contains(point) || ui::AUX.contains(point)) {
+            let id = if ui::SITE.contains(point) { tools::CHEAP.tool } else { tools::PRECISION.tool };
             if let Err(message) = work.bring_tool(game, id, true) {
                 work.notice = (message, 1.4);
             }
@@ -867,7 +885,7 @@ fn interact(
                         if work.case.done() { hub.settle(&mut work, game); }
                     }
                 }
-                Action::Access if work.case.plan.bleeding_active && work.case.plan.stitches().armed => {
+                Action::Access if work.case.plan.interrupted() && work.case.plan.stitches().armed => {
                     work.notice = ("JOIN THE TWO MARKED EDGES", 1.2);
                 }
                 Action::Seal if closing && work.case.plan.closure.armed => {
@@ -901,15 +919,17 @@ fn interact(
         }
         if rig.locked() {
             let point=camera::cursor_ray(&window,lens.0,lens.1)
-                .filter(|_|pointer.is_none())
+                .filter(|_| pointer.is_none() && !(work.case.show_film()
+                    && ui::panel_point(&window,&rig,ui::Overlay::Film).is_some()))
                 .and_then(|ray|work.case.plan.closure.project(ray,seam_root.single().ok()?));
             if cutting {
-                hub.access(&mut work.case.plan,point,click,mouse.pressed(MouseButton::Left),dt);
+                let funds = work.test_cash.unwrap_or(work.career(game).cash);
+                work.case.plan.use_field(point, click, mouse.pressed(MouseButton::Left), dt, funds);
                 if work.case.plan.accessed {
                     rig.after_access();
                 }
             } else {
-                let emergency = work.case.plan.bleeding_active;
+                let emergency = work.case.plan.interrupted();
                 work.case.plan.stitch(point,click,mouse.just_released(MouseButton::Left),dt);
                 if emergency && work.case.plan.accessed { rig.after_access(); }
                 if work.notice.0==procedure::NEED_PAIRS && work.case.plan.closure.can_finish() {
@@ -982,7 +1002,7 @@ fn interact(
                     work.hint = id.name();
                     if prep {
                         let cost = if let Some(spec) = id.scalpel() {
-                            if work.case.plan.proper_scalpel_charged { 0 } else { spec.cost }
+                            work.case.plan.summary.price(spec)
                         } else if free { 0 } else { id.quote(work.career(game)).cost };
                         work.hover_tool = Some((id, cost));
                     }
@@ -1053,12 +1073,12 @@ fn interact(
     if !active { return; }
     let missing = work.bench(room).outstanding().count();
     if work.case.plan.current().kind==procedure::Action::Count {
-        let total = work.case.plan.used.len()+work.bench(room).outstanding()
-            .filter(|id| !work.case.plan.used.contains(id)).count();
+        let total = work.case.plan.summary.used.len()+work.bench(room).outstanding()
+            .filter(|id| !work.case.plan.summary.used.contains(id)).count();
         let p=&mut work.case.plan;
         p.total_out=p.total_out.max(total);
         p.missing=missing;
-        if missing>0 { p.steps[p.index].progress=0.; }
+        if missing>0 { p.spec.steps[p.index].progress=0.; }
     }
     if !window.focused { return; }
     let site = sockets.get(work.case.zone());
@@ -1087,13 +1107,13 @@ fn interact(
         work.bench.collect(usize::from(piece), fx::field_frame(site) * local);
     }
     if work.case.plan.index!=prev {
-        if work.case.plan.steps[prev].kind==procedure::Action::Clean {
+        if work.case.plan.spec.steps[prev].kind==procedure::Action::Clean {
             // End the brush stroke even if the pointer stays down across the step change.
             work.bench_mut(room).release_clear_of(site.world_pos);
         } else {
             rig.bump = 0.24;
         }
-        work.notice = if work.case.plan.aborted() { ("ABORTED / AORTA NOT PATCHED", 4.) }
+        work.notice = if work.case.plan.aborted() { ("ABORTED / UNRESOLVED COMPLICATION", 4.) }
             else { ("STEP COMPLETE",0.75) };
         work.case.scan_result = false;
     }
@@ -1126,7 +1146,7 @@ fn sync_models(
         if let Some((tool, mut p, mut q, patient)) = bench.poses().find(|(t, ..)| t.id == model.0) {
             let plan = &work.case.plan;
             if patient && rig.station == Station::Patient && plan.focused()
-                && ((plan.cutting() && plan.blade_selected && tool.id == plan.blade.id)
+                && ((plan.cutting() && plan.blade_selected && tool.id == plan.blade.tool)
                     || (plan.stitching() && plan.stitches().armed && tool.id.def().allows(procedure::Action::Seal)))
             {
                 visibility.set_if_neq(Visibility::Hidden);
@@ -1146,7 +1166,7 @@ fn sync_models(
             }
             pose.set_if_neq(Transform::from_translation(p).with_rotation(q));
             visibility.set_if_neq(Visibility::Inherited);
-        } else if rig.room==Room3d::Op && (work.case.plan.shortcuts.dirty(model.0)
+        } else if rig.room==Room3d::Op && (work.case.plan.summary.shortcuts.dirty(model.0)
             || model.0.tier()==tools::ToolTier::Cheap && bench.drawer_occupied(model.0)) {
             if let Some((p,q)) = bench.drawer_pose(model.0) && let Some(offset)=work.drawer.offset() {
                 pose.set_if_neq(Transform::from_translation(p+offset).with_rotation(q));
@@ -1315,7 +1335,7 @@ mod tests {
             work.case.plan.finish();
         }
         assert!(!work.can_stash(id));
-        work.case.plan.used.push(id);
+        work.case.plan.summary.used.push(id);
         let fees = work.case.fees(&game, work.career(&game));
         let base = work.case.report(fees).0;
         assert!(work.can_stash(id));
@@ -1351,7 +1371,7 @@ mod tests {
         }
 
         // The separately issued access tool has its own channel between bays.
-        work.case.plan.used.push(ToolId::Scalpel);
+        work.case.plan.summary.used.push(ToolId::Scalpel);
         let c = work.career(&game).clone();
         work.bench.supply_blades(&c);
         work.bench.grab(ToolId::Scalpel);

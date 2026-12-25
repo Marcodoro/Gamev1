@@ -250,20 +250,12 @@ pub(super) const OFFICE_PREP_SUSPICION: i32 = 1;
 pub(super) struct Shortcuts {
     pub closure: Option<super::seam::ClosureOutcome>,
     pub office_prep: bool,
-    pub dull_blade: bool,
-    pub aorta_nicked: bool,
-    pub aorta_repaired: bool,
+
     unwashed: u16,
 }
 
 impl Shortcuts {
-    pub fn aorta_note(self) -> Option<&'static str> {
-        self.aorta_nicked.then_some(if self.aorta_repaired {
-            "Aorta nick — patched"
-        } else {
-            "Aorta nick — aborted"
-        })
-    }
+
     pub fn early(self) -> bool {
         self.closure.is_some_and(|result| result.early())
     }
@@ -278,8 +270,17 @@ impl Shortcuts {
     }
 }
 
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ReportLines {
+    pub complication: Option<&'static str>,
+    pub mistakes: u16,
+    pub trauma: i32,
+    pub fees: i32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Invoice {
+    pub lines: ReportLines,
     pub shortcuts: Shortcuts,
     pub payout: i32,
     pub supplies: i32,
@@ -289,7 +290,7 @@ pub(super) struct Invoice {
 
 impl Decisions {
     pub fn quote(self, chart: PatientChart, fees: Fees) -> Invoice {
-        let mut bill = Invoice { shortcuts: Shortcuts::default(), payout: fees.base, supplies: self.path.cost(),
+        let mut bill = Invoice { lines: Default::default(), shortcuts: Shortcuts::default(), payout: fees.base, supplies: self.path.cost(),
             risk: self.path.risk(), complaint: false };
         let flags = [self.extra_scan, self.reha_referral, self.over_60_joint && chart.age >= 60];
         for (on, (fee,risk)) in flags.into_iter().zip(fees.extras) {
