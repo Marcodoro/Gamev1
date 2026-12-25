@@ -5,7 +5,7 @@ use super::{Room3d, Workspace,geometry, procedure::{Action, Shape}, patient::{Pa
 const MAX_MARKS_PER_PATIENT: usize = 12;
 
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum GoreLevel { #[default] Off, Mild }
+pub(super) enum GoreLevel { Off, #[default] Mild }
 
 impl GoreLevel {
     pub fn toggle(&mut self) {
@@ -552,7 +552,7 @@ pub(super) struct Kit {
     pub rail: Handle<StandardMaterial>,
     pub worn: Handle<StandardMaterial>,
     pub residue: Handle<StandardMaterial>,
-    nylon: Handle<StandardMaterial>,
+    pub nylon: Handle<StandardMaterial>,
     slate: Handle<StandardMaterial>,
     bevel: Handle<StandardMaterial>,
 }
@@ -665,6 +665,8 @@ pub(super) enum Part {
     Guide,
     Ink,
     Blade,
+    Vessel,
+    Pulse,
     Pen,
     Retractor(bool),
     Bead(usize),
@@ -716,13 +718,13 @@ fn mount_seam(commands: &mut Commands, kit: &Kit, plate: Entity, site: SiteAncho
     let root = commands.spawn((ChildOf(plate), SeamRoot, site.tangent(), Visibility::Inherited)).id();
     let mut add = |part: Part, mat: &Handle<StandardMaterial>| {
         let mesh = match part {
-            Part::Drop(_) => &kit.drop,
+            Part::Drop(_) | Part::Pulse => &kit.drop,
             Part::Eye(_) => &kit.disc,
             Part::Bead(_) => &kit.trace,
             Part::Blade => &kit.blade,
             Part::Bed => &kit.ribbon,
             Part::Pen => &kit.marker,
-            Part::Retractor(_) => &kit.strand,
+            Part::Retractor(_) | Part::Vessel => &kit.strand,
             Part::Handle | Part::Thread(..) | Part::Preview | Part::Needle => &kit.strand,
             Part::Guide => &kit.cube,
             Part::Ink => &kit.ink,
@@ -744,6 +746,10 @@ fn mount_seam(commands: &mut Commands, kit: &Kit, plate: Entity, site: SiteAncho
     add(Part::Ink, &kit.nylon);
     add(Part::Blade, &kit.rail);
     add(Part::Pen, &kit.slate);
+    if site.profile.aorta.is_some() {
+        add(Part::Vessel, &kit.stain);
+        add(Part::Pulse, &kit.stain);
+    }
     for side in [true, false] {
         add(Part::Retractor(side), &kit.rail);
     }
@@ -753,7 +759,10 @@ fn mount_seam(commands: &mut Commands, kit: &Kit, plate: Entity, site: SiteAncho
     for i in 0..super::loss::DROPS {
         add(Part::Drop(i), &kit.stain);
     }
-    for pair in 0..site.profile.pairs {
+    let capacity = if site.profile.aorta.is_some() {
+        site.profile.pairs.max(super::seam::Closure::MAX_REPAIR_PAIRS)
+    } else { site.profile.pairs };
+    for pair in 0..capacity {
         for side in [false, true] {
             add(Part::Eye(Edge { pair, side }), &kit.nylon);
         }
@@ -785,7 +794,8 @@ pub(super) fn seam_view(
     let case = &work.case;
     let c = &case.plan.closure;
     let open = case.slot_open();
-    let closing = case.plan.suturing();
+    let closing = case.plan.stitching();
+    let emergency = case.plan.bleeding_active;
     let cutting = case.plan.cutting();
     let cut = &case.plan.incision;
     let loss = &case.plan.loss;
@@ -815,7 +825,10 @@ pub(super) fn seam_view(
         }
     }
     let h = c.site.profile.half.x;
-    let at = |p: Vec2| vec3(p.x, c.site.height(p) + THREAD_Y, p.y);
+    let site = c.site;
+    let at = |p: Vec2| vec3(p.x, site.height(p) + THREAD_Y, p.y);
+    // Keep the opening on the original wound. Only the eyelet/needle pool moves.
+    let c = case.plan.stitches();
     for (&part, mut pose, mut vis, mut material) in &mut parts {
         let next = if !open && !cutting {
             None
@@ -825,13 +838,24 @@ pub(super) fn seam_view(
                 Part::Guide if cutting && case.plan.located && cut.drawing() => {
                     Some(Transform::from_xyz(0., 0.00013, 0.).with_scale(vec3(2. * h, 0.00010, 0.00042)))
                 }
-                Part::Ink if cutting && cut.mark > 0. => Some(Transform::IDENTITY),
+                Part::Vessel if cutting && cut.progress > 0. => site.profile.aorta.map(|spec| {
+                    let end = |x: f32| {
+                        let p = spec.center.xz() + Vec2::X * x;
+                        vec3(p.x, site.height(p) + spec.center.y, p.y)
+                    };
+                    link(end(-spec.half_length), end(spec.half_length), spec.radius * 2.)
+                }),
+                Part::Pulse if emergency && *level == GoreLevel::Mild => {
+                    let size = 0.0026 + 0.00055 * (case.plan.bleed_secs * 7.).sin();
+                    Some(Transform::from_translation(at(c.origin)).with_scale(vec3(size, size*0.68, size)))
+                }
+                Part::Ink if cutting && !emergency && cut.mark > 0. => Some(Transform::IDENTITY),
                 Part::Pen if cutting && cut.drawing() => cut.tip.map(|p| {
                     Transform::from_translation(at(p) - Vec3::Y * 0.00043).with_rotation(
                         Quat::from_rotation_arc(Vec3::X, vec3(0.032, 0.053, 0.025).normalize()),
                     )
                 }),
-                Part::Blade if cutting && !cut.drawing() => cut.tip.map(|p| {
+                Part::Blade if cutting && !emergency && case.plan.blade_selected && !cut.drawing() => cut.tip.map(|p| {
                     let finish = if cut.dull { &kit.worn } else { &kit.rail };
                     if material.0 != *finish { material.0=finish.clone(); }
                     Transform::from_translation(
@@ -844,7 +868,7 @@ pub(super) fn seam_view(
                     )
                 }),
                 Part::Retractor(side)
-                    if cutting && cut.progress > 0. && !cut.dragging && cut.path.contains(0.5) =>
+                    if cutting && !emergency && cut.progress > 0. && !cut.dragging && cut.path.contains(0.5) =>
                 {
                     let s = if side { 1. } else { -1. };
                     let (mid, width) = c.site.section(cut, c, true, 0.5);
@@ -871,7 +895,8 @@ pub(super) fn seam_view(
                         )
                     }
                 }
-                Part::Eye(e) if (closing && c.armed || case.plan.shortcuts.early()) && !c.done(e.pair) => {
+                Part::Eye(e) if (closing && (c.armed || emergency) || case.plan.shortcuts.early())
+                    && e.pair < c.site.profile.pairs && !c.done(e.pair) => {
                     let active = c.selected.is_some_and(|s| s.pair == e.pair) || c.hover == Some(e);
                     let mat = if active { &kit.rail } else { &kit.nylon };
                     if material.0 != *mat {

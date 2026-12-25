@@ -5,6 +5,37 @@ use super::{
 };
 use bevy::{prelude::*, ui::DeprecatedInteraction as Interaction};
 use std::fmt::Write;
+use super::{chart, procedure::ProcedurePlan};
+
+const PATCH_DEDUCTION: i32 = 6;
+const PATCH_SUSPICION: i32 = 1;
+const ABORT_SUSPICION: i32 = 8;
+
+// Pure quote shared by preview, signed report and hub. The guarded Case::settle
+// posts the reservation as supplies exactly once, never as a second purchase.
+pub(super) fn score_operation(mut bill: chart::Invoice, plan: &ProcedurePlan) -> chart::Invoice {
+    let notes = plan.shortcuts;
+    bill.shortcuts = notes;
+    if let Some(result) = notes.closure.filter(|r| r.early()) {
+        bill.payout = (bill.payout - chart::EARLY_CLOSE_DEDUCTION).max(0);
+        bill.risk += result.shortcut_suspicion;
+    }
+    if notes.aorta_nicked {
+        if notes.aorta_repaired {
+            bill.payout = (bill.payout - PATCH_DEDUCTION).max(0);
+            bill.risk += PATCH_SUSPICION;
+        } else {
+            bill.payout = 0;
+            bill.risk += ABORT_SUSPICION;
+            bill.complaint = true;
+        }
+    }
+    bill.supplies = (bill.supplies - chart::DRAWER_SAVING * notes.dirty_count()).max(0)
+        + plan.blade_fee();
+    bill.risk += chart::DRAWER_SUSPICION * notes.dirty_count()
+        + chart::OFFICE_PREP_SUSPICION * i32::from(notes.office_prep);
+    bill
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -137,6 +168,37 @@ impl Default for ClinicState {
 }
 
 impl ClinicState {
+    // Spendable cash changes on contact. Practice and abandoned attempts never
+    // write to the saved Career. A signed invoice reconciles the reservation.
+    pub fn access(&mut self, plan: &mut ProcedurePlan, point: Option<Vec2>, press: bool, down: bool, dt: f32) {
+        if !plan.cutting() || plan.bleeding_active { return; }
+        let cost = plan.blade.cost;
+        let unpaid = cost > 0 && !plan.proper_scalpel_charged;
+        if !plan.incision.drawing() {
+            if !plan.blade_selected { return; }
+            plan.insufficient = unpaid && self.cash < cost;
+            if plan.insufficient {
+                plan.incision.cancel();
+                return;
+            }
+        }
+        let before = plan.incision.progress;
+        plan.access(point, press, down, dt);
+        if unpaid && (plan.incision.progress > before || plan.bleeding_active) {
+            self.cash -= cost;
+            plan.proper_scalpel_charged = true;
+        }
+    }
+
+    pub fn settle(&mut self, work: &mut Workspace, game: &mut Game) {
+        if work.case.record.receipt.is_some() { return; }
+        work.settle(game);
+        if work.case.record.receipt.is_some() {
+            let c = work.career(game);
+            (self.cash, self.suspicion) = (c.cash, c.heat);
+        }
+    }
+
     fn next(&self) -> Option<PatientQueueEntry> {
         self.queue.iter().flatten().min_by_key(|e| e.order).copied()
     }
@@ -194,8 +256,11 @@ impl ClinicState {
             && let Some(entry) = self.active_patient.take()
         {
             self.cases_completed += 1;
-            self.report("CASE COMPLETE   ");
-            let _ = write!(self.notice, "{:+} EUR", bill.net());
+            self.report(if work.case.plan.aborted() { "ABORTED   " } else { "CASE COMPLETE   " });
+            let _ = write!(self.notice, "{:+} EUR", bill.net() - work.case.record.purchases);
+            if let Some(note) = bill.shortcuts.aorta_note() {
+                let _ = write!(self.notice, "   /   {note}");
+            }
             if let Some(result) = bill.shortcuts.closure.filter(|r| r.early()) {
                 let _ = write!(self.notice, "   /   {result}");
             }
@@ -212,11 +277,25 @@ impl ClinicState {
             Self::load(work, self.next().unwrap());
         } else if self.active_patient.is_none() && work.case.practice {
             Self::load(work, self.next().unwrap());
+        } else if work.case.record.receipt.is_none() && {
+            let plan = &work.case.plan;
+            plan.blade_selected || plan.proper_scalpel_charged || plan.shortcuts.aorta_nicked
+                || plan.incision.mark > 0. || plan.closure.count() > 0 || plan.closure.armed
+                || plan.shortcuts.closure.is_some()
+        } {
+            work.bench.clear_patient();
+            work.drawer.close();
+            work.case.restart_operation();
+            self.report("OP RESET   /   CHART KEPT");
         }
         self.session = work.session;
         let c = work.career(game);
         (self.cash, self.suspicion, self.day) = (c.cash, c.heat, c.day);
     }
+    pub fn refresh_funds(&mut self, work: &Workspace, game: &Game) {
+        self.cash = work.career(game).cash;
+    }
+
     pub fn replace_unsigned(&mut self, seed: u64) {
         if let Some(entry) = &mut self.active_patient {
             *entry = PatientQueueEntry::new(seed, entry.seat, entry.order);
@@ -856,9 +935,13 @@ pub(super) fn spawn(
 }
 
 #[cfg(test)]
+#[path = "operation_tests.rs"]
+mod operation_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    fn clinic() -> (Game, Workspace, ClinicState) {
+    pub(super) fn clinic() -> (Game, Workspace, ClinicState) {
         let mut game = Game::new(None);
         let mut work = Workspace::default();
         work.enter(&game);

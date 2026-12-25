@@ -45,6 +45,7 @@ pub struct ClosureSpec {
     pub half: Vec2,
     pub pairs: usize,
     pub min_required_pairs: usize,
+    pub shortcut_suspicion: i32,
     pub pitch: f32,
     pub thread: f32,
     pub closed_width: f32,
@@ -59,10 +60,12 @@ impl ClosureSpec {
 pub(super) struct ClosureOutcome {
     pub pairs_done: usize,
     pub pairs_required: usize,
+    pub closed_early: bool,
+    pub shortcut_suspicion: i32,
 }
 impl ClosureOutcome {
     pub fn early(self) -> bool {
-        self.pairs_done < self.pairs_required
+        self.closed_early
     }
 }
 impl std::fmt::Display for ClosureOutcome {
@@ -79,6 +82,7 @@ pub(super) struct SiteProfile {
     pub opening: Opening,
     pub reveal: RevealSpec,
     pub closure: ClosureSpec,
+    pub aorta: Option<super::cases::AortaSpec>,
     pub eye: Vec3,
     pub fov: f32,
 }
@@ -90,11 +94,13 @@ impl std::ops::Deref for SiteProfile {
 }
 pub(super) const STANDARD: SiteProfile = SiteProfile {
     opening: Opening::Intact,
+    aorta: None,
     reveal: RevealSpec::AlwaysVisible,
     closure: ClosureSpec {
         half: Vec2::new(0.038, 0.013),
         pairs: 5,
         min_required_pairs: 2,
+        shortcut_suspicion: super::chart::EARLY_CLOSE_SUSPICION,
         pitch: 0.014,
         thread: 0.00165,
         closed_width: 0.002,
@@ -103,6 +109,7 @@ pub(super) const STANDARD: SiteProfile = SiteProfile {
     fov: 27.,
 };
 pub(super) const INTERNAL: SiteProfile = SiteProfile {
+    aorta: Some(super::cases::AORTA),
     reveal: RevealSpec::ProgressiveSlit {
         axis: 0.,
         unlock: 0.95,
@@ -277,6 +284,20 @@ impl Incision {
     pub fn centre(&self, t: f32) -> f32 {
         self.path.sample(t) * (1. - self.spread * 0.92)
     }
+    pub fn stroke_start(&self, site: SiteAnchor) -> Option<Vec2> {
+        self.previous.map(|p| vec2((p.x * 2. - 1.) * site.profile.half.x, p.y))
+    }
+
+    pub fn bound(site: SiteAnchor, mut p: Vec2) -> Vec2 {
+        let h = site.profile.half.x;
+        p.x = p.x.clamp(-h, h);
+        let extent = 0.024 - 0.005 * (p.x / h).powi(4);
+        let (sin, cos) = site.angle.sin_cos();
+        let z0 = if cos.abs() >= sin.abs() { (site.seat.y - sin * p.x) / cos } else { 0. };
+        p.y = p.y.clamp(-extent - z0, extent - z0);
+        p
+    }
+
     pub fn drag(
         &mut self,
         site: SiteAnchor,
@@ -304,16 +325,7 @@ impl Incision {
         }
         // Only the physical edge of the field limits the tool. Neither pass
         // magnets to the guide. Lifting/repressing cannot join distant points.
-        p.x = p.x.clamp(-h, h);
-        let extent = 0.024 - 0.005 * (p.x / h).powi(4);
-        let (sin, cos) = site.angle.sin_cos();
-        // Keep the tip inside the fenestration even on transverse sites.
-        let z0 = if cos.abs() >= sin.abs() {
-            (site.seat.y - sin * p.x) / cos
-        } else {
-            0.
-        };
-        p.y = p.y.clamp(-extent - z0, extent - z0);
+        p = Self::bound(site, p);
         // A sideways pull on a previously cut portion still spreads the rims.
         if self.dragging && !self.drawing() && self.path.contains(t) {
             self.spread = self
@@ -390,6 +402,7 @@ impl Edge {
 
 pub(super) struct Closure {
     pub site: SiteAnchor,
+    pub origin: Vec2,
     pub path: Stroke,
     closed: u16,
     pub selected: Option<Edge>,
@@ -405,6 +418,7 @@ impl Closure {
     pub fn new(site: SiteAnchor) -> Self {
         Self {
             site,
+            origin: Vec2::ZERO,
             path: Stroke::default(),
             closed: 0,
             selected: None,
@@ -415,6 +429,18 @@ impl Closure {
             draw: 0.,
             hold: 0.,
         }
+    }
+    pub const MAX_REPAIR_PAIRS: usize = 2;
+
+    pub fn repair(mut site: SiteAnchor, at: Vec2, requested: usize) -> Self {
+        let pairs = requested.clamp(1, Self::MAX_REPAIR_PAIRS);
+        site.profile.closure = ClosureSpec {
+            half: vec2(0.018, 0.006), pitch: 0.012, pairs, min_required_pairs: pairs,
+            ..site.profile.closure
+        };
+        let mut repair = Self::new(site);
+        repair.origin = at;
+        repair
     }
     pub fn count(&self) -> usize {
         self.closed.count_ones() as usize
@@ -436,14 +462,14 @@ impl Closure {
             .lerp(self.site.profile.closed_width, self.draw)
     }
     pub fn mid(&self, x: f32) -> f32 {
-        self.path.sample(x / self.site.profile.half.x * 0.5 + 0.5) * 0.08
+        self.origin.y + self.path.sample((x-self.origin.x) / self.site.profile.half.x * 0.5 + 0.5) * 0.08
     }
     pub fn point(&self, e: Edge) -> Vec2 {
         let p = self.site.profile;
-        let x = (e.pair as f32 - (p.pairs - 1) as f32 * 0.5) * p.pitch;
+        let x = self.origin.x + (e.pair as f32 - (p.pairs - 1) as f32 * 0.5) * p.pitch;
         vec2(
             x,
-            self.mid(x) + self.width() * rim_factor(x / p.half.x) * if e.side { 1. } else { -1. },
+            self.mid(x) + self.width() * rim_factor((x-self.origin.x) / p.half.x) * if e.side { 1. } else { -1. },
         )
     }
     // The global frame includes the socket pivot, breathing and both yaw offsets.
@@ -461,30 +487,29 @@ impl Closure {
     }
     pub fn hit(&self, p: Vec2) -> Option<Edge> {
         let spec = self.site.profile;
-        let i = (p.x / spec.pitch + (spec.pairs - 1) as f32 * 0.5).round();
+        let i = ((p.x-self.origin.x) / spec.pitch + (spec.pairs - 1) as f32 * 0.5).round();
         if !(0.0..spec.pairs as f32).contains(&i) || (p.y - self.mid(p.x)).abs() < 0.0005 {
             return None;
         }
         let edge = Edge {
             pair: i as usize,
-            side: p.y > self.mid((i - (spec.pairs - 1) as f32 * 0.5) * spec.pitch),
+            side: p.y > self.mid(self.origin.x + (i - (spec.pairs - 1) as f32 * 0.5) * spec.pitch),
         };
-        (p.distance_squared(self.point(edge)) <= (spec.pitch * 0.47).powi(2)).then_some(edge)
+        super::field::eye_contact(p, self.point(edge), spec.pitch).then_some(edge)
     }
     pub fn cancel(&mut self) {
         self.selected = None;
         self.hover = None;
         self.tip = None;
     }
-    pub fn pointer(&mut self, p: Option<Vec2>, press: bool, release: bool, dt: f32) {
+    pub fn pointer(&mut self, p: Option<Vec2>, press: bool, release: bool) {
         if self.complete() || !self.armed {
             return;
         }
         let hit = p.and_then(|pt| self.hit(pt));
         self.hover =
             hit.filter(|e| !self.done(e.pair) && self.selected.is_none_or(|a| a.pair == e.pair));
-        let target = self.hover.map(|e| self.point(e)).or(p);
-        self.tip = target.map(|pt| self.tip.unwrap_or(pt).lerp(pt, 1. - (-35. * dt).exp()));
+        self.tip = p;
         if press || release && self.selected.is_some() && hit != self.selected {
             self.select(hit);
         }
@@ -522,7 +547,10 @@ impl Closure {
         self.cancel();
         self.armed = false;
         self.draw = self.progress();
-        Some(ClosureOutcome { pairs_done: self.count(), pairs_required: self.site.profile.pairs })
+        Some(ClosureOutcome {
+            pairs_done: self.count(), pairs_required: self.site.profile.pairs,
+            closed_early: !self.complete(), shortcut_suspicion: self.site.profile.shortcut_suspicion,
+        })
     }
     pub fn advance(&mut self, dt: f32) -> bool {
         self.rejected = (self.rejected - dt).max(0.);
@@ -590,14 +618,14 @@ mod tests {
             assert!(c.selected.is_none() && c.count() == 0 && c.rejected > 0.);
         }
         assert_eq!(c.hit(Vec2::splat(1.)), None);
-        c.pointer(Some(c.point(a)), true, false, 0.01);
-        c.pointer(Some(c.point(b)), false, true, 0.01);
+        c.pointer(Some(c.point(a)), true, false);
+        c.pointer(Some(c.point(b)), false, true);
         assert!(c.done(2));
         c.select(Some(b));
         assert!(c.selected.is_none());
         for edge in [other, other.opposite()] {
-            c.pointer(Some(c.point(edge)), true, false, 0.01);
-            c.pointer(Some(c.point(edge)), false, true, 0.01);
+            c.pointer(Some(c.point(edge)), true, false);
+            c.pointer(Some(c.point(edge)), false, true);
         }
         assert_eq!(c.count(), 2);
         c.select(Some(Edge {

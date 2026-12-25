@@ -11,7 +11,14 @@ const CLEAN_EDGE: usize = 3;
 const WORN_EDGE: usize = 5;
 const CUT_DROPS: usize = SOURCES * WORN_EDGE;
 const RELEASE: usize = 8;
-pub const DROPS: usize = CUT_DROPS + 2 * RELEASE;
+const PULSE_START: usize = CUT_DROPS + 2 * RELEASE;
+const PULSE_PERIOD: f32 = 1.2;
+const PULSE_VELOCITIES: [Vec3; 3] = [
+    Vec3::new(-0.11, 0.42, 0.28),
+    Vec3::new(0.07, 0.48, 0.32),
+    Vec3::new(0.15, 0.34, -0.22),
+];
+pub const DROPS: usize = PULSE_START + PULSE_VELOCITIES.len();
 const _: () = assert!(DROPS <= u64::BITS as usize);
 const WORN_EDGE_LOSS: f32 = 8.;
 
@@ -121,6 +128,20 @@ impl Loss {
         if dull {
             self.value = (self.value + delta*WORN_EDGE_LOSS).min(100.);
             self.peak = self.peak.max(self.value);
+        }
+    }
+
+    pub fn pulse(&mut self, site: super::seam::SiteAnchor, nick: Vec2) {
+        for (drop, velocity) in self.drops[PULSE_START..].iter_mut().zip(PULSE_VELOCITIES) {
+            *drop = Drop::launch(site, nick, velocity, 0.0018);
+        }
+    }
+
+    pub fn bleed(&mut self, site: super::seam::SiteAnchor, nick: Vec2, elapsed: f32, dt: f32, rate: f32) {
+        self.value = (self.value + rate * dt).min(MAX_SOAK);
+        self.peak = self.peak.max(self.value);
+        if ((elapsed + dt) / PULSE_PERIOD).floor() > (elapsed / PULSE_PERIOD).floor() {
+            self.pulse(site, nick);
         }
     }
 

@@ -3,7 +3,11 @@
 use bevy::prelude::*;
 use super::{patient::Dice, tools::{ToolId::{self,*}, ToolTier}};
 use super::loss::Loss;
-use super::seam::{AccessMode,Incision};
+use super::seam::{AccessMode, Closure, Incision};
+use super::tools::{self, BladeFinish, ScalpelSpec};
+
+const CALM_SECONDS: f32 = 4.;
+const REPAIR_CONTROL_SECONDS: f32 = 6.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Phase { Prep, Core, Close, Recovery }
@@ -194,6 +198,15 @@ pub(super) struct ProcedurePlan {
     pub fragment: bool,
     pub accessed: bool,
     pub incision: Incision,
+    field: Box<super::field::Field>,
+    pub blade: ScalpelSpec,
+    pub blade_selected: bool,
+    pub proper_scalpel_charged: bool,
+    pub insufficient: bool,
+    pub bleeding_active: bool,
+    pub bleed_secs: f32,
+    pub repair: Option<Closure>,
+    pub calm: f32,
     pub extracted: bool,
     pub dressing: bool,
     pub wash: super::fx::Wash,
@@ -242,10 +255,13 @@ impl ProcedurePlan {
         Self {
             steps: template.to_vec(), index: 0, object, fragment: false, accessed:false, incision:Incision::default(), extracted:false, dressing: false, wash: super::fx::Wash::default(),
             closure: super::seam::Closure::new(super::seam::SiteAnchor::new(site,object)),
+            field: super::field::Field::new(site.aorta),
+            blade: tools::PRECISION, blade_selected: false, proper_scalpel_charged: false,
+            insufficient: false, bleeding_active: false, bleed_secs: 0., repair: None, calm: 0.,
             shortcuts: Default::default(),
             previous: None, total_out: 0, located: false,
             elapsed: 0., budget: budget + (dice.next()%25) as f32-12., stress: 0., stability: reserve,
-            loss: Loss::new(seed), pulse: baseline, baseline, used: Vec::with_capacity(super::tools::CATALOG.len()+1),
+            loss: Loss::new(seed), pulse: baseline, baseline, used: Vec::with_capacity(tools::CATALOG.len() + tools::SCALPELS.len()),
             missing: 0, flagged: false, warning: "", delay: 0., errors: 0, critical: false,
             grip: 0., next_slip: 0., offset: 0., progress_error: 0., samples: 0., seed, risk, reserve, cooldown: 0.,
             pass: 0, engaged: false, wrong: None, last: None, hold: 0., speed: 0., noise: 0.,
@@ -254,7 +270,12 @@ impl ProcedurePlan {
 
     pub fn current(&self) -> OperationStep {
         let mut step = self.steps[self.index.min(self.steps.len()-1)];
-        if step.kind==Seal && self.dressing {
+        if self.bleeding_active {
+            step.required_tool = SUTURE.required_tool;
+            step.alternate = SUTURE.alternate;
+            step.label = "AORTA NICK";
+            step.instruction = "STITCH THE MARKED PAIR";
+        } else if step.kind==Seal && self.dressing {
             step.required_tool = Some(Dressing);
             step.alternate = Some(Pad);
             step.instruction = "HOLD PAD ON THE SEAL";
@@ -265,14 +286,40 @@ impl ProcedurePlan {
     pub fn suturing(&self) -> bool {
         self.current().kind == Seal && !self.dressing
     }
+    pub fn stitching(&self) -> bool {
+        self.bleeding_active || self.suturing()
+    }
+
+    pub fn stitches(&self) -> &Closure {
+        if self.bleeding_active { self.repair.as_ref().unwrap() } else { &self.closure }
+    }
+
+    pub fn stitches_mut(&mut self) -> &mut Closure {
+        if self.bleeding_active { self.repair.as_mut().unwrap() } else { &mut self.closure }
+    }
+
+    pub fn stitch(&mut self, point: Option<Vec2>, press: bool, release: bool, dt: f32) {
+        if !self.stitching() || !self.stitches().armed { return; }
+        let previous = self.stitches().tip;
+        let tip = point.filter(|p| p.is_finite()).map(|p| self.field.needle(previous, p, dt));
+        self.stitches_mut().pointer(tip, press, release);
+        if self.bleeding_active && self.stitches().complete() {
+            self.bleeding_active = false;
+            self.shortcuts.aorta_repaired = true;
+            self.calm = CALM_SECONDS;
+            self.loss.control = REPAIR_CONTROL_SECONDS;
+            self.incision.cancel();
+            self.complete_access();
+        }
+    }
+
     #[cfg(test)]
     pub fn sew_pair(&mut self, pair: usize) {
-        assert!(self.suturing());
+        assert!(self.stitching());
         self.equip(Strip);
         let edge = super::seam::Edge { pair, side: false };
-        let c = &mut self.closure;
-        c.pointer(Some(c.point(edge)), true, false, 0.01);
-        c.pointer(Some(c.point(edge.opposite())), false, true, 0.01);
+        self.stitch(Some(self.stitches().point(edge)), true, false, 0.01);
+        self.stitch(Some(self.stitches().point(edge.opposite())), false, true, 0.01);
     }
 
     pub fn finish_seal(&mut self) -> Result<(), &'static str> {
@@ -294,15 +341,56 @@ impl ProcedurePlan {
     pub fn focused(&self) -> bool {
         self.cutting() || self.suturing()
     }
-    pub fn access(&mut self, point: Option<Vec2>, press: bool, down: bool, dt: f32) {
-        if !self.cutting() || !self.located {
-            return;
+    pub fn choose_blade(&mut self, id: ToolId) {
+        let Some(spec) = id.scalpel() else { return };
+        self.incision.cancel();
+        self.blade = spec;
+        self.blade_selected = true;
+        self.insufficient = false;
+        self.incision.dull = spec.finish == BladeFinish::Utility;
+    }
+
+    pub fn blade_fee(&self) -> i32 {
+        if self.proper_scalpel_charged { tools::PRECISION.cost } else { 0 }
+    }
+
+    pub fn aborted(&self) -> bool {
+        self.done() && self.shortcuts.aorta_nicked && !self.shortcuts.aorta_repaired
+    }
+
+    pub fn patient_line(&self) -> Option<&'static str> {
+        if self.bleeding_active {
+            Some("Hey—what did you just hit?! Fix that!")
+        } else if self.calm > 0. {
+            Some("Okay… just finish it cleanly.")
+        } else {
+            None
         }
+    }
+
+    pub fn grace_left(&self) -> f32 {
+        self.closure.site.profile.aorta.map_or(0., |s| (s.grace_secs - self.bleed_secs).max(0.))
+    }
+
+    pub fn access(&mut self, mut point: Option<Vec2>, press: bool, down: bool, dt: f32) {
+        if !self.cutting() || !self.located || self.bleeding_active { return; }
+        let site = self.closure.site;
         let old = self.incision.progress;
-        self.incision.drag(self.closure.site, point, press, down, dt);
+        let mut nick = None;
+        if !self.incision.drawing() && down && !press && self.incision.dragging
+            && let Some(from) = self.incision.stroke_start(site)
+            && let Some(target) = point.filter(|p| p.is_finite())
+        {
+            let Some(hit) = self.field.sweep(self.blade, from, Incision::bound(site, target), dt)
+                else { return };
+            point = Some(hit.end);
+            nick = hit.nick;
+        }
+        self.incision.drag(site, point, press, down, dt);
         let cut = &self.incision;
         self.steps[self.index].progress = (cut.mark + cut.progress) * 0.5;
-        if cut.progress > old {
+        if cut.progress > old || nick.is_some() {
+            if !self.used.contains(&self.blade.id) { self.used.push(self.blade.id); }
             self.shortcuts.dull_blade |= cut.dull;
             self.loss.cut(cut.progress, cut.progress - old, cut.dull);
             if cut.complete() {
@@ -312,17 +400,32 @@ impl ProcedurePlan {
                 self.stress += cut.deviation * 9.;
             }
         }
-        if cut.complete() {
-            self.closure.path = cut.path;
-            if !self.used.contains(&Scalpel) { self.used.push(Scalpel); }
+        if let (Some(at), Some(spec)) = (nick, site.profile.aorta) {
+            self.shortcuts.aorta_nicked = true;
+            self.bleeding_active = true;
+            self.repair = Some(Closure::repair(site, at, spec.aorta_repair_pairs));
+            self.incision.cancel();
+            self.loss.pulse(site, at);
+        } else {
+            self.complete_access();
+        }
+    }
+
+    fn complete_access(&mut self) {
+        if self.incision.complete() {
+            self.closure.path = self.incision.path;
             self.finish();
         }
     }
     pub fn equip(&mut self,id:ToolId) {
+        if self.cutting() && !self.bleeding_active && id.scalpel().is_some() {
+            self.choose_blade(id);
+            return;
+        }
         let step=self.current();
-        if self.suturing() && [step.required_tool,step.alternate].contains(&Some(id)) {
+        if self.stitching() && [step.required_tool,step.alternate].contains(&Some(id)) {
             if !self.used.contains(&id) { self.used.push(id); }
-            self.closure.armed=true;
+            self.stitches_mut().armed=true;
         }
     }
 
@@ -338,6 +441,7 @@ impl ProcedurePlan {
     }
 
     pub fn finish(&mut self) {
+        if self.bleeding_active { return; }
         let Some(step) = self.steps.get_mut(self.index) else { return };
         if !step.skipped {
             self.accessed |= step.kind==Access;
@@ -579,6 +683,21 @@ impl ProcedurePlan {
         self.missing = missing;
         if self.current().kind==Verify { return; }
         self.elapsed += dt;
+        self.calm = (self.calm - dt).max(0.);
+        if self.bleeding_active {
+            let site = self.closure.site;
+            let spec = site.profile.aorta.unwrap();
+            let repair = self.repair.as_mut().unwrap();
+            repair.advance(dt);
+            self.loss.bleed(site, repair.origin, self.bleed_secs, dt, spec.loss_per_sec);
+            self.bleed_secs += dt;
+            if self.grace_left() <= 0. {
+                self.bleeding_active = false;
+                self.index = self.steps.len();
+                self.warning = "ABORTED / AORTA NOT PATCHED";
+                return;
+            }
+        }
         self.cooldown = (self.cooldown-dt).max(0.);
         self.noise = (self.noise-dt).max(0.);
         if self.noise==0. && !matches!(self.warning,"SECOND FRAGMENT"|"SEAL SET / CHANGE TOOL") {
@@ -607,8 +726,9 @@ impl ProcedurePlan {
         self.stress += (target-self.stress)*(1.-(-dt*if recovery {0.95} else if active {0.52} else {0.27}).exp());
         self.stress = self.stress.clamp(0.,100.);
         let open = (self.loss.trace_end>0. || self.loss.value>0.) && matches!(step.kind,Access|Extract|Seal);
-        self.loss.advance(dt, open,active, recovery,self.stress,self.stability,
-            self.accuracy());
+        if !self.bleeding_active {
+            self.loss.advance(dt, open,active, recovery,self.stress,self.stability, self.accuracy());
+        }
         self.loss.flow(&self.incision,dt,open && !self.dressing && !self.closure.complete());
         self.loss.droplets(&self.incision,&self.closure,step.kind==Access,dt);
         self.critical |= self.loss.value>=85.;

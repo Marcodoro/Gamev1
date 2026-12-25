@@ -7,6 +7,7 @@ mod chart;
 mod displays;
 mod exam;
 mod fx;
+mod field;
 mod garment;
 mod lighting;
 mod layout;
@@ -125,7 +126,7 @@ impl Plugin for OpRoomPlugin {
             .add_systems(Update, (resize, ui::resize, lighting::sync_room_lighting.before(camera::navigate)))
             .add_systems(Update, (camera::navigate,
                 (cases::prepare, interact, sync_models, tools::return_bays, patient::animate, garment::animate, ui::clipboard, ui::accounts, ui::update, ui::panels).chain().run_if(playing).run_if(|rig:Res<Rig>|rig.room!=Room3d::ClinicHub),
-                (fx::sync, collection::sync, tools::dock_scalpel, fx::seam_view, fx::upload, loss::hand).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
+                (fx::sync, collection::sync, fx::seam_view, fx::upload, loss::hand).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
                 lighting::field_shadows, clinic_hub::occupants, patient::blink.run_if(playing), clinic_hub::update, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
         app.add_systems(Update, ui::fps.run_if(playing));
@@ -466,7 +467,7 @@ impl Workspace {
     }
 
     fn leave_room(&mut self, room: Room3d) {
-        self.case.plan.closure.cancel();
+        self.case.plan.stitches_mut().cancel();
         self.case.plan.incision.cancel();
         let bench = self.bench_mut(room);
         bench.release();
@@ -588,11 +589,27 @@ impl Workspace {
         }
         let stowed = self.bench(room).stowed(id);
         self.bench_mut(room).grab(id);
-        if id.tier() != tools::ToolTier::Proper {
+        if id.scalpel().is_none() && id.tier() != tools::ToolTier::Proper {
             if (fresh || stowed) && let Some(local) = self.drawer.source(id) {
                 self.bench_mut(room).lift_from_drawer(local);
             }
             self.drawer.close();
+        }
+        Ok(())
+    }
+
+    // A strip shortcut carries the same physical item as T. Contact still
+    // requires a stroke or two matching eyelets on the rendered site.
+    fn bring_tool(&mut self, game: &mut Game, id: ToolId, field: bool) -> Result<(), &'static str> {
+        let room = id.room();
+        self.bench_mut(room).release();
+        self.take_tool(game, id)?;
+        let bench = self.bench_mut(room);
+        if !bench.poses().any(|(t, _, _, side)| t.id == id && side) { bench.transfer(); }
+        bench.carry(1.);
+        if field && let Some((_, pos, _)) = bench.in_hand() {
+            bench.release_clear_of(pos);
+            self.case.plan.equip(id);
         }
         Ok(())
     }
@@ -703,6 +720,8 @@ fn plane(ray: Ray3d, y: f32) -> Option<Vec3> {
     (t.is_finite() && t >= 0.).then(|| ray.get_point(t))
 }
 
+// The only candidates are the fixed kit bays and two blade docks, regardless
+// of patient geometry, visual effects or the number of entities in the room.
 fn hit_tool(bench: &Bench, ray: Ray3d, patient: bool) -> Option<Tool> {
     bench.poses().filter(|(_, _, _, side)| *side == patient)
         .filter_map(|(tool, pos, rotation, _)| {
@@ -718,6 +737,7 @@ fn hit_tool(bench: &Bench, ray: Ray3d, patient: bool) -> Option<Tool> {
 #[expect(clippy::too_many_arguments, clippy::type_complexity, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
 fn interact(
     mut work: ResMut<Workspace>,
+    mut hub: ResMut<clinic_hub::ClinicState>,
     mut rig: ResMut<Rig>,
     mut clinic: ResMut<Clinic>,
     table: Res<scene::TablePlacement>,
@@ -764,12 +784,12 @@ fn interact(
     }
     if active && work.case.done() {
         work.bench_mut(room).release();
-        work.settle(game);
+        hub.settle(&mut work,game);
         return;
     }
-    let closing=active && !exam && patient && work.case.plan.suturing();
-    let cutting=active && !exam && patient && work.case.plan.cutting();
-    if !closing || !window.focused || !rig.locked() {work.case.plan.closure.cancel();}
+    let closing=active && !exam && patient && work.case.plan.stitching();
+    let cutting=active && !exam && patient && work.case.plan.cutting() && !work.case.plan.bleeding_active;
+    if !closing || !window.focused || !rig.locked() {work.case.plan.stitches_mut().cancel();}
     if !cutting || !window.focused || !rig.locked() {work.case.plan.incision.cancel();}
     let overlay = exam && patient && rig.expanded;
     if exam && patient && !overlay && rig.locked() && click && window.focused {
@@ -800,7 +820,12 @@ fn interact(
     if window.focused && click && let Some(point) = pointer {
         use procedure::Action;
         let step = work.case.plan.current();
-        if ui::SITE.contains(point) && step.kind==Action::Verify {
+        if cutting && !work.case.plan.incision.drawing() && (ui::SITE.contains(point) || ui::AUX.contains(point)) {
+            let id = if ui::SITE.contains(point) { tools::CHEAP.id } else { tools::PRECISION.id };
+            if let Err(message) = work.bring_tool(game, id, true) {
+                work.notice = (message, 1.4);
+            }
+        } else if ui::SITE.contains(point) && step.kind==Action::Verify {
             work.case.scan = exam::ZONES[(work.case.scan as usize+1)%exam::ZONES.len()];
             work.case.scan_result=false;
             work.case.plan.warning="";
@@ -839,10 +864,13 @@ fn interact(
                     work.case.plan.missing = work.bench(room).outstanding().count();
                     if out.is_none() {
                         work.case.plan.count();
-                        if work.case.done() { work.settle(game); }
+                        if work.case.done() { hub.settle(&mut work, game); }
                     }
                 }
-                _ if closing && work.case.plan.closure.armed => {
+                Action::Access if work.case.plan.bleeding_active && work.case.plan.stitches().armed => {
+                    work.notice = ("JOIN THE TWO MARKED EDGES", 1.2);
+                }
+                Action::Seal if closing && work.case.plan.closure.armed => {
                     // A complete set already has its own short presentation hold.
                     if !work.case.plan.closure.complete() {
                         match work.case.plan.finish_seal() {
@@ -852,17 +880,8 @@ fn interact(
                     }
                 }
                 _ => if let Some(id) = work.case.quick_tool() {
-                    match work.take_tool(game,id) {
-                        Ok(()) => {
-                            let bench = work.bench_mut(room);
-                            if !bench.poses().any(|(t,_,_,side)| t.id==id && side) { bench.transfer(); }
-                            bench.carry(1.);
-                            if closing {
-                                if let Some((_,pos,_))=bench.in_hand() {bench.release_clear_of(pos);}
-                                work.case.plan.equip(id);
-                            }
-                            game.effects.push((1013,0.28));
-                        }
+                    match work.bring_tool(game, id, closing) {
+                        Ok(()) => game.effects.push((1013,0.28)),
                         Err(message) => work.notice = (message,1.4),
                     }
                 }
@@ -885,13 +904,14 @@ fn interact(
                 .filter(|_|pointer.is_none())
                 .and_then(|ray|work.case.plan.closure.project(ray,seam_root.single().ok()?));
             if cutting {
-                work.case.plan.access(point,click,mouse.pressed(MouseButton::Left),dt);
+                hub.access(&mut work.case.plan,point,click,mouse.pressed(MouseButton::Left),dt);
                 if work.case.plan.accessed {
-                    work.bench.blade_pending=true;
                     rig.after_access();
                 }
             } else {
-                work.case.plan.closure.pointer(point,click,mouse.just_released(MouseButton::Left),dt);
+                let emergency = work.case.plan.bleeding_active;
+                work.case.plan.stitch(point,click,mouse.just_released(MouseButton::Left),dt);
+                if emergency && work.case.plan.accessed { rig.after_access(); }
                 if work.notice.0==procedure::NEED_PAIRS && work.case.plan.closure.can_finish() {
                     work.notice.1=0.;
                 }
@@ -961,7 +981,10 @@ fn interact(
                     let free = bench.has(id) || work.loaned.contains(&id);
                     work.hint = id.name();
                     if prep {
-                        work.hover_tool = Some((id, if free { 0 } else { id.quote(work.career(game)).cost }));
+                        let cost = if let Some(spec) = id.scalpel() {
+                            if work.case.plan.proper_scalpel_charged { 0 } else { spec.cost }
+                        } else if free { 0 } else { id.quote(work.career(game)).cost };
+                        work.hover_tool = Some((id, cost));
                     }
                     if click {
                         match work.take_tool(game,id) {
@@ -1070,12 +1093,13 @@ fn interact(
         } else {
             rig.bump = 0.24;
         }
-        work.notice = ("STEP COMPLETE",0.75);
+        work.notice = if work.case.plan.aborted() { ("ABORTED / AORTA NOT PATCHED", 4.) }
+            else { ("STEP COMPLETE",0.75) };
         work.case.scan_result = false;
     }
     if work.case.done() {
         if exam { work.exam_bench.clear_patient(); }
-        work.settle(game);
+        hub.settle(&mut work,game);
     } else if !rig.zoomed() && work.hint.is_empty() { work.hint = "SELECT PATIENT TO CONTINUE"; }
 }
 
@@ -1100,9 +1124,16 @@ fn sync_models(
         if model.0.room() != rig.room { continue; }
         let bench = work.bench(rig.room);
         if let Some((tool, mut p, mut q, patient)) = bench.poses().find(|(t, ..)| t.id == model.0) {
+            let plan = &work.case.plan;
+            if patient && rig.station == Station::Patient && plan.focused()
+                && ((plan.cutting() && plan.blade_selected && tool.id == plan.blade.id)
+                    || (plan.stitching() && plan.stitches().armed && tool.id.def().allows(procedure::Action::Seal)))
+            {
+                visibility.set_if_neq(Visibility::Hidden);
+                continue;
+            }
             if patient && rig.locked() && bench.held() == Some(tool.id) {
                 let mut tip = p + q*tool.tip();
-                let plan=&work.case.plan;
                 if plan.current().kind==procedure::Action::Extract && plan.engaged()
                     && tool.id.def().allows(procedure::Action::Extract)
                     && let Ok(root)=seam_root.single() {
@@ -1155,6 +1186,7 @@ mod tests {
             assert_eq!(drawer.pick(ray(source),Room3d::Op,&bench),Some(id));
             bench.spawn(id.quote(&Career::new(false)),id.dock());
         }
+        bench.supply_blades(&Career::new(false));
         for _ in 0..90 { bench.advance(1./120.,None,0.); }
         for (t,p,_,_) in bench.poses(){
             assert_eq!(hit_tool(&bench,ray(p),false).map(|t|t.id),Some(t.id));
@@ -1320,13 +1352,18 @@ mod tests {
 
         // The separately issued access tool has its own channel between bays.
         work.case.plan.used.push(ToolId::Scalpel);
-        work.bench.blade_pending = true;
+        let c = work.career(&game).clone();
+        work.bench.supply_blades(&c);
+        work.bench.grab(ToolId::Scalpel);
+        work.bench.transfer();
+        work.bench.carry(1.);
+        work.bench.release();
         assert_eq!(work.bench.outstanding().next(), Some(ToolId::Scalpel));
         work.return_tool(ToolId::Scalpel, true);
         for _ in 0..60 {
             work.bench.advance(1. / 60., None, 0.);
         }
-        let (blade, _) = work.bench.blade(true).unwrap();
+        let (blade, _) = work.bench.drawer_pose(ToolId::Scalpel).unwrap();
         assert!(drawer.contains(blade) && blade.y > drawer.top.y);
         assert!(work.bench.outstanding().next().is_none());
         assert_eq!(work.case.report(fees).0.shortcuts.dirty_count(), 2);

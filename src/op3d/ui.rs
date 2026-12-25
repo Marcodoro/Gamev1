@@ -723,7 +723,7 @@ pub(super) fn clipboard(
             Entry::KitRisk if d.path == Path::Placebo => format!("ACCEPTANCE {}%   /   REFUSAL +24 SUSPICION",chart.acceptance()),
             Entry::KitRisk if d.path==Path::Cheap => {
                 let blade = if work.case.def.plan_template.iter().any(|s| s.kind==super::procedure::Action::Access) {
-                    "   /   DULL SCALPEL"
+                    "   /   CHOOSE BLADE IN OP"
                 } else { "" };
                 format!("LEFT DRAWER   /   +{} SUSPICION\nOFFICE VODKA +{} RISK{blade}",c.risk(d.path.risk()),super::chart::OFFICE_PREP_SUSPICION)
             }
@@ -794,7 +794,14 @@ pub(super) fn update(
     let c = work.career(&clinic.game);
     let hover = work.hover_tool.filter(|_| prep && work.notice.1==0.);
     let carrying = rig.locked() && work.bench(rig.room).held().is_some();
-    let hint = if work.notice.1 > 0. { work.notice.0 }
+    let p = &work.case.plan;
+    let mut line = [0; 48];
+    let op = rig.room == Room3d::Op;
+    let hint = if op && p.insufficient && rig.station == Station::Patient {
+            super::displays::caption(&mut line, format_args!("Insufficient cash (${}) — use Cheap Scalpel", p.blade.cost))
+        }
+        else if let Some(line) = p.patient_line().filter(|_| op) { line }
+        else if work.notice.1 > 0. { work.notice.0 }
         else if rig.room==Room3d::Exam && rig.station==Station::Patient && !carrying && !rig.expanded
             && !work.case.exam.submitted && !work.case.spotted && !work.case.exam.located { work.case.guidance() }
         else if rig.station==Station::Overview && rig.room==Room3d::Op && work.case.plan.dressing
@@ -836,7 +843,7 @@ pub(super) fn update(
             Field::Hint => {
                 let display = if hint.is_empty() { Display::None } else { Display::Flex };
                 if node.display != display { node.display = display; }
-                color.set_if_neq(TextColor(if hint==super::cases::EXTRA_SCAN || hint == "LOW CASH" || hint.starts_with("TRANSFER") || hint.starts_with("EXAM ONLY") { AMBER } else { INK }));
+                color.set_if_neq(TextColor(if hint==super::cases::EXTRA_SCAN || hint == "LOW CASH" || p.bleeding_active || p.insufficient || hint.starts_with("TRANSFER") || hint.starts_with("EXAM ONLY") { AMBER } else { INK }));
                 if text.0 != hint { text.0 = hint.into(); }
                 continue;
             }
@@ -848,11 +855,12 @@ pub(super) fn update(
                     let fill = if work.cash_flash.1 > 0. { work.cash_flash.0 } else { CHARCOAL };
                     bg.set_if_neq(BackgroundColor(fill));
                 }
-                let value = Some((work.preview.is_some(), c.cash));
+                let available = if work.case.record.receipt.is_some() { c.cash } else { c.cash - p.blade_fee() };
+                let value = Some((work.preview.is_some(), available));
                 if *cash == value { continue; }
                 *cash = value;
                 let prefix = if work.preview.is_some() { "PREVIEW" } else { "CASH" };
-                format!("{prefix}   {} ", c.cash)
+                format!("{prefix}   {available} ")
             }
             Field::Price | Field::Tier => {
                 let display = if hover.is_some() { Display::Flex } else { Display::None };
@@ -864,7 +872,9 @@ pub(super) fn update(
                     format!("{cost} ")
                 } else {
                     let proper = id.tier() == ToolTier::Proper;
-                    let label = if proper { "PROPER" } else if id.quote(c).risk_weight==3 {
+                    let label = if id.scalpel().is_some() {
+                        if !proper { "DEEP / RISK" } else if cost == 0 { "FINE / PAID" } else { "FINE / FIRST CUT" }
+                    } else if proper { "PROPER" } else if id.quote(c).risk_weight==3 {
                         "CHEAP / HIGH RISK"
                     } else { "CHEAP / RISK" };
                     if let Some(mut bg) = bg {

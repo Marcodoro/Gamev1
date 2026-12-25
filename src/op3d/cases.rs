@@ -16,6 +16,25 @@ pub struct SiteDef {
     pub regions: &'static [TreatmentZone],
     pub profile: SiteProfile,
 }
+// Metres in the same tangent frame as the incision. Only configured sites have a vessel.
+#[derive(Clone, Copy)]
+pub(super) struct AortaSpec {
+    pub center: Vec3,
+    pub half_length: f32,
+    pub radius: f32,
+    pub aorta_repair_pairs: usize,
+    pub grace_secs: f32,
+    pub loss_per_sec: f32,
+}
+pub(super) const AORTA: AortaSpec = AortaSpec {
+    center: Vec3::new(0., -0.006, 0.011),
+    half_length: 0.016,
+    radius: 0.0025,
+    aorta_repair_pairs: 1,
+    grace_secs: 60.,
+    loss_per_sec: 0.85,
+};
+
 const HIDDEN: &[SiteDef] = &[SiteDef { regions: &exam::ZONES, profile: super::seam::INTERNAL }];
 #[derive(Clone, Copy, Default)]
 pub struct Modifiers {
@@ -437,6 +456,7 @@ impl Case {
     pub fn complications(&self) -> u32 {
         let plan = &self.plan;
         u32::from(plan.critical) + u32::from(plan.flagged) + u32::from(plan.errors>=4)
+            + u32::from(plan.shortcuts.aorta_nicked)
             + u32::from(!self.record.diagnosis_correct && !self.placebo())
             + plan.steps.iter().filter(|s| s.skipped).count() as u32
     }
@@ -456,7 +476,7 @@ impl Case {
             rep -= (i32::from(p.errors) + skips + (p.overdue()/12.).ceil() as i32
                 + 2*i32::from(p.critical)).min(15);
             bill.complaint |= p.critical || p.errors>=8;
-            bill = bill.with_shortcuts(p.shortcuts);
+            bill = super::clinic_hub::score_operation(bill, p);
         }
         // Room penalties are posted once, with the signed invoice.
         if self.wrong_room { bill.supplies += 28; bill.risk += 18; }
@@ -519,11 +539,23 @@ impl Case {
         }
         self.practice = false;
         self.exam.record(&mut self.record);
-        self.plan.incision.dull = self.record.decisions.path==Path::Cheap;
+        if self.record.decisions.path == Path::Cheap {
+            self.plan.choose_blade(ToolId::CheapScalpel);
+            self.plan.blade_selected = false;
+        }
         self.exam.submitted = true;
         self.scan = self.record.diagnosed_zone;
         self.plan.located = self.exam.located || self.spotted;
         self.record.exam_skipped &= !self.spotted;
+    }
+
+    // Returning to the hub abandons this attempt, never the signed diagnosis.
+    pub fn restart_operation(&mut self) {
+        self.plan = Self::first(self.record.seed).plan;
+        self.plan.located = self.exam.located || self.spotted;
+        self.scan_result = false;
+        self.rebuild = true;
+        if self.wrong_exam { self.plan.delay = 12.; }
     }
 
     pub fn xray(&mut self,accessible: bool) {
@@ -580,6 +612,7 @@ pub(super) fn prepare(
         work.bench.clear_patient();
         work.exam_bench.clear_patient();
         work.case = Case::first(seed);
+        hub.refresh_funds(&work, &clinic.game);
         if !signed && !practice { hub.replace_unsigned(seed); }
         if practice { work.practice(); }
         work.drawer.close();
@@ -590,6 +623,8 @@ pub(super) fn prepare(
     let a = patient::generate_appearance(seed);
     let object = work.case.plan.object;
     work.bench.prepare_pan(object);
+    let work = &mut *work;
+    work.bench.supply_blades(work.preview.as_ref().unwrap_or(&clinic.game.c));
     for id in super::tools::CATALOG {
         if id.tier() == super::tools::ToolTier::Proper {
             let tool = id.quote(work.career(&clinic.game));
@@ -935,6 +970,12 @@ mod tests {
                 c.plan.access(None, false, false, 0.016);
             }
             assert!(c.exposed() && !c.prop_present());
+            c.plan.choose_blade(ToolId::CheapScalpel);
+            let z = c.plan.closure.site.profile.aorta.unwrap().center.z;
+            c.plan.access(Some(vec2(-0.03, z)), true, true, 0.016);
+            c.plan.access(Some(vec2(0., z)), false, true, 0.016);
+            assert!(c.plan.bleeding_active);
+            c.plan.proper_scalpel_charged = true;
         }
         app.update();
         let world = app.world_mut();
@@ -950,6 +991,9 @@ mod tests {
         assert_eq!(c.record.seed, cycle_seed(original));
         assert_eq!(c.record.appearance_summary, patient::generate_appearance(c.record.seed).appearance_summary);
         assert!(work.bench.held().is_none() && c.def.visibility == Surface);
+        assert!(c.plan.repair.is_none() && !c.plan.bleeding_active && !c.plan.proper_scalpel_charged);
+        assert_eq!(c.plan.shortcuts, Default::default());
+        assert_eq!(c.plan.closure.count(), 0);
         assert_eq!((c.plan.incision.path.mask, c.plan.incision.spread, c.plan.grip), (0, 0., 0.));
         assert_eq!(world.resource::<Rig>().zoom, 0.);
         assert!(!world.resource::<Rig>().zoomed());
@@ -963,8 +1007,8 @@ mod tests {
             let s=&mut c.plan.closure;
             s.armed=true;
             let e=super::super::seam::Edge{pair:1,side:false};
-            s.pointer(Some(s.point(e)),true,false,0.1);
-            s.pointer(Some(s.point(e.opposite())),false,true,0.1);
+            s.pointer(Some(s.point(e)),true,false);
+            s.pointer(Some(s.point(e.opposite())),false,true);
             assert_eq!(s.count(),1);
             c=Case::first(cycle_seed(c.record.seed));
             assert_eq!(c.def.visibility,v);

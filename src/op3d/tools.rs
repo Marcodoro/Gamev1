@@ -6,7 +6,7 @@ use super::{AMBER, CHARCOAL, TEAL, Room3d, exam::{self, DiagToolId}, physics};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ToolId {
     Swab, Wipe, Forceps, Pliers, Strip, Tape, Dressing, Pad,
-    Diagnostic(DiagToolId), Scalpel,
+    Diagnostic(DiagToolId), Scalpel, CheapScalpel,
 }
 use ToolId::*;
 
@@ -42,11 +42,7 @@ pub(super) struct ToolDef {
     pub offset: Vec3,
 }
 impl ToolDef {
-    pub fn docked_half(self) -> Vec3 {
-        // The blade is turned lengthwise along the free tray channel.
-        let h = self.half * DOCK_SCALE;
-        vec3(h.z, h.y, h.x)
-    }
+
     fn bounds(&self, at: Vec3) -> Aabb3d {
         Aabb3d::new(at, self.half + Vec3::splat(0.007))
     }
@@ -116,14 +112,38 @@ const DEFINITIONS: [ToolDef; 8] = [
     instrument(Dressing, "STERILE DRESSING", Design::Pack, 3, PACK, 0.0465, Action::Seal),
     instrument(Pad, "OFF-BRAND PAD", Design::Pack, 7, PACK, 0.0465, Action::Seal),
 ];
+// The two blades share the clear centre channel, outside the eight kit bays.
+// Local +Z runs from the tip to the butt of each docked instrument.
+const BLADE_HALF: Vec3 = Vec3::new(0.008, 0.0105, 0.087);
 pub const BLADE: ToolDef = ToolDef {
     source: MeshSource::Procedural(MeshId::Blade),
-    offset: Vec3::new(-0.003, 0.009, -0.087),
+    offset: Vec3::new(0.012, 0., 0.),
     pitch: 0.34,
-    grip: Vec3::new(0.068, 0., 0.),
+    grip: Vec3::new(0., 0., 0.042),
     clearance: 0.00055,
-    ..instrument(Scalpel, "SCALPEL", Design::Blade, 8, Vec3::new(0.046, 0.005, 0.004), 0., Action::Access)
+    ..instrument(Scalpel, "PROPER SCALPEL", Design::Blade, DEFINITIONS.len(), BLADE_HALF, BLADE_HALF.z, Action::Access)
 };
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BladeFinish { Utility, Machined }
+
+#[derive(Clone, Copy)]
+pub(super) struct ScalpelSpec {
+    pub id: ToolId,
+    pub cost: i32,
+    pub cut_speed: f32,
+    pub depth: f32,
+    pub radius: f32,
+    pub finish: BladeFinish,
+}
+pub(super) const CHEAP: ScalpelSpec = ScalpelSpec {
+    id: CheapScalpel, cost: 0, cut_speed: 1.65, depth: 0.0048,
+    radius: 0.0031, finish: BladeFinish::Utility,
+};
+pub(super) const PRECISION: ScalpelSpec = ScalpelSpec {
+    id: Scalpel, cost: 35, cut_speed: 0.94, depth: 0.0014,
+    radius: 0.0012, finish: BladeFinish::Machined,
+};
+pub(super) const SCALPELS: [ScalpelSpec; 2] = [CHEAP, PRECISION];
 pub(super) const CATALOG: [ToolId; DEFINITIONS.len()] = {
     let mut list = [Swab; DEFINITIONS.len()];
     let mut i = 0;
@@ -192,6 +212,10 @@ impl ToolId {
     pub fn def(self) -> ToolDef {
         match self {
             Scalpel => BLADE,
+            CheapScalpel => ToolDef {
+                id: self, label: "CHEAP SCALPEL", dock: BLADE.dock + 1,
+                offset: Vec3::new(-BLADE.offset.x, 0., 0.), ..BLADE
+            },
             Diagnostic(id) => ToolDef {
                 action: None,
                 ..instrument(
@@ -207,6 +231,10 @@ impl ToolId {
             _ => DEFINITIONS[CATALOG.iter().position(|&id| id == self).unwrap()],
         }
     }
+    pub fn scalpel(self) -> Option<ScalpelSpec> {
+        SCALPELS.into_iter().find(|spec| spec.id == self)
+    }
+
     pub fn name(self) -> &'static str {
         self.def().label
     }
@@ -221,7 +249,7 @@ impl ToolId {
     pub fn tier(self) -> ToolTier {
         match self {
             Diagnostic(id) => id.spec().tier,
-            Wipe | Pliers | Tape | Pad => ToolTier::Cheap,
+            Wipe | Pliers | Tape | Pad | CheapScalpel => ToolTier::Cheap,
             _ => ToolTier::Proper,
         }
     }
@@ -233,12 +261,14 @@ impl ToolId {
 
     fn half(self)->Vec3{self.def().half}
     pub fn dock(self)->usize{self.def().dock}
-    pub fn drawer_slot(self) -> usize { self.dock() % (CATALOG.len()/2) }
+    pub fn drawer_slot(self) -> usize {
+        if self.scalpel().is_some() { self.dock() } else { self.dock() % (CATALOG.len()/2) }
+    }
 
     pub fn quote(self, c: &Career) -> Tool {
         let (lot, cost) = match self {
             Diagnostic(id) => (None,id.spec().cost),
-            Scalpel => (None,0),
+            Scalpel | CheapScalpel => (None,0), // The incision pays, never the pickup.
             Strip => (None,18), Tape => (None,4),
             Forceps => (None,32), Pliers => (None,9),
             Swab | Wipe | Dressing | Pad => {
@@ -252,6 +282,7 @@ impl ToolId {
             ToolTier::Proper => (1,1.8,0.,1.),
             ToolTier::Cheap => (2,1.1,0.055,0.80),
         };
+        let wobble = if self.scalpel().is_some() { 0. } else { wobble };
         let half = self.half();
         Tool { id: self, tier, cost, risk_weight, lot, half,
             handling: Handling { friction, wobble, forgiveness } }
@@ -343,58 +374,36 @@ fn count(room: Room3d) -> usize {
     if room==Room3d::Exam { exam::TOOLS.len() } else { CATALOG.len() }
 }
 
-#[derive(Component)]
-pub(super) struct TrayScalpel;
-
-const DOCK_SCALE:Vec3=Vec3::new(1.9,2.1,2.35);
-// The access instrument is issued with the field. Its dock uses the clear centre channel,
-// outside the eight inventory bays, without changing their prices or Rapier bodies.
+// Model follows the same Bench body used for picking, carrying and returns.
 pub(super) fn scalpel(commands: &mut Commands, parent: Entity, kit: &super::fx::Kit) {
-    commands.spawn((
-        ChildOf(parent),
-        TrayScalpel,
-        super::patient::Motion,
-        Visibility::Hidden,
-        Mesh3d(kit.blade.clone()),
-        MeshMaterial3d(kit.rail.clone()),
-        Transform::from_translation(physics::TRAY.top + BLADE.offset)
-            .with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2))
-            .with_scale(DOCK_SCALE),
-        bevy::light::NotShadowCaster,
-    ));
-}
-pub(super) fn dock_scalpel(
-    mut work: ResMut<super::Workspace>,
-    kit: Res<super::fx::Kit>,
-    mut dock: Single<
-        (&mut Visibility, &mut Transform, &mut MeshMaterial3d<StandardMaterial>),
-        With<TrayScalpel>,
-    >,
-) {
-    let p = &work.case.plan;
-    let visible = !work.case.placebo()
-        && !p.cutting()
-        && p.steps.iter().any(|s| s.access_mode == super::seam::AccessMode::ScalpelIncision);
-    let unwashed = p.shortcuts.dirty(Scalpel);
-    let finish = if unwashed {
-        &kit.residue
-    } else if p.incision.dull {
-        &kit.worn
-    } else {
-        &kit.rail
-    };
-    if dock.2.0 != *finish {
-        dock.2.0 = finish.clone();
-    }
-    let pose = work.bench.blade(visible);
-    let shift = if unwashed { work.drawer.offset() } else { Some(Vec3::ZERO) };
-    dock.0.set_if_neq(if visible && shift.is_some() { Visibility::Inherited } else { Visibility::Hidden });
-    if let (Some((at, q)), Some(offset)) = (pose, shift) {
-        let at = at + offset;
-        dock.1.set_if_neq(Transform::from_translation(at).with_rotation(q).with_scale(DOCK_SCALE));
+    for spec in SCALPELS {
+        let utility = spec.finish == BladeFinish::Utility;
+        let root = commands.spawn((
+            ChildOf(parent), Model(spec.id), super::patient::Motion,
+            Transform::default(), Visibility::Hidden,
+        )).id();
+        let scale = if utility { vec3(1.9, 2.1, 2.6) } else { vec3(1.9, 1.9, 1.9) };
+        commands.spawn((
+            ChildOf(root), Mesh3d(kit.blade.clone()),
+            MeshMaterial3d(if utility {kit.worn.clone()} else {kit.rail.clone()}),
+            Transform::from_translation(BLADE.tip)
+                .with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2))
+                .with_scale(scale),
+            bevy::light::NotShadowCaster,
+        ));
+        // Chunky, uneven putty wrap versus a narrow dark ferrule.
+        for z in if utility { &[0.022, 0.044, 0.067][..] } else { &[0.038][..] } {
+            commands.spawn((
+                ChildOf(root), Mesh3d(kit.rounded.clone()),
+                MeshMaterial3d(if utility {kit.residue.clone()} else {kit.nylon.clone()}),
+                Transform::from_xyz(0., 0., *z)
+                    .with_rotation(Quat::from_rotation_x(if utility { -0.13 } else { 0. }))
+                    .with_scale(vec3(0.015, 0.021, if utility {0.016} else {0.007})),
+                bevy::light::NotShadowCaster,
+            ));
+        }
     }
 }
-
 // Local to PREP.top. The rear lip must remain inside the cabinet at full travel.
 const CABINET_OFFSET: Vec3 = Vec3::new(0.,-0.150,0.);
 const CABINET_HALF: Vec2 = Vec2::new(0.342,0.304);
@@ -455,6 +464,7 @@ impl Drawer {
     }
 
     pub fn source(&self, id: ToolId) -> Option<Vec3> {
+        if id.scalpel().is_some() { return None; }
         let cheap = id.tier() == ToolTier::Cheap;
         let mut p = if cheap && id.room()==Room3d::Exam {
             physics::TRAY.top

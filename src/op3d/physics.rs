@@ -50,6 +50,7 @@ impl Surface {
 
 // Four marked dock positions and four spare positions on the cloth.
 pub(super) fn slot(i: usize) -> Vec3 {
+    if i >= super::tools::CATALOG.len() { return TRAY.top; }
     let x = [-0.078, 0.078, 0.229, 0.375][(i / 4) * 2 + i % 2];
     let z = if i % 4 < 2 { -0.10 } else { 0.10 };
     Vec3::new(TRAY.top.x + x, if i < 4 { TRAY.top.y } else { PREP.top.y }, TRAY.top.z + z)
@@ -148,8 +149,7 @@ fn pedestal(world: &mut PhysicsWorld, surface: Surface, op: bool) -> ColliderHan
 pub(super) struct Bench {
     world: PhysicsWorld,
     pan: Option<super::collection::Pan>,
-    docked_blade: Option<RigidBodyHandle>,
-    pub blade_pending: bool,
+
     recoil:Vec2,
     casters: Vec<Caster>,
     floor_drag: Option<FloorDrag>,
@@ -197,7 +197,7 @@ impl Bench {
         let h = (TRAY.top.y - PREP.top.y) * 0.5;
         fixed(&mut world, TRAY.top + prep_offset - Vec3::Y*h, Vec3::new(TRAY.half.x,h,TRAY.half.y),0.);
         let pan = (prep_offset == Vec3::ZERO).then(|| super::collection::Pan::new(&mut world));
-        let docked_blade = pan.as_ref().map(|_| {
+        if pan.is_some() {
             for sign in [-1., 1.] {
                 fixed(
                     &mut world,
@@ -212,27 +212,14 @@ impl Bench {
                     0.,
                 );
             }
-            let h = super::tools::BLADE.docked_half();
-            world
-                .insert(
-                    RigidBodyBuilder::dynamic()
-                        .enabled(false)
-                        .enabled_rotations(false, true, false)
-                        .linear_damping(3.)
-                        .angular_damping(7.)
-                        .ccd_enabled(true),
-                    ColliderBuilder::cuboid(h.x, h.y, h.z).mass(0.12).friction(1.45).restitution(0.11),
-                )
-                .0
-        });
+        }
         Self {
             world,
             pan,
-            docked_blade,
-            blade_pending: false,
+
             recoil: Vec2::ZERO,
             display_stock: false,
-            items: Vec::with_capacity(super::tools::CATALOG.len()),
+            items: Vec::with_capacity(super::tools::CATALOG.len()+super::tools::SCALPELS.len()),
             patient,
             prep_offset,
             pads,
@@ -249,31 +236,16 @@ impl Bench {
         }
     }
 
-    // The automatic scalpel uses its tip as the model pivot. Only its
-    // parked counterpart participates in the tray contact world.
-    pub fn blade(&mut self, parked: bool) -> Option<(Vec3, Quat)> {
-        let handle = self.docked_blade?;
-        let body = &mut self.world.bodies[handle];
-        let blade = super::tools::BLADE;
-        let delta = Vec3::Z * blade.docked_half().z;
-        if body.is_enabled() != parked {
-            body.set_enabled(parked);
-            if parked {
-                body.set_translation(TRAY.top + blade.offset + delta + Vec3::Y * 0.008, true);
-                body.set_rotation(Quat::IDENTITY, true);
-                body.set_linvel(Vec3::ZERO, true);
-                body.set_angvel(Vec3::ZERO, true);
-            }
+    pub fn supply_blades(&mut self, career: &crate::career::Career) {
+        for spec in super::tools::SCALPELS {
+            let tool = spec.id.quote(career);
+            self.stock(tool);
+            self.spawn(tool, spec.id.dock());
+            if self.grip.is_none() { self.put_back(spec.id); }
         }
-        let q = *body.rotation();
-        parked.then_some((
-            body.translation() - q * delta,
-            q * Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2),
-        ))
     }
     pub fn prepare_pan(&mut self, object: super::procedure::Object) {
         self.recoil = Vec2::ZERO;
-        self.blade(false);
         if let Some(pan) = &mut self.pan {
             pan.prepare(&mut self.world, object);
         }
@@ -307,7 +279,7 @@ impl Bench {
             .iter()
             .filter(|item| !item.stowed && (item.patient || self.held() == Some(item.tool.id)))
             .map(|item| item.tool.id)
-            .chain(self.blade_pending.then_some(ToolId::Scalpel))
+
     }
 
     // Stowed stock is disabled. A used tool tossed into the drawer stays dynamic.
@@ -316,9 +288,6 @@ impl Bench {
     }
 
     pub fn eligible_return(&self, id: ToolId) -> bool {
-        if id == ToolId::Scalpel {
-            return self.blade_pending;
-        }
         self.items.iter().any(|i| i.tool.id == id && (i.patient || i.returning)) && !self.drawer_occupied(id)
     }
 
@@ -346,19 +315,13 @@ impl Bench {
         } else {
             self.release();
         }
-        let (handle, bay, height) = if id == ToolId::Scalpel {
-            // Reserve the same clear middle channel as on the sterile tray.
-            let Some(handle) = self.docked_blade else { return };
-            self.blade_pending = false;
-            (handle, Vec3::ZERO, super::tools::BLADE.docked_half().y)
-        } else {
-            let Some(item) = self.items.iter_mut().find(|i| i.tool.id == id) else { return };
-            item.patient = false;
-            item.returning = false;
-            item.stowed = true;
-            item.fall_speed = 0.;
-            (item.body, slot(id.drawer_slot()) - TRAY.top, item.tool.half.y)
-        };
+        let Some(item) = self.items.iter_mut().find(|i| i.tool.id == id) else { return };
+        item.patient = false;
+        item.returning = false;
+        item.stowed = true;
+        item.fall_speed = 0.;
+        let (handle, height) = (item.body, item.tool.half.y);
+        let bay = if id.scalpel().is_some() { id.def().offset } else { slot(id.drawer_slot()) - TRAY.top };
         let body = &mut self.world.bodies[handle];
         let home = super::tools::Drawer::extended().top + bay;
         body.set_enabled(true);
@@ -371,15 +334,11 @@ impl Bench {
     // Explicit recovery action. Return one tool to its indexed bay, even if it fell behind a rail.
     pub fn put_back(&mut self, id: ToolId) {
         debug_assert!(self.held().is_none());
-        if id==ToolId::Scalpel {
-            self.blade_pending=false;
-            self.blade(false);
-            return;
-        }
+
         let home = self.dock(id.dock())+self.prep_offset+id.def().offset;
         let Some(item) = self.items.iter_mut().find(|i| i.tool.id==id) else { return };
         let body = &mut self.world.bodies[item.body];
-        item.stowed = id.tier()==super::tools::ToolTier::Cheap;
+        item.stowed = id.scalpel().is_none() && id.tier()==super::tools::ToolTier::Cheap;
         body.set_enabled(!item.stowed);
         body.set_translation(home + Vec3::Y*(item.tool.half.y+0.006),true);
         body.set_rotation(Quat::IDENTITY,true);
@@ -505,8 +464,7 @@ impl Bench {
 
     pub fn clear_patient(&mut self) {
         self.release();
-        self.blade_pending = false;
-        self.blade(false);
+
         if self.items.iter().any(|i| i.patient || self.in_drawer(i)) {
             self.restock();
         }
@@ -517,7 +475,7 @@ impl Bench {
         for item in &mut self.items {
             let body = &mut self.world.bodies[item.body];
             if item.stowed && body.is_enabled() {
-                item.stowed = item.tool.id.tier()==super::tools::ToolTier::Cheap;
+                item.stowed = item.tool.id.scalpel().is_none() && item.tool.id.tier()==super::tools::ToolTier::Cheap;
                 body.set_enabled(!item.stowed);
             }
             let p = (if self.prep_offset==Vec3::ZERO { slot(item.tool.id.dock()) } else { exam_slot(item.tool.id.dock()) }) + self.prep_offset + item.tool.id.def().offset + Vec3::Y*(item.tool.half.y+0.003);
@@ -726,7 +684,7 @@ impl Bench {
             p = self.dock(free) + self.prep_offset + item.tool.id.def().offset + Vec3::Y*LIFT;
             yaw = 0.;
             v = Vec2::ZERO;
-        } else if dock {
+        } else if dock && item.tool.id.scalpel().is_none() {
             let nearest = (0..4).min_by(|&a, &b| {
                 slot(a).distance_squared(local).total_cmp(&slot(b).distance_squared(local))
             }).unwrap();
@@ -779,7 +737,7 @@ impl Bench {
         let body = &self.world.bodies[item.body];
         let mut surface = if item.patient { self.patient } else { prep };
         // A lifted drawer tool can track the cursor over the open drawer.
-        if !item.patient && (item.returning || item.tool.tier == super::tools::ToolTier::Cheap) {
+        if !item.patient && (item.returning || item.tool.id.scalpel().is_none() && item.tool.tier == super::tools::ToolTier::Cheap) {
             let extra = super::tools::travel() * 0.5;
             surface.top.x -= extra;
             surface.half.x += extra;
@@ -847,9 +805,7 @@ impl Bench {
         self.hard_bump = None;
         if self.grip.is_none()
             && self.floor_drag.is_none()
-            && self
-                .docked_blade
-                .is_none_or(|h| !self.world.bodies[h].is_enabled() || self.world.bodies[h].is_sleeping())
+
             && self.recoil == Vec2::ZERO
             && self.pan.as_ref().is_none_or(|p| p.sleeping(&self.world))
             && self.casters.iter().all(|c| self.world.bodies[c.body].is_sleeping())
@@ -932,12 +888,12 @@ mod tests {
                     bench.stock(id.quote(&c));
                 }
             }
+            bench.supply_blades(&c);
             bench.advance(dt, None, 0.);
-            bench.blade(true);
             for _ in 0..180 {
                 bench.advance(dt, None, 0.);
             }
-            assert_eq!(bench.poses().count(), 4);
+            assert_eq!(bench.poses().count(), 4 + super::super::tools::SCALPELS.len());
             let tool = ToolId::Strip.quote(&c);
             bench.spawn(tool, tool.id.dock());
             bench.grab(tool.id);
@@ -950,7 +906,7 @@ mod tests {
             }
             assert!(bench.items.iter().all(|i| bench.world.bodies[i.body].is_sleeping()));
             for (tool, p, _, _) in bench.poses() {
-                let d = p - slot(tool.id.dock());
+                let d = p - slot(tool.id.dock()) - tool.id.def().offset;
                 assert!(
                     d.xz().length() < 0.01 && (d.y - tool.half.y).abs() < 0.0025,
                     "{:?} at {p:?}, offset {d:?}, dt {dt}",
@@ -966,24 +922,25 @@ mod tests {
         let tool = ToolId::Forceps.quote(&Career::new(false));
         bench.stock(tool);
         let id = bench.items[0].body;
-        bench.blade(true);
+        bench.supply_blades(&Career::new(false));
         for _ in 0..180 {
             bench.advance(DT, None, 0.);
         }
-        let blade = bench.blade(true).unwrap().0;
-        assert!(
-            TRAY.contains(blade)
-                && (blade.y - TRAY.top.y - super::super::tools::BLADE.docked_half().y).abs() < 0.003
-        );
+        for spec in super::super::tools::SCALPELS {
+            let (t, pos, _, _) = bench.poses().find(|(t,..)| t.id == spec.id).unwrap();
+            assert!(TRAY.contains(pos) && (pos.y - TRAY.top.y - t.half.y).abs() < 0.003);
+            let ray = bevy::shape::Ray3d::new(pos + Vec3::Y, bevy::prelude::Dir3::NEG_Y);
+            assert_eq!(super::super::hit_tool(&bench, ray, false).unwrap().id, spec.id);
+        }
         let pos = bench.world.bodies[id].translation();
         assert!(TRAY.contains(pos) && (pos.y - TRAY.top.y - tool.half.y).abs() < 0.003);
         assert!(!bench.has(tool.id));
         bench.spawn(tool, tool.id.dock());
-        assert_eq!(bench.items.len(), 1);
+        assert_eq!(bench.items.len(), 1 + super::super::tools::SCALPELS.len());
         assert!(bench.has(tool.id) && bench.items[0].body == id);
         bench.remove(tool.id);
         assert!(!bench.has(tool.id));
-        assert!(bench.blade(false).is_none());
+        assert!(bench.has(ToolId::CheapScalpel) && bench.has(ToolId::Scalpel));
     }
 
     #[test]

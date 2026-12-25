@@ -79,6 +79,17 @@ impl Canvas<'_> {
         for (i,c) in word.chars().enumerate() {
             let glyph = match c {
                 '€' => [7,8,30,8,30,8,7],
+                '$' => [4,15,20,14,5,30,4],
+                '(' => [2,4,8,8,8,4,2],
+                ')' => [8,4,2,2,2,4,8],
+                '[' => [14,8,8,8,8,8,14],
+                ']' => [14,2,2,2,2,2,14],
+                'b' => [16,16,30,17,17,17,30],
+                'd' => [1,1,15,17,17,17,15],
+                'e' => [0,0,14,17,31,16,14],
+                'h' => [16,16,30,17,17,17,17],
+                'k' => [16,16,18,20,24,20,18],
+                'n' => [0,0,30,17,17,17,17],
                 '↑' => [4,14,21,4,4,4,4],
                 '↓' => [4,4,4,4,21,14,4],
                 '°' => [6,9,6,0,0,0,0],
@@ -723,7 +734,7 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clin
 }
 
 // The live strip and monitor redraw frequently. Keep their short labels on the stack.
-fn caption<'a>(buf:&'a mut [u8;48],args:std::fmt::Arguments<'_>)->&'a str {
+pub(super) fn caption<'a>(buf:&'a mut [u8;48],args:std::fmt::Arguments<'_>)->&'a str {
     use std::io::Write;
     let mut dst=&mut buf[..];
     if dst.write_fmt(args).is_err() {return "";}
@@ -745,7 +756,7 @@ impl Canvas<'_> {
         self.number(p.steps.len() as i32,36,15);
         use super::procedure::Phase;
         self.label(match step.phase {Phase::Prep=>"PREP",Phase::Core=>"CORE",Phase::Close=>"CLOSE",Phase::Recovery=>"RECOVERY"},62,15);
-        let fill = if p.suturing() { (p.closure.progress()*100.).round() as usize }
+        let fill = if p.stitching() { (p.stitches().progress()*100.).round() as usize }
         else if step.kind==Count && p.total_out>0 {
             100*p.total_out.saturating_sub(p.missing)/p.total_out
         } else { (step.progress*100.).round() as usize };
@@ -758,16 +769,42 @@ impl Canvas<'_> {
         if step.kind==Verify {
             self.button(SITE,caption(&mut buf,format_args!("SITE   {}   >",c.scan.label())),false);
             self.button(PRIMARY,if c.def.scheduled { "CHECK CHART" } else if c.site_known() && c.scan==c.zone() { "CONFIRM SITE" } else { "X-RAY AND VERIFY" },false);
+        } else if p.bleeding_active {
+            let sutures = p.stitches();
+            self.ink_label(caption(&mut buf,format_args!("AORTA NICK   {}/{}",
+                sutures.count(), sutures.site.profile.pairs)),168,10,HOT);
+            self.label(caption(&mut buf,format_args!("BLEED {}S  STABLE {}%",
+                p.grace_left().ceil() as i32, p.stability.round() as i32)),168,29);
+            if !sutures.armed {
+                self.button(PRIMARY,"TAKE SUTURE",true);
+            } else {
+                let action = if sutures.rejected > 0. { "RETRY SAME PAIR" }
+                    else if sutures.selected.is_some() { "TO OPPOSITE EDGE" } else { "DRAG A TO B" };
+                self.label(action,312,20);
+            }
         } else if step.kind==Access {
-            let cut=&p.incision;
-            let (prompt,tool,hint)=if cut.drawing(){("DRAW YOUR MARK","MARKER","COVER BOTH ENDS")}
-                else if cut.dull {("TRACE YOUR MARK","DULL SCALPEL","! HIGHER LOSS")}
-                else{("TRACE YOUR MARK","SCALPEL","BOTH DIRECTIONS")};
-            self.label(prompt,174,10);
-            self.ink_label(if cut.hint {"START ON THE FIELD"} else {hint},174,29,PALE);
-            self.label(tool,312,10);
-            self.number((cut.front()*100.).round() as i32,318,29);
-            self.label("%",324,29);
+            use super::tools::{CHEAP, PRECISION};
+            let cut = &p.incision;
+            if cut.drawing() {
+                self.label("DRAW YOUR MARK",168,10);
+                self.ink_label(if cut.hint { "START ON THE FIELD" } else { "COVER BOTH ENDS" },168,29,PALE);
+                self.label("MARKER",312,10);
+            } else {
+                self.button(SITE,caption(&mut buf,format_args!("CHEAP ${}  /  DEEP", CHEAP.cost)),true);
+                if p.proper_scalpel_charged {
+                    self.button(AUX,"PROPER  /  PAID",false);
+                } else {
+                    self.button(AUX,caption(&mut buf,format_args!("PROPER ${}  /  FINE", PRECISION.cost)),false);
+                }
+                let tool = if p.insufficient { "LOW CASH" } else if !p.blade_selected { "PICK A SCALPEL" }
+                    else if cut.hint { "START ON FIELD" } else { p.blade.id.name() };
+                self.label(tool,312,10);
+            }
+            if cut.drawing() || p.blade_selected && !p.insufficient {
+                self.ink_label(caption(&mut buf,format_args!("TRACE  {}%",(cut.front()*100.).round() as i32)),312,29,PALE);
+            } else {
+                self.ink_label("USE BUTTONS OR TRAY",312,29,PALE);
+            }
         } else if p.suturing() {
             let s=&p.closure;
             let action=if s.complete() {"CLOSURE SET"} else if !s.armed {"SELECT CLOSURE KIT"}
@@ -780,7 +817,7 @@ impl Canvas<'_> {
                 if s.complete() {
                     self.label(caption(&mut buf,format_args!("SUTURES {done}/{required}")),312,20);
                 } else if s.can_finish() {
-                    self.button(PRIMARY,caption(&mut buf,format_args!("FINISH {done}/{required}  RISK")),true);
+                    self.button(PRIMARY,caption(&mut buf,format_args!("FINISH ({done}/{required}) [RISK]")),true);
                 } else {
                     self.rect(248,8,128,32,DIM);
                     self.ink_label(caption(&mut buf,format_args!("{done}/{required}  NEED {} PAIRS",s.site.profile.minimum())),312,20,PALE);
@@ -875,7 +912,7 @@ impl Canvas<'_> {
         let grade = if c.placebo() { "-" } else if bill.complaint { "F" } else {
             match score { 97.. => "A+",90.. => "A",80.. => "B",70.. => "C",60.. => "D",_=>"F" }
         };
-        let outcome = if bill.complaint { "COMPLAINT" } else if c.placebo() { "PLACEBO" }
+        let outcome = if p.aborted() { "ABORTED" } else if bill.complaint { "COMPLAINT" } else if c.placebo() { "PLACEBO" }
             else if c.complications()>0 { "FOLLOW-UP" } else { "COMPLETE" };
         self.rect(0,0,360,232,DARK);
         self.ink_label("OPERATION REPORT",64,12,PALE);
@@ -898,9 +935,13 @@ impl Canvas<'_> {
                 self.label(&value,316,y);
             }
         } else { self.label("NO PROCEDURE",228,84); }
+        let aorta = bill.shortcuts.aorta_note();
         if let Some(result) = bill.shortcuts.closure.filter(|r| r.early()) {
             let mut line = [0;48];
-            self.ink_label(caption(&mut line,format_args!("{result}")),180,130,HOT);
+            self.ink_label(caption(&mut line,format_args!("{result}")),if aorta.is_some() { 94 } else { 180 },130,HOT);
+        }
+        if let Some(note) = aorta {
+            self.ink_label(note,if bill.shortcuts.early() { 266 } else { 180 },130,HOT);
         }
         self.rect(16,140,328,1,DIM);
         for (x,name,value) in [(60,"NET PAY",format!("{:+} €",bill.net()-r.purchases)),
@@ -910,11 +951,15 @@ impl Canvas<'_> {
         }
         if !c.placebo() {
             let notes=bill.shortcuts;
-            if notes.dirty_count()>0 || notes.office_prep || notes.dull_blade {
+            if notes.dirty_count()>0 || notes.office_prep || notes.dull_blade || p.proper_scalpel_charged {
                 let mut line=[0;48];
                 let prep=if notes.office_prep {"OFFICE PREP   "} else {""};
-                let blade=if notes.dull_blade {"DULL BLADE   "} else {""};
-                self.ink_label(caption(&mut line,format_args!("{prep}{blade}UNWASHED {}",notes.dirty_count())),180,201,HOT);
+                let blade=if notes.dull_blade {"CHEAP   "} else {""};
+                let mut fee_buf=[0;48];
+                let fee=if p.proper_scalpel_charged {
+                    caption(&mut fee_buf,format_args!("PROPER -${}   ",p.blade_fee()))
+                } else {""};
+                self.ink_label(caption(&mut line,format_args!("{prep}{blade}{fee}UNWASHED {}",notes.dirty_count())),180,201,HOT);
             }
             self.label(&format!("{} MISTAKES    {} S DELAY    PEAK LOSS {}%    {}",
                 p.errors,p.delay as i32,p.loss.peak.round(),if p.flagged { "LATE RETURN" } else { "TOOLS IN" }),180,186);

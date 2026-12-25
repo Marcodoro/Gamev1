@@ -1,11 +1,11 @@
-# Minor Complications · Stage 5D.2 · Minor_Complicationsv0.9.10.0 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
+# Minor Complications · Stage 5D.2 · Minor_Complicationsv0.9.10.1 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
 
 See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVED_TOOLS.md).
 
 ## Play
 
 - PLAY CLINIC or CONTINUE CLINIC opens a separate cutaway floor. CALL NEXT takes the oldest waiting patient. Clicking a seated patient selects their exact chart. EXAM opens Exam, where OFFICE still reaches the desk and storage. OP opens practice without an admission and resumes signed cases. Locked doors only display a notice.
-- RETURN TO CLINIC (CLINIC in a close view) pauses the active patient. CALL NEXT resumes them. After the report it opens the floor with the invoice result and a refilled seat. MENU returns to the title. A title preview remains in memory. Continue uses the existing Career checkpoint.
+- RETURN TO CLINIC keeps the admitted chart. Leaving during incision or suturing clears the unfinished OP attempt and releases the blade reservation. CALL NEXT resumes that patient. A signed report returns the invoice result and refills the seat. MENU returns to the title. A title preview remains in memory. Continue uses the existing Career checkpoint.
 - F6 cycles External → Internal → Surface before signing or in direct OP practice. It clears the kit from the field, resets the case and returns to Overview. NEXT PATIENT is available in practice.
 - External has an open sleeve and a rigid forearm prop. CONFIRM FINDING selects the site. Surface has a chest seam visible after LIFT SHIRT. Internal stays concealed even at full lift.
 - For imaging, open the Exam monitor. Select a site, then X-RAY. The result names the scanned site. Other sites are clear.
@@ -19,9 +19,9 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 
 ## Active case and equipment
 
-- Exam requires a matching X-ray or steady probe and the matching clipboard site to send an internal case to OP. Practice uses X-RAY AND VERIFY instead. After prep, drag the marker along the work area, release, then trace with the scalpel. Either direction works. Resume over any missed sections. The edges part behind the blade. A lateral drag can widen the exposed part. At 95% the cut completes. Grip with forceps and drag slowly to the right. Select the suture kit and join matching edges by clicking or dragging.
+- Exam requires a matching X-ray or steady probe and the matching clipboard site to send an internal case to OP. Practice uses X-RAY AND VERIFY instead. After prep, drag the marker along the work area, release, then choose a blade and trace the mark. Either direction works. Resume over any missed sections. The edges part behind the blade. A lateral drag can widen the exposed part. At 95% the cut completes. Grip with forceps and drag slowly to the right. Select the suture kit and join matching edges by clicking or dragging.
 - Surface Closure restores the torso Seal protocol from commit 20fdf5e. The night-cart archive is a different design. The restored case uses the current prep, suture, dressing and count flow without extraction.
-- The proper tray has antiseptic swab, forceps, suture kit and sterile dressing.
+- Both scalpels rest in the tray’s centre channel beside the swab, forceps, suture kit and sterile dressing. Hold T while carrying a blade or use its strip button after marking. Both routes move the same tool.
 - The drawer has the office glass, loose pliers, budget kit and off-brand pad. The two kits reuse the Strip and Tape inventory slots.
 - Edit tools.rs DEFINITIONS, PROPER, WORN and RELIABILITY for the pairs and seeded catch, speed, stress and drift.
 - cases.rs REGISTRY draws eligible nonempty templates by tier (55 / 30 / 15), then by weight. Age is rolled first.
@@ -30,8 +30,10 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 
 ## OP shortcuts
 
-- In Seal, join the minimum shown on the strip. FINISH 2/5 RISK keeps just those two bridges through dressing and recovery. The standard five-pair set auto-finishes at 5/5. Early closure deducts €12 and adds 1 suspicion to the invoice. The report lists the actual count, for example “2/5 pairs — optimistic”.
-- CHEAP includes the fictional office glass and a dull scalpel for access cases. Glass contact adds 1 suspicion. The worn edge follows a rougher path and increases measured loss only on new coverage. LOSS FX remains OFF by default. MILD adds short contact-driven arcs, sliding and textile absorption.
+- Access uses your blade choice independently of the signed kit. CHEAP costs $0 and has a faster, wider, deeper cut. PROPER reserves $35 on first cutting contact. Lifting, marking and switching are free. The signed invoice includes the fee once. The existing unlimited build balance remains enabled.
+- On internal sites, sweeping too far toward the lower edge can nick the conduit. A fast slash adds reach even with PROPER. TAKE SUTURE and drag between matching eyes within 60 seconds. Resume the unfinished cut. The default repair needs one pair and costs 6 payout and 1 suspicion. A timeout ends the case with zero payout, a complaint and 8 extra suspicion.
+- Seal counts only its own stitches. FINISH (2/5) [RISK] keeps the two real bridges and leaves the other eyes open through dressing and report. This costs 12 payout and 1 suspicion. The report shows “2/5 pairs — optimistic”. A full set finishes automatically without the shortcut penalty.
+- The budget kit retains its existing prep risk. Blade wear and loss follow actual cutting contact.
 - At tool count choose CLEAN RETURN (included in the quoted kit) or DRAWER on a used tool (+€1 saved, +1 suspicion per occupied bay). For a manual return, hold the tool, press T and release over the open drawer. Unwashed instruments settle in the drawer and block their bay for the rest of the case.
 - The surgical drape settles over the faceted patient profiles with gravity, tension and bending constraints at admission. Its binding remains pinned to the work site.
 
@@ -42,8 +44,8 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - Only static steel and fabric use precomputed mips. Bevy 0.20.1 updates the base level on reused textures, leaving the old white levels visible at a distance. Live 128² work surfaces now have one nearest-sampled level. The key is 17,600 lm. The close field uses contact shading and suspends the room shadow pass.
 - During verification the patient wears the gown and the visible object sits in an open cuff. CONFIRM SITE or X-RAY AND VERIFY fits the surgical drape over the patient. The site frame locates the chamfered opening. The sheet clears the hands and shoes and drops over both sides and the foot. The surgical towel rests on the binding.
 - Mirrored upper limbs use torso and thigh caps. Smaller hands, thumbs, shoulder cuffs and the shared faceted head work in all three poses. Each head has seeded 2.2–5.5 second pauses, paired 80/60/120 ms shutters, pupils, occasional double blinks and small changes of gaze.
-- A sealed tool occupies a physical bay before issue. The purchase still goes through Workspace. The parked scalpel uses its own narrow dock. Damped grip, patient recoil, the extraction load and the collection pan run without moving the active socket. Click the rear collection dish on the prep table to nudge it. Its walls and base catch the released pieces.
-- LOSS FX defaults to OFF. The optional MILD setting uses a fixed pool of 28 small faceted beads with local gravity and impact transfer to the surgical drape and surgical towel. Each new blade sample and successful release has a finite allowance. Prep, marking and idle frames never trigger emission. The clinical meter runs independently.
+- A sealed tool occupies a physical bay before issue. The purchase still goes through Workspace. The two scalpels have independent Rapier bodies and returns. Damped grip, patient recoil, the extraction load and the collection pan run without moving the active socket. Click the rear collection dish on the prep table to nudge it. Its walls and base catch the released pieces.
+- LOSS FX defaults to MILD. The 64-slot pool includes three reusable nick droplets with short gravity arcs, sliding and contact transfer to the drape and towel. Switching FX off hides the beads and stains without changing the timer, stitching or scoring.
 
 - Short Intel Iris Xe samples in a 1280×720 release window with 640×360 world, standard presentation and screenshot saves disabled averaged 64 FPS in overview, 73 at the prep table, 120 marking, 104 cutting, 102 extracting and 120 during closure. The MILD capture run reached 68 / 74 / 113 / 94 / 101 / 119 FPS over the same intervals. These local averages can vary with hardware and load.
 

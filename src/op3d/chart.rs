@@ -251,10 +251,19 @@ pub(super) struct Shortcuts {
     pub closure: Option<super::seam::ClosureOutcome>,
     pub office_prep: bool,
     pub dull_blade: bool,
+    pub aorta_nicked: bool,
+    pub aorta_repaired: bool,
     unwashed: u16,
 }
 
 impl Shortcuts {
+    pub fn aorta_note(self) -> Option<&'static str> {
+        self.aorta_nicked.then_some(if self.aorta_repaired {
+            "Aorta nick — patched"
+        } else {
+            "Aorta nick — aborted"
+        })
+    }
     pub fn early(self) -> bool {
         self.closure.is_some_and(|result| result.early())
     }
@@ -309,19 +318,6 @@ impl Decisions {
 }
 
 impl Invoice {
-    // Shared by report previews and the immutable signed receipt. Dull blade wear
-    // feeds the existing accuracy and loss penalties, with no second flat charge.
-    pub fn with_shortcuts(mut self, notes: Shortcuts) -> Self {
-        self.shortcuts = notes;
-        if notes.early() {
-            self.payout = (self.payout - EARLY_CLOSE_DEDUCTION).max(0);
-            self.risk += EARLY_CLOSE_SUSPICION;
-        }
-        self.supplies = (self.supplies - DRAWER_SAVING * notes.dirty_count()).max(0);
-        self.risk += DRAWER_SUSPICION * notes.dirty_count()
-            + OFFICE_PREP_SUSPICION * i32::from(notes.office_prep);
-        self
-    }
     pub fn net(self) -> i32 { self.payout - self.supplies }
 
     pub fn post(self, career: &mut Career) {
