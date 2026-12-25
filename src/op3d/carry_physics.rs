@@ -1,6 +1,7 @@
 //! Fixed-step cargo solver. Never advances on a KCC resize, inventory
 //! rebuild or OP substep. Building extents are shared with the walk mesh.
 use super::super::clinic_world::{Bounds, ClinicPropAnchor, area};
+use super::super::workstation::{CHAIR, SEAT};
 use super::{CAP, HALF, VIAL_HALF, doors, motion::nearest, world};
 use crate::economy::{OwnedUpgrades, UPGRADES};
 use bevy::math::Vec3;
@@ -36,6 +37,9 @@ const FREE_GROUPS: InteractionGroups = InteractionGroups::new(
 pub(super) fn groups(free: bool) -> InteractionGroups {
     if free { FREE_GROUPS } else { PROP_GROUPS }
 }
+
+const CASTER_CENTER: Vec3 = Vec3::new(0., 0.26, 0.);
+const CASTER_TRAVEL: f32 = 0.09;
 
 struct DoctorContact {
     body: RigidBodyHandle,
@@ -92,6 +96,8 @@ impl DoctorContact {
 }
 
 pub(super) struct CargoWorld {
+    chair: RigidBodyHandle,
+    caster_start: Vec3,
     doctor: DoctorContact,
     world: PhysicsWorld,
     leaves: [[ColliderHandle; doors::PANELS]; doors::COUNT],
@@ -144,8 +150,6 @@ impl CargoWorld {
                 super::super::layout::CEILING,
                 THROW_BOUNDS,
             ),
-            // Desk equipment above the two worktops.
-            area(6.23, 6.45, 4.78, 5.42, 0.8, 1.46),
         ] {
             solid(&mut w, b);
         }
@@ -180,9 +184,23 @@ impl CargoWorld {
                 part(b);
             }
         }
+        // The circular base can slide, never tumble. Like other free props it
+        // sees the one-way lower-body sensor, never the walker's capsule.
+        let (chair, _) = w.insert(
+            RigidBodyBuilder::dynamic()
+                .translation(CHAIR + CASTER_CENTER)
+                .lock_rotations()
+                .enabled_translations(true, false, true)
+                .linear_damping(12.),
+            ColliderBuilder::cylinder(0.25, 0.235)
+                .mass(14.)
+                .collision_groups(FREE_GROUPS),
+        );
         w.integration_parameters.dt = DT;
         w.integration_parameters.max_ccd_substeps = 3;
         Self {
+            chair,
+            caster_start: CHAIR,
             doctor: DoctorContact::new(&mut w),
             world: w,
             leaves,
@@ -379,6 +397,45 @@ impl CargoWorld {
         }
     }
 
+    pub fn chair_base(&self) -> Vec3 {
+        self.body(self.chair).translation() - CASTER_CENTER
+    }
+
+    pub fn reset_chair(&mut self) {
+        self.place(self.chair, CHAIR + CASTER_CENTER);
+    }
+
+    pub fn occupy(&mut self, tuck: Option<f32>) {
+        if let Some(t) = tuck {
+            if self.body(self.chair).is_dynamic() {
+                self.caster_start = self.chair_base();
+            }
+            let at = self.caster_start.lerp(SEAT, t) + CASTER_CENTER;
+            if self.body(self.chair).is_dynamic() || at != self.body(self.chair).translation() {
+                self.lock(self.chair, Transform::from_translation(at));
+            }
+        } else if !self.body(self.chair).is_dynamic() {
+            self.place(self.chair, self.caster_start + CASTER_CENTER);
+        }
+    }
+
+    fn brake_casters(&mut self) {
+        let b = &mut self.world.bodies[self.chair];
+        if !b.is_dynamic() || b.is_sleeping() {
+            return;
+        }
+        let offset = b.translation() - (CHAIR + CASTER_CENTER);
+        let speed = (b.linvel() - offset * (48. * DT)).clamp_length_max(0.48);
+        if offset.length_squared() < 1e-6 && speed.length_squared() < 1e-4 {
+            b.set_translation(CHAIR + CASTER_CENTER, true);
+            b.sleep();
+        } else {
+            // Reserve enough room for both sideboards, even after a hard throw.
+            let stop = (offset + speed * DT).clamp_length_max(CASTER_TRAVEL);
+            b.set_linvel(((stop - offset) / DT).clamp_length_max(0.48), true);
+        }
+    }
+
     pub fn step(&mut self) {
         if self.dirty
             || !self
@@ -387,6 +444,7 @@ impl CargoWorld {
                 .iter()
                 .all(|(_, b)| !b.is_enabled() || !b.is_dynamic() || b.is_sleeping())
         {
+            self.brake_casters();
             self.world.step();
             self.doctor.push(&mut self.world);
             self.pending_vials.clear();
@@ -646,6 +704,29 @@ impl CargoWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn casters_accept_a_bounded_nudge_then_lock_for_the_desk() {
+        let mut sim = CargoWorld::new();
+        for _ in 0..40 {
+            sim.set_doctor(true, CHAIR - Vec3::X * 0.22, 0., Vec3::X * 4., DT);
+            sim.step();
+            assert!(sim.chair_base().distance(CHAIR) <= CASTER_TRAVEL + 0.001);
+        }
+        assert!(sim.chair_base().x > CHAIR.x + 0.01);
+        sim.occupy(Some(1.));
+        sim.step();
+        assert_eq!(sim.chair_base(), SEAT);
+        assert!(sim.body(sim.chair).is_kinematic());
+        assert_eq!(sim.pick(CHAIR + Vec3::Y * 0.25, Vec3::X, None).0, None);
+        sim.occupy(None);
+        assert!(sim.body(sim.chair).is_dynamic());
+        sim.set_doctor(false, CHAIR, 0., Vec3::ZERO, DT);
+        for _ in 0..200 {
+            sim.step();
+        }
+        assert!(sim.chair_base().distance(CHAIR) < 0.002);
+    }
 
     #[test]
     fn lower_body_only_nudges_free_cargo_and_cannot_block_picking() {

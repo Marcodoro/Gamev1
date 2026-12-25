@@ -11,7 +11,7 @@ Read with the [floor plan](CLINIC_LAYOUT_AND_FPS_BIBLE.md), [Office handoff](BLE
 
 ## Continuous illumination
 
-Mount the lights on the permanent room roots in `lighting::spawn`. The OP spot owns the only shadow map. Diagnose and Reception spots and all point fills are unshadowed. The physical Office uses the east Reception fill. The separate legacy desk set remains hidden during a hospital visit. Use one constant sky and ambient level. The lamp purchase may redirect its OP bounce once. Walking, station entry and camera pitch must never reassign or switch emitters. Recheck both sides of each doorway with a door held open.
+Mount the lights on the permanent room roots in `lighting::spawn`. The OP spot owns the only shadow map. Diagnose and Reception spots and all point fills are unshadowed. The physical Office uses the east Reception fill and a fixed warm 0.80 m unshadowed reading cone. The separate legacy desk set remains hidden during a hospital visit. Use one constant sky and ambient level. The lamp purchase may redirect its OP bounce once. Walking, station entry and camera pitch must never reassign or switch emitters. Recheck both sides of each doorway with a door held open.
 
 ## Walking contract
 
@@ -34,7 +34,7 @@ Maintain foot Y as centre Y minus half height minus the KCC gap. Switch between 
 
 ## One view, local feedback
 
-The walking body remains parked while the shared camera eases to a workstation for 0.32 s. The solver never reads the interpolated lens. Use the resulting eye and forward direction for the E ray. Keep station picking disabled during handoff. Clear bob, bank, sprint boost, spring and queued hop on leaving roam. StationLocked owns the treatment FOV and picking. UiOverlay, F9 and focus loss release the mouse. Skip the first nonzero motion sample on recapture.
+On a treatment handoff the walking body remains parked while the shared camera eases to a station for 0.32 s. The solver never reads the interpolated lens. Use the resulting eye and forward direction for the E ray. Keep station picking disabled during handoff. Clear bob, bank, sprint boost, spring and queued hop on leaving roam. StationLocked owns the treatment FOV and picking. UiOverlay, F9 and focus loss release the mouse. Skip the first nonzero motion sample on recapture.
 
 ## Doctor and future physics
 
@@ -43,3 +43,9 @@ The walking body remains parked while the shared camera eases to a workstation f
 - `doctor_body::orient` runs after walking and before cargo simulation. At rest the view can turn 45° with planted feet and 28% shoulder follow. Beyond that limit, rotate up to 260°/s along the short arc and alternate shoes until within 4°. Above 0.15 m/s, align with travel-facing yaw and derive strides from measured ground travel. Keep these changes out of the lens and solve palm contacts last.
 - **Interaction layers**. Building membership 1 accepts walker 2. Walker membership 2 accepts building 1. Use reciprocal CollisionGroups in the isolated walking world. A separate fixed-step prop world reuses group 1 building geometry with a reciprocal group 3 filter. Group 3 boxes see each other and the building. See the [carry guide](BLACK_MARKET_AND_CARRY_BIBLE.md). Keep carried shapes out of their carrier's queries. A group 4 lower-body sensor in CargoWorld samples the planted yaw and foot position. Nudge only free group 3 cargo horizontally, bounded to 36 m/s² toward at most 2.6 m/s. Held and parked props reject group 4. Never feed these contacts into the walking sweep. OP instrument worlds and analytic station picking remain independent.
 - Validate a low ceiling near one shoulder, 60 and 120 Hz, a held wall, a buffered landing, look-down during sprint and crouch, doorway crossings, focus recovery, F9 and a stationary surgical lens. See [backlog](FUTURE_IDEAS.md) for deferred interactions.
+
+## Office chair
+
+With empty hands, E on the chair enters SeatedAtDesk for the local view. The camera stays captured in focus. Pause the rig on focus loss or F9 and discard stale motion on recapture. A visit change clears the rig. The walker parks in the knee bay at (5.66, 0, 5.28) and never drives the chair. Stand at (4.52, 0, 5.32) even after a crouched approach.
+
+The free caster base uses group 3 with a planar 9 cm travel limit and the existing one-way body sensor. Sitting takes 0.22 s, moves the chair 0.18 m east and makes it kinematic. The upper seat shares the ±65° damped yaw with the lens. Aim with mouse or A/D. Keys 1–3 and Q/E select the CRT, paper and printer over 0.16 s. Space, S or Esc reverses even a partial sit. Keep this lens independent of treatment picking, carry controls and the standing accounts overlay.

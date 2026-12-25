@@ -1,3 +1,26 @@
+# Minor Complications · Artist Office and swivel desk · v0.9.12.7
+
+Working baseline `ebd0538`. The standing clinic accounts interaction and the seated standby screen share a monitor. Sitting has no financial or save effects.
+
+## Room and interaction
+
+- The [artist export](BLENDER_ASSET_HANDOFF.md) contains a flat hierarchy with an oversized floor and solid wall pieces. The game embeds scene 0 of `assets/models/BüroEXP.glb` and fits the slabs around the openings at Office_Root (2.81, 0, 3.16). Four batches hold shell, desk contents, casters and swivel seat. The lower seat back reuses the artist's upholstery. Rust still owns trim, glazing, doors, tile finish, ceiling and collider extents.
+- Both openings remain 1.92 × 2.30 m. A clear west aisle runs along X 3.69. Walk through Reception, then south through (4.91, 0, 9.24) to storage. The west pane frames Reception. Look northwest from (3.43, 1.65, 5.49) to see the actual operating table through the aligned OP pane at Z 3.08. The east window still looks into the yard.
+- Approach the chair empty-handed. E parks the group 2 walker at the seat. The group 3 casters move from (5.48, 0, 5.28) toward (5.66, 0, 5.28) in 0.22 s. Free casters accept bounded nudges from the existing lower-body sensor. The seated proxy is kinematic. Desk returns, walls, ceiling and floor remain group 1.
+- Mouse or A/D rotates the upper seat through ±65° with a damped spring and 1.6° lean limit. Use 1, 2, 3 or Q/E for the standby monitor, lit shift log and printer. The 0.16 s focus movement uses the same world camera. Space, S or Esc returns to (4.52, 0, 5.32). F9 or focus loss suspends the desk and releases the cursor.
+
+## Review and verification
+
+The first review found exit overshoot, an overly narrow diagonal approach, a static cursor and stale guide text. Exit now interpolates directly from the live pose to a verified clear standing spot. The chair checks the path past the desk corners. The amber cursor blinks only in monitor focus. Scripted Windows debug captures on Intel Iris Xe / DX12 showed both glazing layers and all three views. A second capture confirmed the moved plaster crack, corrected calendar, legible control legend, lit log and paper tray. The scripts used fixed viewpoints and drove the rig directly. They were removed from source. Physical walking and input are checked separately by automated tests. No Linux launch, manual full-shift walkthrough or frame-time benchmark was performed.
+
+The second independent review signed off on the four fixes. A subsequent regression check found a one-unit floating-point change when reversing a sit at zero elapsed time. The exit now returns the exact captured transform until the clock advances.
+
+- Locked check and targeted rustfmt checks passed. All 226 OP and clinic tests passed, including caster travel, diagonal approaches, both portals, swivel limits, focus cycling, F9, cursor recovery and all three exit keys.
+- The full suite passed 285 of 287. The two unchanged stock assertions in `src/tests.rs` are `desktop_orders_physical_pack_and_consumes_it_once` at 2004 and `night_supply_has_deterministic_risk_expiry_and_disposal` at 2082.
+- Locked debug and release builds succeeded without the capture hooks. A separate release copy started on Windows with Iris Xe / DX12, created its window and stayed up for 27 seconds without a logged error.
+
+---
+
 # Minor Complications · Stage 3B.1 · Carry and clinic polish · v0.9.12.6
 
 Working baseline `bd336d9`. The [carry guide](BLACK_MARKET_AND_CARRY_BIBLE.md), [movement guide](MOVEMENT_AND_CAMERA_BIBLE.md) and [code map](CODE_MAP.md) describe the current controls. Earlier entries below preserve their original results.

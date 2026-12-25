@@ -365,6 +365,9 @@ pub(super) fn equipment(owned: OwnedUpgrades, hand: Option<&CarryState>) -> Owne
 }
 
 impl CarryState {
+    pub fn chair_base(&self) -> Vec3 {
+        self.sim.chair_base()
+    }
     pub fn carrying(&self) -> bool {
         self.held.is_some() || self.cradle.holder.is_some()
     }
@@ -377,6 +380,7 @@ impl CarryState {
     }
 
     fn reset(&mut self, generation: u64) {
+        self.sim.reset_chair();
         self.generation = generation;
         self.preview = None;
         self.purchase = false;
@@ -1008,6 +1012,7 @@ pub(super) fn simulate(
 ) {
     let h = &mut *state;
     let roam = view.show_body() && mode.playing();
+    h.sim.occupy(view.chair_tuck());
     h.sim.sync(&doors, equipment(hub.owned(), Some(h)));
     let (holder, walker, state, root) = *player;
     let aim = walker.roam_pose;

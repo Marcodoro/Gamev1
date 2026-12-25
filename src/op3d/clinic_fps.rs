@@ -5,6 +5,7 @@ use super::{
     clinic_hub::{ClinicState, PATIENTS_PER_DAY, Target},
     clinic_world::{self as world, ClinicSpace, InteractableKind as Hit},
     dev,
+    workstation::{self, ChairPart, DeskRig},
 };
 use crate::economy::{OwnedUpgrades, SHUTDOWN_SUSPICION_LIMIT, UPGRADES};
 use bevy::{
@@ -27,6 +28,7 @@ const INK: Color = Color::srgb_u8(232, 230, 220);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum CameraControlMode {
     FirstPersonRoam,
+    SeatedAtDesk,
     StationLocked,
     #[default]
     UiOverlay,
@@ -46,6 +48,7 @@ enum Overlay {
 #[derive(Resource, Default)]
 pub(super) struct LocalView {
     mode: CameraControlMode,
+    desk: DeskRig,
     overlay: Overlay,
     focus: Option<Hit>,
     skip_delta: bool,
@@ -54,6 +57,13 @@ pub(super) struct LocalView {
     session: Option<(u32, i32)>,
 }
 impl LocalView {
+    pub(super) fn monitor_focused(&self) -> bool {
+        self.mode == CameraControlMode::SeatedAtDesk && self.desk.focus() == 0
+    }
+
+    pub(super) fn chair_tuck(&self) -> Option<f32> {
+        self.desk.active().then(|| self.desk.tuck())
+    }
     pub(super) fn show_body(&self) -> bool {
         self.mode == CameraControlMode::FirstPersonRoam && !self.gliding()
     }
@@ -83,12 +93,14 @@ impl LocalView {
             || (hub && (finished || self.overlay != Overlay::Closed))
         {
             UiOverlay
+        } else if hub && self.desk.active() {
+            SeatedAtDesk
         } else if hub {
             FirstPersonRoam
         } else {
             StationLocked
         };
-        let locked = next == FirstPersonRoam;
+        let locked = matches!(next, FirstPersonRoam | SeatedAtDesk);
         if !locked || self.mode != next {
             self.skip_delta = true;
             self.focus = None;
@@ -107,8 +119,10 @@ impl LocalView {
         }
     }
     fn motion(&mut self, delta: Vec2) -> Vec2 {
-        if self.mode != CameraControlMode::FirstPersonRoam
-            || !delta.is_finite()
+        if !matches!(
+            self.mode,
+            CameraControlMode::FirstPersonRoam | CameraControlMode::SeatedAtDesk
+        ) || !delta.is_finite()
             || delta == Vec2::ZERO
             || std::mem::take(&mut self.skip_delta)
         {
@@ -128,6 +142,7 @@ pub(super) fn actions(
     mut view: ResMut<LocalView>,
     mut hub: ResMut<ClinicState>,
     hand: Option<Res<CarryState>>,
+    lens: Query<(&Transform, &Projection), (With<Camera3d>, With<OpCamera>)>,
 ) {
     if view.gliding() || !mode.playing() || !window.focused || work.test_cash.is_some() {
         return;
@@ -137,6 +152,13 @@ pub(super) fn actions(
     }
     if hub.day_complete() {
         view.overlay = Overlay::Closed;
+        return;
+    }
+    if view.desk.active() {
+        if keys.any_just_pressed([KeyCode::Space, KeyCode::KeyS, KeyCode::Escape]) {
+            view.desk.exit();
+        }
+        // Q/E and the digit keys belong exclusively to the swivel.
         return;
     }
     if keys.just_pressed(KeyCode::Escape) {
@@ -174,6 +196,14 @@ pub(super) fn actions(
         Some(Hit::ExamineOrOperatePatient(t)) => hub.pending = Some(t),
         Some(Hit::ClinicLedger) => view.overlay = Overlay::Ledger,
         Some(Hit::SupplyShelf) => view.overlay = Overlay::Supply,
+        Some(Hit::SitAtDesk) => {
+            if hand.as_deref().is_some_and(CarryState::carrying) {
+                hub.report("HANDS FULL / DROP FIRST");
+            } else if let Ok((pose, Projection::Perspective(lens))) = lens.single() {
+                view.desk.enter(*pose, lens.fov);
+                view.desk.return_to(stand_pose(), TUNE.fov);
+            }
+        }
         Some(Hit::OfficePc) => view.overlay = Overlay::Terminal,
         Some(Hit::Door(i, _)) => view.toggle = Some(i),
         None => {}
@@ -197,6 +227,9 @@ pub(super) fn cursor(
         // A fresh preview may reuse the previous seed and day.
         view.session = None;
         view.toggle = None;
+    }
+    if !hub_room || !mode.playing() || hub.day_complete() {
+        view.desk = default();
     }
     let previous = view.mode;
     let before = (options.grab_mode, options.visible);
@@ -254,6 +287,7 @@ pub(super) fn stable(view: Res<LocalView>) -> bool {
 #[derive(Component)]
 pub(super) struct FirstPersonController {
     space: Box<ClinicSpace>,
+    parked: bool,
     // Walker aim before station glides. Cargo never queries the shared cameras.
     pub(super) roam_pose: Transform,
     yaw: f32,
@@ -304,6 +338,7 @@ impl FirstPersonController {
     fn new(owned: OwnedUpgrades, foot: Vec3, kind: RigidBody, shape: &Collider) -> Self {
         Self {
             space: Box::new(ClinicSpace::build(owned, center(foot), kind, shape)),
+            parked: false,
             roam_pose: Transform::IDENTITY,
             yaw: 0.,
             pitch: START_PITCH,
@@ -341,6 +376,56 @@ impl FirstPersonController {
     }
 }
 
+// Inside the open aisle, clear of the fully extended casters and either desk
+// return. A fixed exit avoids restoring a mid-hop or crouched approach.
+pub(super) const STAND: Vec3 = Vec3::new(4.52, 0., 5.32);
+const DESK_YAW: f32 = -std::f32::consts::FRAC_PI_2;
+const DESK_PITCH: f32 = -0.46;
+fn stand_pose() -> Transform {
+    Transform::from_translation(STAND + Vec3::Y * TUNE.eye)
+        .with_rotation(Quat::from_rotation_y(DESK_YAW) * Quat::from_rotation_x(DESK_PITCH))
+}
+
+impl FirstPersonController {
+    fn park(&mut self, seated: bool, state: &mut PlayerMovementState, shape: &mut Collider) {
+        self.parked = seated;
+        self.yaw = DESK_YAW;
+        self.pitch = DESK_PITCH;
+        self.lens = default();
+        if state.height != TUNE.standing {
+            shape.clone_from(&self.shapes.standing);
+            self.space.world.colliders[self.space.capsule].set_shape(shape.raw.clone());
+        }
+        *state = PlayerMovementState {
+            body_yaw: self.yaw,
+            grounded: true,
+            ..default()
+        };
+        let at = center(if seated { workstation::SEAT } else { STAND });
+        let b = &mut self.space.world.bodies[self.space.player];
+        b.set_translation(at, true);
+        b.set_next_kinematic_translation(at);
+        self.roam_pose = stand_pose();
+    }
+}
+
+pub(super) fn chair(
+    view: Res<LocalView>,
+    hand: Res<CarryState>,
+    mut parts: Query<(&ChairPart, &mut Transform)>,
+) {
+    let base = hand.chair_base();
+    for (part, mut pose) in &mut parts {
+        let mut next = Transform::from_translation(base);
+        if matches!(part, ChairPart::Seat) {
+            let pivot = Vec3::Y * 0.46;
+            next.rotation = view.desk.swivel();
+            next.translation += pivot - next.rotation * pivot;
+        }
+        pose.set_if_neq(next);
+    }
+}
+
 pub(super) fn walk(
     mut view: ResMut<LocalView>,
     mode: Res<Mode>,
@@ -369,6 +454,11 @@ pub(super) fn walk(
 ) {
     let (walker, kind, shape, state, k, out, body) = &mut *player;
     k.translation = None;
+    if walker.parked && !view.desk.active() {
+        // Interrupted by a developer jump or a change of visit.
+        walker.park(false, state, shape);
+        body.translation = walker.at();
+    }
     if !mode.playing() || rig.room != Room3d::ClinicHub || hub.day_complete() {
         state.pause();
         walker.lens = default();
@@ -388,6 +478,7 @@ pub(super) fn walk(
             *doors = default();
         }
         view.session = key;
+        view.desk = default();
         view.skip_delta = true;
     } else if walker.space.owned != owned {
         // Installing equipment must not move the PC user or reset the doors.
@@ -398,7 +489,7 @@ pub(super) fn walk(
         doors.toggle(i, position);
     }
     if view.mode == CameraControlMode::FirstPersonRoam {
-        if let Some(hand) = hand {
+        if let Some(hand) = hand.as_deref() {
             hand.guard_doors(&mut doors);
         }
         doors.tick(time.delta_secs().min(0.05), position);
@@ -407,6 +498,27 @@ pub(super) fn walk(
         walker.space.clear_return(&mut work, position);
     }
     walker.space.sync(&doors, &work);
+    if view.desk.active() {
+        if !walker.parked {
+            walker.park(true, state, shape);
+            **out = default();
+            body.set_if_neq(
+                Transform::from_translation(walker.at())
+                    .with_rotation(Quat::from_rotation_y(DESK_YAW)),
+            );
+        }
+        if view.mode == CameraControlMode::SeatedAtDesk {
+            let delta = view.motion(motion.delta);
+            let (pose, fov) = view.desk.tick(time.delta_secs(), delta, &keys);
+            if !view.desk.active() {
+                walker.park(false, state, shape);
+                body.translation = walker.at();
+                view.skip_delta = true;
+            }
+            set_lens(&mut camera, pose, fov);
+        }
+        return;
+    }
     let roaming = view.show_body();
     if roaming {
         walker.look(view.motion(motion.delta));
@@ -452,9 +564,21 @@ pub(super) fn walk(
     let fov = TUNE.fov + lens.boost;
     walker.roam_pose = pose;
     if roaming {
-        view.focus = world::pick(Ray3d::new(eye, pose.forward()), &hub, &doors);
+        let ray = Ray3d::new(eye, pose.forward());
+        let base = hand
+            .as_deref()
+            .map_or(workstation::CHAIR, CarryState::chair_base);
+        view.focus = if world::chair_target(ray, base) {
+            Some(Hit::SitAtDesk)
+        } else {
+            world::pick(ray, &hub, &doors)
+        };
     }
-    let (transform, projection) = &mut *camera;
+    set_lens(&mut camera, pose, fov);
+}
+
+fn set_lens(camera: &mut (Mut<Transform>, Mut<Projection>), pose: Transform, fov: f32) {
+    let (transform, projection) = camera;
     transform.set_if_neq(pose);
     if let Projection::Perspective(p) = projection.bypass_change_detection()
         && (p.fov != fov || p.near != TUNE.near)
@@ -553,6 +677,8 @@ pub(super) struct Labels {
     last: Option<(
         Overlay,
         Option<Hit>,
+        Option<usize>,
+        bool,
         u64,
         usize,
         OwnedUpgrades,
@@ -582,7 +708,8 @@ pub(super) fn display(
     } else {
         Overlay::Closed
     };
-    if !roaming && overlay == Overlay::Closed && cache.last.is_none() {
+    let desk = (inside && view.mode == CameraControlMode::SeatedAtDesk).then(|| view.desk.focus());
+    if !roaming && desk.is_none() && overlay == Overlay::Closed && cache.last.is_none() {
         return;
     }
     let ledger = hub.ledger();
@@ -594,9 +721,11 @@ pub(super) fn display(
         ""
     };
     let has_notice = !notice.is_empty();
-    let new = (roaming || overlay != Overlay::Closed).then_some((
+    let new = (roaming || desk.is_some() || overlay != Overlay::Closed).then_some((
         overlay,
         view.focus,
+        desk,
+        hand.carrying(),
         work.case.record.seed,
         hub.revision,
         owned,
@@ -614,7 +743,8 @@ pub(super) fn display(
         let visible = match line {
             Readout::Panel => overlay != Overlay::Closed,
             Readout::Notice => roaming && has_notice,
-            _ => roaming,
+            Readout::Prompt => roaming || desk.is_some(),
+            Readout::Dot => roaming,
         };
         let layout = if visible {
             Display::Flex
@@ -633,6 +763,13 @@ pub(super) fn display(
         match line {
             Readout::Dot => {}
             Readout::Notice => s.push_str(hub.notice(0.)),
+            Readout::Prompt if desk.is_some() => {
+                s.push_str(match desk {
+                    Some(0) => "[1] PC  /  2 DESK  /  3 PRINTER  /  [SPACE] STAND UP",
+                    Some(1) => "1 PC  /  [2] DESK  /  3 PRINTER  /  [SPACE] STAND UP",
+                    _ => "1 PC  /  2 DESK  /  [3] PRINTER  /  [SPACE] STAND UP",
+                });
+            }
             Readout::Prompt if hand.prompt.write(s, view.focus) => {}
             Readout::Prompt => match view.focus {
                 Some(Hit::ExamineOrOperatePatient(t)) => match t {
@@ -661,7 +798,12 @@ pub(super) fn display(
                 },
                 Some(Hit::SupplyShelf) => s.push_str("[E] SUPPLY SHELF"),
                 Some(Hit::ClinicLedger) => s.push_str("[E] CLINIC LEDGER"),
-                Some(Hit::OfficePc) => s.push_str("[E] USE OFFICE PC"),
+                Some(Hit::OfficePc) => s.push_str("[E] CLINIC ACCOUNTS"),
+                Some(Hit::SitAtDesk) => s.push_str(if hand.carrying() {
+                    "HANDS FULL / DROP FIRST"
+                } else {
+                    "[E] SIT AT DESK"
+                }),
                 Some(Hit::Door(i, open)) => {
                     let _ = write!(
                         s,
@@ -907,7 +1049,13 @@ mod tests {
         assert!(active.next().is_none());
         let mode = w.resource::<LocalView>().mode;
         let c = q.single(w).unwrap();
-        assert_eq!(c.visible, mode != CameraControlMode::FirstPersonRoam);
+        assert_eq!(
+            c.visible,
+            !matches!(
+                mode,
+                CameraControlMode::FirstPersonRoam | CameraControlMode::SeatedAtDesk
+            )
+        );
         assert_eq!(c.grab_mode == CursorGrabMode::Locked, !c.visible);
         let result = (mode, *transform, p.fov, p.near);
         let visible = w
@@ -1075,6 +1223,73 @@ mod tests {
             let state = view_state(&mut app);
             assert_eq!(state.0, if focused { FirstPersonRoam } else { UiOverlay });
             assert_eq!(state.1, start.1);
+        }
+        // Use the real lens ray and chair target, then exercise the same
+        // input routing as doors, focus loss and the paused interface.
+        {
+            let w = app.world_mut();
+            let mut walker = w
+                .query::<&mut FirstPersonController>()
+                .single_mut(w)
+                .unwrap();
+            let id = walker.space.player;
+            let at = center(STAND);
+            walker.space.world.bodies[id].set_translation(at, true);
+            walker.space.world.bodies[id].set_next_kinematic_translation(at);
+            walker.yaw = DESK_YAW;
+            walker.pitch = -0.84;
+            w.resource_mut::<AccumulatedMouseMotion>().delta = Vec2::ZERO;
+        }
+        app.update();
+        assert_eq!(
+            app.world().resource::<LocalView>().focus,
+            Some(Hit::SitAtDesk)
+        );
+        for exit in [KeyCode::Space, KeyCode::KeyS, KeyCode::Escape] {
+            key(&mut app, KeyCode::KeyE);
+            let seated = view_state(&mut app);
+            assert_eq!(seated.0, SeatedAtDesk);
+            assert!((seated.1.translation.y - 1.10).abs() < 0.001);
+            if super::super::DEV_TEST_TOOLS_ENABLED {
+                key(&mut app, KeyCode::F9);
+                assert_eq!(view_state(&mut app).0, UiOverlay);
+                key(&mut app, KeyCode::F9);
+                app.update();
+                assert_eq!(view_state(&mut app), seated);
+            }
+            for (keycode, index) in [(KeyCode::KeyE, 1), (KeyCode::Digit3, 2), (KeyCode::KeyQ, 1)] {
+                key(&mut app, keycode);
+                assert_eq!(app.world().resource::<LocalView>().desk.focus(), index);
+            }
+            let w = app.world_mut();
+            let walker = w.query::<&FirstPersonController>().single(w).unwrap();
+            assert_eq!(walker.at(), center(workstation::SEAT));
+            w.query::<&mut Window>().single_mut(w).unwrap().focused = false;
+            app.update();
+            let frozen = view_state(&mut app);
+            assert_eq!(frozen.0, UiOverlay);
+            let w = app.world_mut();
+            w.query::<&mut Window>().single_mut(w).unwrap().focused = true;
+            w.resource_mut::<AccumulatedMouseMotion>().delta = Vec2::splat(3000.);
+            app.update();
+            // Spring roll may settle on resume, the aim must not turn.
+            assert!((*view_state(&mut app).1.forward()).abs_diff_eq(*frozen.1.forward(), 1e-5));
+            app.world_mut()
+                .resource_mut::<AccumulatedMouseMotion>()
+                .delta = Vec2::ZERO;
+            key(&mut app, exit);
+            app.update();
+            let back = view_state(&mut app);
+            assert_eq!(back.0, FirstPersonRoam);
+            assert!((back.1.translation - stand_pose().translation).length() < 0.001);
+            assert_eq!(back.2, TUNE.fov);
+            assert_eq!(app.world().resource::<LocalView>().overlay, Overlay::Closed);
+            let w = app.world_mut();
+            w.query::<&mut FirstPersonController>()
+                .single_mut(w)
+                .unwrap()
+                .pitch = -0.84;
+            app.update();
         }
         app.world_mut().resource_mut::<Rig>().enter(Room3d::Exam);
         app.update();

@@ -308,16 +308,14 @@ impl Batch {
         self.place(Vec3::Z * 3.08, Quat::IDENTITY, |m| {
             m.wall(-9.20, -6.76);
             m.wall(-4.84, -0.96);
-            m.wall(0.96, 2.65);
+            m.op_observation_wall();
             m.portal(-5.8, "DIAGNOSE", "RECEPTION", TEAL);
             m.portal(0., "OP", "RECEPTION", CLAY);
             m.rail(-9.2, -6.76, 0.08, 3., OLIVE, [Through, Jamb]);
             m.rail(-4.84, -0.96, 0.08, 3., OLIVE, [Jamb, Jamb]);
-            m.rail(0.96, 2.65, 0.08, 3., OLIVE, [Jamb, Through]);
-            for (lo, center, hi, h) in [(-9., -5.8, -2.6, 3.), (-2.4162, 0., 2.65, 2.537)] {
-                m.rail(lo, center - 0.96, -0.08, h, ENAMEL, [Through, Jamb]);
-                m.rail(center + 0.96, hi, -0.08, h, ENAMEL, [Jamb, Through]);
-            }
+            m.rail(-9., -6.76, -0.08, 3., ENAMEL, [Through, Jamb]);
+            m.rail(-4.84, -2.6, -0.08, 3., ENAMEL, [Jamb, Through]);
+            m.rail(-2.4162, -0.96, -0.08, 2.537, ENAMEL, [Through, Jamb]);
         });
 
         // Return each room's dado and base rail around the rear three walls.
@@ -423,6 +421,23 @@ impl Batch {
             vec3(hi - lo, top - bottom, depth),
             c,
         );
+    }
+
+    // The office sightline crosses a corner of Reception. Keep the sliding
+    // leaf pocket solid and stop both dado rails at the lower OP sill.
+    fn op_observation_wall(&mut self) {
+        let b = world::OP_OBSERVATION;
+        self.wall(0.96, b.min.x);
+        self.glazed_opening(b.min.x, b.max.x, b.min.y, b.max.y, TRIM);
+        self.wall(b.max.x, 2.65);
+        let (left, right) = (b.min.x - WINDOW_TRIM, b.max.x + WINDOW_TRIM);
+        for (face, h, paint) in [(0.08, 3., OLIVE), (-0.08, 2.537, ENAMEL)] {
+            self.rail(0.96, left, face, h, paint, [Jamb, Through]);
+            self.rail(right, 2.65, face, h, paint, [Through, Through]);
+            self.facing(left, right, 0., 0.13, face, 0.036, TRIM);
+            self.facing(left, right, 0.13, b.min.y - 0.068, face, 0.020, paint);
+            self.facing(left, right, h - 0.104, h, face, 0.040, TRIM);
+        }
     }
 
     pub(super) fn window(&mut self, lo: f32, hi: f32) {
@@ -1117,6 +1132,36 @@ mod tests {
                     .count();
                 assert_eq!(hits, 1);
             }
+        }
+    }
+
+    #[test]
+    fn office_sightline_clears_op_pockets_rails_and_fixtures() {
+        use super::super::{hospital_doors, layout};
+
+        let glass = world::OP_OBSERVATION;
+        let mut reveal = Batch::default();
+        reveal.op_observation_wall();
+        reveal.assert_separated();
+        let op = hospital_doors::PORTALS[0];
+        for i in 0..hospital_doors::PANELS {
+            assert!(op.panel(i, 1.).max.x < glass.min.x - WINDOW_TRIM);
+        }
+
+        let mut shell = Batch::default();
+        shell.shell();
+        let eye = vec3(4., 1.65, 5.90);
+        let delta = Vec3::Y * layout::PAD_TOP - eye;
+        let ray = Ray3d::new(eye, Dir3::new(delta).unwrap());
+        let cast = RayCast3d::from_ray(ray, delta.length());
+        assert!(world::OBSERVATION.hit(&cast).is_some());
+        assert!(glass.hit(&cast).is_some());
+        for face in shell.faces {
+            let bounds = world::Bounds {
+                min: face.into_iter().fold(face[0], Vec3::min),
+                max: face.into_iter().fold(face[0], Vec3::max),
+            };
+            assert!(bounds.hit(&cast).is_none(), "blocked by {bounds:?}");
         }
     }
 

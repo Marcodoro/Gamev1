@@ -57,14 +57,16 @@ pub(super) const THREAD: Bounds = area(-8.80, -8.02, 8.705, 9.065, 1.68, 2.01);
 pub(super) const COOLER: Bounds = area(1.94, 2.50, -1.95, -1.22, 0., 0.72);
 pub(super) const LAMP: Bounds = area(-1.94, -0.98, -0.74, 0.12, 1.96, super::layout::CEILING);
 pub(super) const SHREDDER: Bounds = area(-6.40, -5.84, 8.48, 9.10, 0., 0.84);
-pub(super) const PC: Vec3 = Vec3::new(6.32, 1.16, 5.10);
+pub(super) const PC: Vec3 = super::workstation::MONITOR;
 pub(super) const OBSERVATION: Bounds = area(2.725, 2.735, 3.60, 6.14, 0.84, 2.14);
-pub(super) const WINDOWS: [Bounds; 5] = [
+pub(super) const OP_OBSERVATION: Bounds = area(1.58, 2.50, 3.075, 3.085, 0.84, 2.15);
+pub(super) const WINDOWS: [Bounds; 6] = [
     OBSERVATION,
     area(7.085, 7.095, 6.48, 8.54, 1.2, 2.28),
     area(-8.8, -5., 9.235, 9.245, 1.2, 2.28),
     area(-0.8, 1.95, 9.235, 9.245, 1.2, 2.28),
     area(-9.285, -9.275, 6.46, 8.48, 1.2, 2.28),
+    OP_OBSERVATION,
 ];
 // SCALABILITY (Stage 3B): visitor and inventory sockets stay independent of patient selection.
 pub(super) const WALKIN_ANCHOR: Vec3 = Vec3::new(-7.64, 0., 4.78);
@@ -120,16 +122,23 @@ const RACK: [Bounds; 5] = [
     area(-8.82, -8., 9.075, 9.12, 1.68, 2.03),
     area(-8.88, -7.94, 8.65, 9.12, 2.03, 2.08),
 ];
-const OFFICE_DESK: Bounds = area(5.77, 6.95, 4.10, 6.10, 0., 0.8);
-const CHAIR: Bounds = area(4.82, 5.62, 4.75, 5.45, 0., 1.02);
+// Three measured returns leave an open knee bay for the moving chair.
+const WORKTOPS: [Bounds; 3] = [
+    area(4.607, 6.918, 4.129, 4.68, 0., 0.80),
+    area(6.34, 6.918, 4.68, 5.985, 0., 0.80),
+    area(4.57, 6.905, 5.985, 6.566, 0., 0.80),
+];
+const MONITOR_BOX: Bounds = area(6.28, 6.902, 4.067, 4.64, 0.80, 1.25);
 pub(super) const LINEN_BOX: Bounds = area(-2.37, -1.65, 0.75, 1.33, 0., 0.46);
-const FURNITURE: [Bounds; 11] = [
+const FURNITURE: [Bounds; 13] = [
     area(BENCH.min.x, -2.02, BENCH.min.z, BENCH.max.z, 0., 1.9),
     COUNTER,
     BIN,
     DESK,
-    OFFICE_DESK,
-    CHAIR,
+    MONITOR_BOX,
+    area(5.91, 6.25, 6.06, 6.48, 0.8, 1.004), // printer
+    area(6.29, 6.82, 6.13, 6.45, 0.8, 1.27),  // coffee maker
+    area(6.61, 6.89, 5.10, 5.39, 0.8, 1.31),  // lamp
     LINEN_BOX,
     area(-1.62, -0.94, 0.74, 1.34, 0., 0.94),  // OP prep
     area(1.15, 2.26, -0.87, -0.123, 0., 1.65), // monitor cart
@@ -161,6 +170,7 @@ pub(super) fn walls() -> impl Iterator<Item = Bounds> {
 pub(super) fn fixtures(owned: OwnedUpgrades) -> impl Iterator<Item = Bounds> {
     FURNITURE
         .into_iter()
+        .chain(WORKTOPS)
         .chain(RACK)
         .chain(tables())
         .chain([exam_tray()])
@@ -231,6 +241,7 @@ impl ClinicSpace {
         for b in walls().chain(FENCE).chain(fixtures(owned)) {
             insert(b);
         }
+        insert(area(2.81, 7.01, 3.16, 9.16, 3., 3.12));
         // Keep the low hop out of the utility ceiling, too.
         insert(area(2.81, 7.01, 9.32, 12.52, 3., 3.12));
         let shutters = doors::PORTALS.map(|d| std::array::from_fn(|i| insert(d.panel(i, 0.))));
@@ -372,6 +383,7 @@ pub(super) enum InteractableKind {
     ClinicLedger,
     SupplyShelf,
     OfficePc,
+    SitAtDesk,
     Door(usize, bool),
 }
 pub(super) const REACH: f32 = 2.8;
@@ -423,13 +435,33 @@ pub(super) fn pick(
         ClinicLedger,
     );
     consider(SHELF, SupplyShelf);
-    let h = vec3(0.55, 0.54, 0.64);
-    consider(
-        Bounds {
-            min: PC - h,
-            max: PC + h,
-        },
-        OfficePc,
-    );
+    consider(MONITOR_BOX, OfficePc);
     result
+}
+
+// The kneehole is approached from the west. A ray over a return must
+// never offer a shortcut through the desk, even from a high jump.
+pub(super) fn chair_target(ray: Ray3d, base: Vec3) -> bool {
+    if ray.origin.x < 2.81
+        || ray.origin.x > WORKTOPS[1].min.x
+        || !(3.16..9.16).contains(&ray.origin.z)
+    {
+        return false;
+    }
+    // A diagonal approach from the west aisle is valid if the segment to
+    // the seat clears both desktop corners in plan view.
+    let from = ray.origin.with_y(0.45);
+    let delta = base.with_y(0.45) - from;
+    if let Ok(dir) = Dir3::new(delta) {
+        let path = RayCast3d::from_ray(Ray3d::new(from, dir), delta.length());
+        if WORKTOPS.iter().any(|b| b.hit(&path).is_some()) {
+            return false;
+        }
+    }
+    Bounds {
+        min: base - vec3(0.30, 0., 0.30),
+        max: base + vec3(0.30, 0.87, 0.30),
+    }
+    .hit(&RayCast3d::from_ray(ray, REACH))
+    .is_some()
 }

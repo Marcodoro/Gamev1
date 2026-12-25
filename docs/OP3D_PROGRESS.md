@@ -1,4 +1,6 @@
-# Minor Complications · Stage 3B.1 · Minor_Complicationsv0.9.12.6 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
+# Minor Complications · Stage 3B.1 · Minor_Complicationsv0.9.12.7 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
+
+The walkable Office now uses the artist shell and a seated desk lens. See [clinic progress](FPS_CLINIC_PROGRESS.md) for controls and checks. The OP table is visible through two aligned panes. Treatment camera and input stay separate.
 
 See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVED_TOOLS.md).
 
@@ -8,7 +10,7 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - NEW GAME opens two four-second probation notices. Space or click skips both. CONTINUE CLINIC goes straight to the saved clinic. F9 bypasses the opening. See [visual goals](ONBOARDING_AND_VISUAL_GOALS.md) and [walking verification](FPS_CLINIC_PROGRESS.md).
 - Read the bill, heat and patient stamps in Reception. Admission changes NEXT to Diagnose. A submitted OP referral sends you to the OP table. SIGN REPORT acknowledges the receipt. START DAY stays on the day sheet. The posters and paperwork follow the ledger.
 - Grounded walking and braking keep a downward sweep on the continuous floor. WASD walks, Shift sprints, Ctrl or C crouches, Space hops, mouse looks and E opens or closes the door in reach. Doors stay open. E on a seat admits that patient to Diagnose. E on the Diagnose table can call the next chart directly.
-- E at the Office PC reads intake and buys upgrades immediately. Esc closes the panel. The ledger and supply rack remain beside the south windows. E at the OP table starts practice without an admission.
+- E while standing at the Office PC reads intake and buys upgrades immediately. Esc closes the panel. The ledger and supply rack remain beside the south windows. E at the OP table starts practice without an admission.
 - Finish the referral in Diagnose. Walk to OP and use the actual table. Returning from a station releases the lens beside that table. Leaving an unfinished attempt keeps the chart and releases the blade reservation. Acknowledging a signed report refills the seat or opens day end. Esc pauses walking and M from pause returns to title.
 - F6 cycles External → Internal → Surface before signing or in direct OP practice. It clears the kit from the field, resets the case and returns to Overview. NEXT PATIENT is available in practice.
 - External has an open sleeve and a rigid forearm prop. CONFIRM FINDING selects the site. Surface has a chest seam visible after LIFT SHIRT. Internal stays concealed even at full lift.

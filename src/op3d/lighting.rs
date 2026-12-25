@@ -150,6 +150,20 @@ pub(super) fn ambient() -> AmbientLight {
 pub(super) struct LampBounce;
 
 pub(super) fn spawn(commands: &mut Commands, rooms: &Rooms) {
+    // The fitted reading lamp only reaches the blotter. No shadow view.
+    commands.spawn((
+        ChildOf(rooms.get(Room3d::ClinicHub).root),
+        SpotLight {
+            color: Color::srgb_u8(255, 213, 159),
+            intensity: 5_800.,
+            range: 0.80,
+            inner_angle: 0.33,
+            outer_angle: 0.78,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::from_xyz(6.65, 1.19, 5.225).looking_at(super::workstation::BLOTTER, Dir3::Y),
+    ));
     for profile in PROFILES {
         let root = rooms.get(profile.room).root;
         let key = &profile.key_spot;

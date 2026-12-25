@@ -13,6 +13,7 @@ mod movement;
 mod doctor_body;
 mod hospital_doors;
 mod office_assets;
+mod workstation;
 mod terminal;
 mod cases;
 mod chart;
@@ -126,6 +127,9 @@ impl Plugin for OpRoomPlugin {
         app.world().resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>()
             .insert_asset("assets/models/OPSaalEXPUPDATED.glb".into(), std::path::Path::new("models/OPSaalEXPUPDATED.glb"),
                 &include_bytes!("../../assets/models/OPSaalEXPUPDATED.glb")[..]);
+        app.world().resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>()
+            .insert_asset("assets/models/BüroEXP.glb".into(), std::path::Path::new("models/BüroEXP.glb"),
+                &include_bytes!("../../assets/models/BüroEXP.glb")[..]);
         app.sub_app_mut(RenderApp).init_schedule(ReuseFrame)
             .add_systems(Render, reuse_shadow_views.in_set(RenderSystems::PrepareViews))
             .add_systems(ExtractSchedule,
@@ -156,7 +160,7 @@ impl Plugin for OpRoomPlugin {
                 terminal::input.run_if(dev::unblocked), switch.run_if(dev::unblocked).run_if(clinic_fps::stable), clinic_fps::cursor, fund_build).chain().after(InputSystems))
             .add_systems(Update, (resize, ui::resize))
             .add_systems(Update, carry::prepare.before(clinic_fps::walk))
-            .add_systems(Update, ((clinic_fps::walk, doctor_body::orient, carry::simulate, carry::present, doctor_body::animate, hospital_doors::animate, lighting::sync_lamp, camera::navigate).chain(),
+            .add_systems(Update, ((clinic_fps::walk, doctor_body::orient, carry::simulate, clinic_fps::chair, office_assets::blink, carry::present, doctor_body::animate, hospital_doors::animate, lighting::sync_lamp, camera::navigate).chain(),
                 (cases::prepare.run_if(playing).run_if(dev::unblocked), station_patients).chain(),
                 (interact.run_if(clinic_fps::stable), patient::animate, garment::animate, ui::clipboard.run_if(clinic_fps::stable), ui::accounts, ui::update, ui::panels).chain().run_if(playing).run_if(dev::unblocked).run_if(|rig:Res<Rig>|rig.room!=Room3d::ClinicHub),
                 (sync_models, tools::hinge, tools::return_bays, collection::sync, loss::hand).chain().run_if(playing),
@@ -310,7 +314,7 @@ fn cache_view(
     screens: Query<(), (Changed<displays::Screen>, With<Mesh3d>)>,
     dirty: Query<(), (
         Or<(With<scene::Highlight>, With<tools::Model>, With<tools::DrawerModel>, With<scene::Table>,
-            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>, With<loss::Glove>, With<fx::Seated>, With<tools::ReturnBay>, With<hospital_doors::Panel>, With<clinic_world::ClinicPropAnchor>,Or<(With<doctor_body::DoctorPart>,With<doctor_body::DoctorBodyRig>,With<lighting::LampBounce>,With<clinic_decay::Detail>, With<carry::CarryableProp>, With<carry::SlotCue>, With<carry::Flap>, With<carry::MedicamentProp>, With<carry::CradlePad>)>)>,
+            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>, With<loss::Glove>, With<fx::Seated>, With<tools::ReturnBay>, With<hospital_doors::Panel>, With<clinic_world::ClinicPropAnchor>,Or<(With<doctor_body::DoctorPart>,With<doctor_body::DoctorBodyRig>,With<lighting::LampBounce>,With<clinic_decay::Detail>, With<carry::CarryableProp>, With<carry::SlotCue>, With<carry::Flap>, With<carry::MedicamentProp>, With<carry::CradlePad>, With<workstation::ChairPart>, With<office_assets::StandbyCursor>)>)>,
         Or<(Changed<Transform>, Changed<Visibility>, Changed<MeshMaterial3d<StandardMaterial>>, Changed<fx::Layer>)>,
     )>,
     mut resized: MessageReader<WindowResized>,

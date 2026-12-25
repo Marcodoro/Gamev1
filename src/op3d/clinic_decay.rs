@@ -253,7 +253,7 @@ fn final_notice(m: &mut Batch) {
 // exactly on its cover, leaving both the keyboard and clipboard accessible.
 const FILES: [(Vec3, f32); 2] = [
     (Vec3::new(-8.92, 1., 5.39), FRAC_PI_2),
-    (Vec3::new(6.14, 0.8, 5.866), -FRAC_PI_2),
+    (Vec3::new(5.34, 0.8, 4.41), -FRAC_PI_2),
 ];
 fn folders(m: &mut Batch, bills: bool) {
     for (origin, yaw) in FILES {

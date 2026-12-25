@@ -38,7 +38,8 @@ fn clinic_footprints_and_routes_clear_each_finished_jamb() {
     let links = [
         (SPAWN.xz(), hall),
         (hall, vec2(4., 7.65)),
-        (vec2(4., 7.65), vec2(3.84, 5.1)),
+        (vec2(4., 7.65), vec2(3.69, 7.52)),
+        (vec2(3.69, 7.52), vec2(3.69, 5.10)),
         (vec2(4., 7.65), vec2(4.91, 7.65)),
         (vec2(4.91, 7.65), vec2(4.91, 10.96)),
         (vec2(4.11, 10.96), vec2(5.71, 10.96)),
@@ -216,4 +217,28 @@ fn props_follow_ownership_and_reset_with_a_fresh_clinic() {
         check(hub, i + 1);
     }
     check(default(), 0);
+}
+
+#[test]
+fn the_desk_has_clear_seat_travel_and_a_standing_aisle() {
+    use super::super::{
+        clinic_fps::STAND,
+        workstation::{CHAIR, SEAT},
+    };
+    for body in walls().chain(fixtures(default())) {
+        for p in [STAND, CHAIR, SEAT] {
+            assert!(distance(p.xz(), body) > RADIUS + 0.02, "{p:?} vs {body:?}");
+        }
+    }
+    assert!(STAND.distance(CHAIR) > RADIUS + 0.35);
+    let at = |eye: Vec3| {
+        chair_target(
+            Ray3d::new(eye, Dir3::new(CHAIR + Vec3::Y * 0.45 - eye).unwrap()),
+            CHAIR,
+        )
+    };
+    assert!(at(STAND + Vec3::Y * 1.65));
+    assert!(at(vec3(3.70, 1.65, 6.20)));
+    assert!(!at(vec3(5.5, 1.65, 7.1)));
+    assert!(!at(vec3(2.40, 1.65, 5.28)));
 }

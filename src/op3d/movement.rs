@@ -193,7 +193,7 @@ pub(super) fn capsule(height: f32) -> Collider {
 // The two shared shapes are allocated once. Swapping the ECS and physics
 // handles on an edge keeps the collision representation in lockstep.
 pub(super) struct Stances {
-    standing: Collider,
+    pub(super) standing: Collider,
     crouched: Collider,
 }
 impl Default for Stances {

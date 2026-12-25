@@ -104,7 +104,7 @@ pub(super) fn registry() -> impl Iterator<Item = DecayElement> {
             "queue_plaster",
             Reception,
             Replaster,
-            vec3(1.95, 0., 3.16),
+            vec3(-3.48, 0., 3.16),
             0.,
             |m| plaster(m, 0.64), // tuck below the reception air return
         ),

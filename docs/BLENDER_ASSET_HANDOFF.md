@@ -1,6 +1,6 @@
 # Office handoff · Minor Complications · Stage 3B.1
 
-Deliver one binary glTF scene at `assets/models/office.glb`. Use the first scene (index 0). The game places the root once. Model the Office in **local coordinates**. Do not bake the hospital translation into the file.
+The active export is `assets/models/BüroEXP.glb`, scene 0. Preserve the exact case and ü. The game embeds the bytes at build time. The 147-node source has oversized uncut slabs and a desk in artist units. The following measurements describe the **fitted** Office and the target for future metre-scale exports.
 
 ## Floor and envelope
 
@@ -35,26 +35,26 @@ Rust owns the storage room beyond local Z 6.16, its racks, light, moving doors, 
 | Name | Local X, Y, Z | World X, Y, Z |
 |---|---|---|
 | Office_Root | 0, 0, 0 | 2.81, 0, 3.16 |
-| Office_PC_Anchor | 3.51, 1.16, 1.94 | 6.32, 1.16, 5.10 |
-| Office_Desk | 3.55, 0, 1.94 | 6.36, 0, 5.10 |
+| Office_PC_Anchor | 3.717, 1.056, 1.197 | 6.527, 1.056, 4.357 |
+| Office_Desk | 3.77, 0, 2.16 | 6.58, 0, 5.32 |
 | Office_Door_Anchor | −0.08, 0, 4.49 | 2.73, 0, 7.65 |
 | Office_SecretDoor_Opening | 2.10, 0, 6.08 | 4.91, 0, 9.24 |
 | Office_Window_Opening | −0.08, 1.49, 1.71 | 2.73, 1.49, 4.87 |
 
-Face the monitor toward −X. Keep the desk body inside local X 2.96…4.14, Z 0.94…2.94, top Y 0.80. Keep the seat inside X 2.01…2.81, Z 1.59…2.29, height 1.02. Keep the route between the west door, glass and chair open. No new blocking furniture without matching bounds in `clinic_world.rs`.
+The seated doctor faces east. The CRT faces southwest. Keep the three returns at Y 0.80, with knee clearance between world Z 4.68 and 5.985, west of X 6.34. The west aisle ends at X 4.58. The casters move from (5.48, 0, 5.28) to (5.66, 0, 5.28). The upper seat turns about Y at height 0.46. Desk focus targets in world metres are the PC anchor, blotter (6.58, 0.82, 5.32) and printer (6.08, 0.90, 6.27). Keep both portals and the diagonal sightline to the OP pane at X 1.58…2.50, Z 3.08 clear.
 
 ## Stage 3A.7 condition layers
 
 Rust supplies two details even after the swap. Leave their supports intact and clear of GLB paperwork.
 
 - On the north corkboard, give HEALTH REVIEW a flat backing at local Z 0.070 facing +Z. Centre it at X 1.838, Y 1.548. Reserve X 1.62…2.06, Y 1.39…1.71 and Z 0.070…0.14 for the angled card.
-- On the desk, keep a flat top under the runtime folders at local (3.33, 0.80, 2.706). Reserve X 3.12…3.54, Z 2.496…2.916 and Y 0.80…1.01 for the removable debt pile.
+- On the desk, keep a flat top under the runtime folders at local (2.53, 0.80, 1.25). Reserve X 2.32…2.74, Z 1.04…1.46 and Y 0.80…1.01 for the removable debt pile.
 - Model the charcoal OFFICE plaque and briefcase on the corridor side of the door header, with RECEPTION on the inside. Keep printed faces at least 0.020 m above any parallel backing.
 
 ## Export and swap
 
 1. Set metric scale, 1 unit = 1 m. Apply object rotations and scales. Keep the root at identity. Use Blender's glTF +Y up conversion once. Target +Y up and −Z forward. In Blender's Z-up scene, (X, Y, Z) maps to glTF (X, Z, −Y).
 2. Follow the [low-poly art bible](LOW_POLY_ART_BIBLE.md) and [style contract](STYLE_CONTRACT.md). Use flat normals, bevel key edges, muted matte enamel, olive, putty, charcoal and warm paper. Keep roughness near 0.94. Avoid live lights, cameras, glass, door leaves, collision proxies, emission, embedded UI and animation.
-3. Export the complete shell, trim, signs, desk, PC, chair and paperwork in scene 0. Pack any textures inside the GLB. Keep named empties as references if helpful. Check the exported bounds in a clean scene.
-4. Under Cargo put the file in the project's assets/models folder. For the packaged game use assets/models next to the executable, or the configured Bevy asset root. Restart. `office_assets::build` loads the scene under Office_Root when the file is present. If absent it builds OfficePlaceholderShell. Remove the file and restart to inspect the placeholder. A malformed file requires correction.
+3. Preserve the flat node names, indexed triangles, normals and material names when iterating on this export. `office_model.rs` fits Cube, Cube.001 and Cube.062 around the openings, mirrors X for the desk and separates the caster and upholstered seat parts. It batches once on WorldInstanceReady. The trim, tiles, ceiling, panes, chalk details and sliding doors stay in Rust.
+4. Rebuild after replacing the file. A new fully cut or metre-scale export needs a matching change to the bake transforms and node selection. Check the asset tests, room fit and all three views before shipping. No optional loose office.glb is required.
 5. The independently created OfficePcAnchor, interaction volume, shared windows, animated panels and walking solids continue to use Rust coordinates. The artist empties do not drive gameplay. Confirm E from the aisle, the window view, both sides of the door and exterior seams. Never compensate for an incorrect pivot by moving the gameplay anchor.
