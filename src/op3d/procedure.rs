@@ -216,6 +216,8 @@ pub(super) struct ProcedureSummary {
     pub extraction: ExtractionResult,
     pub used: Vec<ToolId>,
     pub fees: i32,
+    pub suture_pairs: u32,
+    pub modifiers: crate::economy::Modifiers,
     pub cut: super::seam::CutQuality,
     pub complications: Vec<ComplicationRecord>,
     pub shortcuts: super::chart::Shortcuts,
@@ -233,7 +235,7 @@ impl ProcedureSummary {
     fn new(hazards: usize) -> Self {
         Self {
             used: Vec::with_capacity(tools::CATALOG.len() + tools::SCALPELS.len()),
-            fees: 0, extraction: Default::default(), cut: Default::default(), complications: Vec::with_capacity(hazards),
+            fees: 0, suture_pairs: 0, modifiers: Default::default(), extraction: Default::default(), cut: Default::default(), complications: Vec::with_capacity(hazards),
             shortcuts: Default::default(),
         }
     }
@@ -376,7 +378,10 @@ impl ProcedurePlan {
         if !self.stitching() || !self.stitches().armed { return; }
         let previous = self.stitches().tip;
         let tip = point.filter(|p| p.is_finite()).map(|p| self.field.needle(previous, p, dt));
+        let before = self.stitches().count();
         self.stitches_mut().pointer(tip, press, release);
+        // Count completed bonds before a repaired interrupt drops its temporary closure.
+        self.summary.suture_pairs += self.stitches().count().saturating_sub(before) as u32;
         if self.stitches().complete() && let Some(interrupt) = self.active_interrupt.take() {
             self.summary.complications[interrupt.active.record].state = ComplicationState::Repaired;
             self.calm = CALM_SECONDS;
@@ -502,7 +507,9 @@ impl ProcedurePlan {
                     hit.end.clamp(-anatomy.half, anatomy.half)
                 };
                 let was_messy = self.summary.messy_cut();
-                self.incision.segment(anatomy, end, self.blade, &mut self.summary.cut);
+                let mut grading = self.blade;
+                grading.off_line_trauma_mult *= self.summary.modifiers.trauma_scale();
+                self.incision.segment(anatomy, end, grading, &mut self.summary.cut);
                 if !was_messy && self.summary.messy_cut() && contact.is_none() {
                     self.messy_bark = CALM_SECONDS;
                 }
@@ -793,7 +800,7 @@ impl ProcedurePlan {
             let record = &mut self.summary.complications[i.active.record];
             let HazardKind::MajorVessel { bleed_rate, .. } = record.hazard.kind;
             i.repair.advance(dt);
-            self.loss.bleed(self.closure.site, i.repair.origin, i.active.elapsed, dt, bleed_rate);
+            self.loss.bleed(self.closure.site, i.repair.origin, i.active.elapsed, dt, bleed_rate * self.summary.modifiers.bleed_scale());
             i.active.elapsed += dt;
             if i.active.elapsed >= record.hazard.grace_secs {
                 record.state = ComplicationState::Aborted;

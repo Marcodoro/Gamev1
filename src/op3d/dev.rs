@@ -1,4 +1,5 @@
-//! Native, modal instrument for playtesting. No live patient or Career edits.
+//! Practice cases have isolated funds. Only the explicit clinic controls
+//! below can change the career parked behind a test case.
 use super::{
     AMBER, CHARCOAL, Clinic, Mode, Rig, Room3d, Rooms, Station, TEAL, Workspace,
     cases::{self, CaseDef, REGISTRY},
@@ -72,7 +73,7 @@ pub(super) struct Panel {
     funds: i32,
 }
 
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
     Close,
     Case(usize),
@@ -81,6 +82,9 @@ pub(super) enum Action {
     Guide,
     Jump,
     Credit,
+    FundClinic,
+    Revive,
+    ResetOverdue,
     Reset,
     Slider,
     Readout,
@@ -104,7 +108,10 @@ impl Action {
             ),
             Self::Jump => (GAP, ACTIONS, half, ROW),
             Self::Reset => (GAP + half + 8., ACTIONS, half, ROW),
-            Self::Credit => (GAP, ACTIONS + 40., w, ROW),
+            Self::Credit => (GAP, ACTIONS + 40., 148., ROW),
+            Self::FundClinic => (GAP + 156., ACTIONS + 40., 160., ROW),
+            Self::Revive => (GAP + 324., ACTIONS + 40., 240., ROW),
+            Self::ResetOverdue => (GAP + 572., ACTIONS + 40., w - 572., ROW),
             Self::Readout => (GAP, ACTIONS + 80., w, ROW),
             Self::Slider => (GAP, TRACK - 10., w, 24.),
             Self::Fill => (GAP, TRACK - 3., w, 10.),
@@ -136,6 +143,9 @@ impl Action {
             Self::Close,
             Self::Jump,
             Self::Credit,
+            Self::FundClinic,
+            Self::Revive,
+            Self::ResetOverdue,
             Self::Reset,
             Self::Slider,
         ]
@@ -227,7 +237,10 @@ pub(super) fn spawn(commands: &mut Commands, parent: Entity) {
     }
     row(Action::Jump, "JUMP TO OP".into());
     row(Action::Reset, "RESET STATE".into());
-    row(Action::Credit, String::with_capacity(48));
+    row(Action::Credit, format!("+${TEST_CREDIT} TEST CASH"));
+    row(Action::FundClinic, format!("+${TEST_CREDIT} CLINIC"));
+    row(Action::Revive, "CLEAR SUSPICION / REVIVE".into());
+    row(Action::ResetOverdue, "RESET OVERDUE".into());
     row(Action::Readout, String::with_capacity(48));
     row(Action::Slider, String::new());
     row(Action::Fill, String::new());
@@ -277,6 +290,53 @@ fn jump(
     }
 }
 
+fn adjust_clinic(
+    action: Action,
+    work: &mut Workspace,
+    game: &mut crate::game::Game,
+    hub: &mut super::clinic_hub::ClinicState,
+) {
+    let c = work.preview.as_mut().unwrap_or(&mut game.c);
+    if !c.survival.active {
+        return;
+    }
+    let mut replace = false;
+    match action {
+        Action::Revive => {
+            let down = c.survival.shutdown.take().is_some();
+            c.heat = 0;
+            if down {
+                c.survival.rent_overdue_warnings = 0;
+                c.survival.arrears = 0;
+                // The last invoice may have revoked the license before rent.
+                c.close_clinic_day();
+                replace = !c.day_complete();
+            }
+        }
+        Action::ResetOverdue => {
+            c.survival.rent_overdue_warnings = 0;
+            c.survival.arrears = 0;
+        }
+        // Explicit test grants do not count as patient revenue.
+        Action::FundClinic => c.cash = c.cash.saturating_add(TEST_CREDIT),
+        _ => return,
+    }
+    hub.sync_balance(c);
+    if work.preview.is_none() {
+        game.save();
+    }
+    if replace {
+        let preview = work.preview.take();
+        *work = Workspace::default();
+        work.enter(game);
+        if preview.is_some() {
+            work.preview = preview;
+        }
+        *hub = default();
+        hub.arrive(work, game);
+    }
+}
+
 pub(super) fn unblocked(panel: Res<Panel>) -> bool {
     !panel.open && !panel.consumed
 }
@@ -290,7 +350,8 @@ pub(super) fn input(
     mut mode: ResMut<Mode>,
     mut rig: ResMut<Rig>,
     mut rooms: ResMut<Rooms>,
-    clinic: Res<Clinic>,
+    mut clinic: ResMut<Clinic>,
+    mut hub: ResMut<super::clinic_hub::ClinicState>,
     table: Res<TablePlacement>,
     window: Single<&Window>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -367,6 +428,10 @@ pub(super) fn input(
                         work.test_cash = Some(panel.funds);
                     }
                 }
+                Action::Revive | Action::ResetOverdue | Action::FundClinic => {
+                    let live = panel.parked.as_deref_mut().unwrap_or(&mut work);
+                    adjust_clinic(action, live, &mut clinic.game, &mut hub);
+                }
                 Action::Close => {
                     panel.open = false;
                     panel.consumed = true;
@@ -441,13 +506,9 @@ pub(super) fn render(
     for (&action, mut node, mut color, mut label) in &mut rows {
         let mut buf = [0; 48];
         let caption = match action {
-            Action::Credit if *last != key => Some(super::displays::caption(
-                &mut buf,
-                format_args!("+${TEST_CREDIT} TEST CASH      BALANCE ${funds}"),
-            )),
             Action::Readout if *last != key => Some(super::displays::caption(
                 &mut buf,
-                format_args!("BLOOD AMOUNT   {:.2} X", tune.blood_amount),
+                format_args!("BLOOD AMOUNT  {:.2} X    TEST ${funds}", tune.blood_amount),
             )),
             _ => None,
         };
@@ -478,6 +539,49 @@ pub(super) fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_clinic_controls_restore_a_blocked_day_and_leave_test_cash_alone() {
+        use crate::economy::{SHUTDOWN_SUSPICION_LIMIT, Shutdown};
+        let mut game = crate::game::Game::new(None);
+        let mut work = Workspace::default();
+        let mut hub = super::super::clinic_hub::ClinicState::default();
+        work.new_clinic(&mut game);
+        game.c.cases = 1;
+        game.c.survival.arrears = 17;
+        game.c.survival.rent_overdue_warnings = 1;
+        game.c.heat = SHUTDOWN_SUSPICION_LIMIT;
+        game.c.check_license();
+        hub.arrive(&mut work, &mut game);
+        assert!(hub.day_complete());
+        let before = game.c.cash;
+        for action in [Action::ResetOverdue, Action::FundClinic, Action::Revive] {
+            assert_eq!(Action::hit(action.rect().center()), Some(action));
+            adjust_clinic(action, &mut work, &mut game, &mut hub);
+        }
+        assert!(work.test_cash.is_none());
+        assert_eq!(
+            (game.c.cash, game.c.heat, game.c.cases),
+            (before + TEST_CREDIT, 0, 1)
+        );
+        assert_eq!(
+            (
+                game.c.survival.arrears,
+                game.c.survival.rent_overdue_warnings
+            ),
+            (0, 0)
+        );
+        assert!(!hub.day_complete());
+        assert_eq!(game.checkpoint.as_ref(), Some(&game.c));
+        game.c.cases = crate::career::PATIENTS_PER_DAY as i32;
+        game.c.survival.shutdown = Some(Shutdown::LicenseRevoked);
+        adjust_clinic(Action::Revive, &mut work, &mut game, &mut hub);
+        assert!(hub.day_complete() && game.c.survival.ledger.closed);
+        let once = game.c.clone();
+        adjust_clinic(Action::Revive, &mut work, &mut game, &mut hub);
+        assert_eq!(game.c, once);
+    }
+
     #[test]
     fn f9_input_jumps_funds_tunes_and_restores_the_original_workspace() {
         if !super::super::DEV_TEST_TOOLS_ENABLED {

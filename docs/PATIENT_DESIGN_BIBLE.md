@@ -8,6 +8,13 @@ Combine posture, one `HeadAccessory` and two matte fabric tones. Keep the underl
 
 Use shared faceted meshes and cached materials. Fit hats to the crown, glasses to the head and a collar to the neck. Build posture before fitting the body, sleeves and treatment sockets. Keep the shoulder, forearm and torso openings clear through breathing, garment lift, zoom and OP. Check seated, Exam and OP poses at low resolution. No face decals, hovering props, extra lights or cosmetic post-processing.
 
+## Comedic Exaggeration & Idle Expression Rules
+
+- Give each patient one readable outline from the waiting room. Push a crooked brim, slab frames, a collar, a folded beanie or an uneven wrap. Build it on the existing head or neck pivot with the shared matte materials. Check the seated, Exam and OP poses with the eyes open and shut.
+- Give every profile an `IdleSpec`. Use the head's rest rotation, seeded phase and a small periodic nod or tilt. A fixer can stay perfectly still, a driver can twitch and a sleepy visitor can drift. Scale motion down on the table. Leave treatment sockets, contacts and camera anchors fixed.
+- Start with one absurd, site-independent injury excuse. Let the next line reveal a priority. The emergency line should sound like the same person under pressure. Use the invoice to pay off a detail from intake. The driver who blames a running fare meter objects to the scenic route.
+- Fit two lines of up to 40 characters for intake, 46 for a bark and 54 uppercase film characters for the last word. Keep the clue readable in silence.
+
 ## Look versus talk
 
 The appearance supplies a first impression. Speech supplies evidence that can overturn it. A pressed collar asks for discretion and speed. A relaxed relative mentions a County Health inspection. Two patients wear thick glasses and disagree about an early finish. Never infer temperament from skin, age, body shape, insurance or garment colour. Give every profile a concrete, audible-in-prose clue before a decision.
@@ -18,7 +25,7 @@ The appearance supplies a first impression. Speech supplies evidence that can ov
 2. **Complication bark** distinguishes a vessel nick from a wandering cut. Nick takes priority. Show the line at the play edge, without delaying treatment or replaying it on every sample.
 3. **Report reaction** is one short payoff. Recall a specific intake detail. A complication outranks an early closure, which outranks a routine clean result. A repaired nick still happened. Keep the line within 54 uppercase film characters.
 
-Keep debug IDs and roles inside F9 and tests. The regular HUD shows descriptive cues, the actual stitch count and visible gaps. Only the day overview needs a numeric suspicion breakdown.
+Keep debug IDs and roles inside F9 and tests. The regular HUD shows descriptive cues, the actual stitch count and visible gaps. The clinic's total heat is public. Keep personal scoring, multipliers and role labels out of the regular HUD.
 
 ## Behaviour and accounting
 
@@ -35,6 +42,6 @@ Scale the base procedure fee once, rounding to whole currency before extras, sup
 
 ## Extension contracts
 
-- **Stage 2B** reads the existing `CharacterBehaviorSpec` and `ProcedureSummary` through `resolve_procedure_outcome`. Material costs belong in the invoice. Rent and audit policy belong in the existing daily close, outside controls and rendering.
+- **Stage 2B** reads the existing `CharacterBehaviorSpec` and `ProcedureSummary` through `resolve_procedure_outcome`. The invoice charges completed Seal and repair pairs once. The shredder absorbs at most one point of combined shortcut or incident risk. It cannot cool a clean bill further. Rent, inspections and shutdown live in `src/economy.rs`.
 - **Stage 3** gives a future `WalkInArchetype` the same `CharacterAppearanceSpec` and `CharacterDialogueSpec`. A disguised `UndercoverOfficer` draws from the same wardrobe and speech format. Keep the hidden role out of presentation and give the player a fair conversational discrepancy. No visitor systems ship in this pass.
 - **Stage 4** keys memory by a persistent `KnownVisitorId`, separate from the shared archetype and case seed. On admission, resolve prior marks and a line referring to the earlier outcome. Update that visitor only at signed settlement. Unfinished attempts and F9 never create memories.

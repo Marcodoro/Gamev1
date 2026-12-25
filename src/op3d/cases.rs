@@ -517,7 +517,7 @@ impl Case {
     pub fn scan_charges(&self,bill:&mut Invoice) {
         let n=self.record.unnecessary_scans.count_ones() as i32;
         bill.payout+=12*n;
-        bill.risk+=6*n;
+        bill.risk+=n;
     }
 
     pub fn site_known(&self) -> bool { self.plan.located || self.visible() || self.spotted || self.practice && self.slot_open() }
@@ -538,9 +538,7 @@ impl Case {
     }
 
     pub fn fees(&self, game: &crate::game::Game, c: &crate::career::Career) -> Fees {
-        let mut fees = Fees::new(game,c,self.record.chart);
-        fees.base += self.def.base_payout-FOREIGN.base_payout;
-        fees
+        Fees::new(game, self.def.base_payout + c.rank_pay(), self.record.chart)
     }
 
     pub fn prep_quality(&self) -> i32 {
@@ -569,6 +567,9 @@ impl Case {
         let mut fees = fees;
         if !self.placebo() { fees.base = terms.payout(fees.base); }
         let mut bill = r.decisions.outcome(r.chart,fees,r.diagnosis_correct);
+        // Legacy chart extras use a 100-point scale. Convert once, before
+        // applying the ten-point clinic's procedure and character reactions.
+        bill.risk = crate::economy::clinic_heat(bill.risk);
         let mut rep = if bill.complaint { -3 } else { 2 };
         if !self.placebo() {
             let p = &self.plan;
@@ -577,7 +578,8 @@ impl Case {
                 + skips*9 + (100-p.accuracy())/5 + p.loss.peak as i32/6
                 + 12*i32::from(p.critical);
             bill.payout = (bill.payout-penalty).max(0);
-            bill.risk += 7*skips + 4*i32::from(p.flagged) + 10*i32::from(p.critical);
+            bill.risk += skips + i32::from(p.flagged) + i32::from(p.critical);
+            let ordinary_risk = bill.risk;
             rep -= (i32::from(p.errors) + skips + (p.overdue()/12.).ceil() as i32
                 + 2*i32::from(p.critical)).min(15);
             bill.complaint |= p.critical || p.errors>=8;
@@ -591,9 +593,13 @@ impl Case {
             }
             bill.lines.patient_delta = terms.suspicion(&p.summary, clean);
             bill.risk += bill.lines.patient_delta;
+            // A single paperwork credit can never cancel unrelated billing
+            // risk or turn an incident into a spotless-work cooldown.
+            let eligible = (bill.risk - ordinary_risk).max(0);
+            bill.risk -= p.summary.modifiers.incident_relief.min(eligible);
         }
         // Room penalties are posted once, with the signed invoice.
-        if self.wrong_room { bill.supplies += 28; bill.risk += 18; }
+        if self.wrong_room { bill.supplies += 28; bill.risk += 2; }
         if self.wrong_exam { rep -= 2; }
         self.scan_charges(&mut bill);
         (bill,rep)
@@ -726,6 +732,7 @@ pub(super) fn prepare(
         work.notice = (work.case.def.label,2.);
     }
     if !work.case.rebuild && !table.is_changed() { return; }
+    work.case.plan.summary.modifiers = work.career(&clinic.game).survival.owned_upgrades.modifiers();
     let seed = work.case.record.seed;
     let a = patient::appearance_for(seed, work.case.record.character.appearance);
     let object = work.case.plan.object;
@@ -1269,7 +1276,7 @@ pub(super) mod tests {
             c.exam.zone=c.zone();
             c.submit();
             let (before,rep) = c.report(fees);
-            if room==Room3d::Exam { assert_eq!((before.supplies,before.risk,c.plan.delay),(52,18,20.)); }
+            if room==Room3d::Exam { assert_eq!((before.supplies,before.risk,c.plan.delay),(52,2,20.)); }
             else { assert_eq!((rep,c.plan.delay),(0,12.)); }
             c.plan.mistake("SLIP",16.);
             c.plan.elapsed = c.plan.budget+20.;

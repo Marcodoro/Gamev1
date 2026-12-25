@@ -62,7 +62,7 @@ pub(super) fn title(game: &crate::game::Game) -> MenuState {
     use crate::game::Page;
     if matches!(game.page, Page::Title | Page::Start)
         && game.checkpoint.as_ref().is_some_and(|c| c.assigned && c.paid == 0
-            && !c.lost() && c.ending().is_none()) {
+            && (c.survival.active || (!c.lost() && c.ending().is_none()))) {
         MenuState::Saved
     } else { MenuState::Main }
 }
@@ -230,21 +230,6 @@ pub(super) fn button_at(window: &Window, rig: &Rig, case:&super::cases::Case) ->
         .find(|b| b.visible(rig, case) && b.rect(rig.zoomed()).contains(point))
 }
 
-// The built-in font subset has no euro glyph. Keep prices in the same text run.
-fn euro(images: &mut Assets<Image>) -> InlineImage {
-    use bevy::{asset::RenderAssetUsages, image::ImageSampler,
-        render::render_resource::{Extent3d, TextureDimension, TextureFormat}};
-    let rows = [0x1e, 0x33, 0x60, 0xfe, 0x60, 0xfc, 0x60, 0x33, 0x1e];
-    let pixels = rows.into_iter().flat_map(|row| (0..8).flat_map(move |x| {
-        [255, 255, 255, if row & (128 >> x) != 0 { 255 } else { 0 }]
-    })).collect();
-    let mut image = Image::new(
-        Extent3d { width: 8, height: 9, depth_or_array_layers: 1 },
-        TextureDimension::D2, pixels, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default(),
-    );
-    image.sampler = ImageSampler::nearest();
-    InlineImage { image: images.add(image), color: INK, height: Some(9.), ..default() }
-}
 
 // Compile-time input. Only the canonical heading is scanned, once at UI creation.
 fn menu_version() -> &'static str {
@@ -274,7 +259,6 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
     vitals: Handle<Image>, images: &mut Assets<Image>) {
     let font = TextFont::from_font_size(FontSize::Px(18.));
     let small = TextFont::from_font_size(FontSize::Px(16.));
-    let currency = euro(images);
     let backdrop = commands.spawn((
         OpRoot,
         UiTargetCamera(display),
@@ -334,14 +318,13 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
             ..default()
         },
     )).id();
-    spawn_clipboard(commands, root, &font, &small, &currency);
+    spawn_clipboard(commands, root, &font, &small);
     let account = commands.spawn((ChildOf(root), Ledger, BackgroundColor(CHARCOAL), Node {
-        position_type: PositionType::Absolute, top: px(24), right: px(212),
-        column_gap: px(8), padding: UiRect::axes(px(8),px(4)), ..default()
+        position_type: PositionType::Absolute, top: px(16), right: px(112),
+        flex_direction: FlexDirection::Column, padding: UiRect::axes(px(8),px(4)), ..default()
     })).id();
     for field in [Balance::Cash, Balance::Due] {
-        commands.spawn((ChildOf(account),field,Text::new(""),small.clone(),TextColor(INK),
-            children![currency.clone()]));
+        commands.spawn((ChildOf(account),field,Text::new(String::with_capacity(64)),small.clone(),TextColor(INK)));
     }
     spawn_panels(commands,root,vitals,images);
     for (button, label) in [(Button::Back, "BACK"), (Button::Overview, "OVERVIEW"),
@@ -378,7 +361,7 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
     commands.spawn((ChildOf(cues), Field::Hint, Text::new(String::with_capacity(128)), font.clone(), TextColor(INK),
         Node { padding: UiRect::axes(px(GAP), px(4)), ..default() }));
     commands.spawn((ChildOf(cues),Field::Price,Text::new(""),font.clone(),TextColor(INK),
-        children![currency.clone()],Node { display: Display::None, ..default() }));
+        Node { display: Display::None, ..default() }));
     commands.spawn((ChildOf(cues),Field::Tier,Text::new(""),small.clone(),TextColor(INK),
         BackgroundColor(TEAL),Node { display: Display::None, padding: UiRect::axes(px(8),px(4)), ..default() }));
     for (field, key) in [(Field::Turn,"Q/E"), (Field::Transfer,"T"), (Field::Zoom,"SCROLL"),
@@ -399,7 +382,6 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
     ));
     commands.spawn((
         ChildOf(root), Field::Cash, Text::new(""), font.clone(), TextColor(INK),
-        children![currency.clone()],
         Node { position_type: PositionType::Absolute, top: px(MARGIN),
             right: px(212),
             padding: UiRect::axes(px(12), px(GAP)), ..default() },
@@ -550,8 +532,7 @@ fn at(x: i32, y: i32) -> Node {
     Node { position_type: PositionType::Absolute, left: px(x), top: px(y), ..default() }
 }
 
-fn spawn_clipboard(commands: &mut Commands, root: Entity, font: &TextFont, small: &TextFont,
-    currency: &InlineImage) {
+fn spawn_clipboard(commands: &mut Commands, root: Entity, font: &TextFont, small: &TextFont) {
     let layer = commands.spawn((ChildOf(root), Paper, Node {
         display: Display::None, position_type: PositionType::Absolute,
         width: percent(100), height: percent(100),
@@ -564,7 +545,7 @@ fn spawn_clipboard(commands: &mut Commands, root: Entity, font: &TextFont, small
     let header = bar(commands,0,48);
     let footer = bar(commands,424,64);
     commands.spawn((ChildOf(header),Entry::Patient,Text::new(""),font.clone(),TextColor(INK),at(24,12)));
-    commands.spawn((ChildOf(header),Entry::Insurance,Text::new(""),font.clone(),TextColor(INK),at(584,12)));
+    commands.spawn((ChildOf(header),Entry::Insurance,Text::new(""),small.clone(),TextColor(INK),at(584,4)));
     for (x,y,label) in [(584,64,"TREATMENT"),(584,164,"OPTIONAL SERVICES"),(584,340,"TREATMENT SITE")] {
         commands.spawn((ChildOf(paper), Text::new(label),small.clone(),TextColor(CHARCOAL),at(x,y)));
     }
@@ -592,8 +573,8 @@ fn spawn_clipboard(commands: &mut Commands, root: Entity, font: &TextFont, small
     }
     for (i,path) in Path::ALL.into_iter().enumerate() {
         let b = button(commands,paper,Choice::Kit(path),584+i as i32*152,88,144);
-        commands.spawn((ChildOf(b),Text::new(format!("{} -{} ",["PROPER","CHEAP","PLACEBO"][i],path.cost())),
-            small.clone(),TextColor(INK),FocusPolicy::Pass,children![currency.clone()]));
+        commands.spawn((ChildOf(b),Text::new(format!("{} -${}",["PROPER","CHEAP","PLACEBO"][i],path.cost())),
+            small.clone(),TextColor(INK),FocusPolicy::Pass));
     }
     commands.spawn((ChildOf(paper),Entry::KitRisk,Text::new(""),small.clone(),TextColor(CHARCOAL),at(584,132)));
     for (i,name) in ["EXTRA SCAN","REHAB REFERRAL","OVER-60 JOINT"].into_iter().enumerate() {
@@ -603,13 +584,13 @@ fn spawn_clipboard(commands: &mut Commands, root: Entity, font: &TextFont, small
         commands.spawn((ChildOf(b),Entry::Toggle(i),Text::new(""),small.clone(),TextColor(INK),
             FocusPolicy::Pass,at(156,8)));
         commands.spawn((ChildOf(b),Entry::Bonus(i),Text::new(""),small.clone(),TextColor(INK),
-            FocusPolicy::Pass,at(200,8),children![currency.clone()]));
+            FocusPolicy::Pass,at(200,8)));
         commands.spawn((ChildOf(b),Entry::Risk(i),Text::new(""),small.clone(),TextColor(AMBER),
             BackgroundColor(CHARCOAL),FocusPolicy::Pass,
             Node { padding: UiRect::axes(px(8),px(4)), ..at(284,4) }));
     }
     commands.spawn((ChildOf(footer),Entry::Total,Text::new(""),font.clone(),TextColor(INK),
-        at(24,20),children![currency.clone()]));
+        at(24,20)));
     commands.spawn((ChildOf(footer),Entry::Intake,Text::new(""),small.clone(),TextColor(INK),
         Node { width:px(400), ..at(204,12) }));
     let treat = button(commands,footer,Choice::Treat,620,12,200);
@@ -618,7 +599,7 @@ fn spawn_clipboard(commands: &mut Commands, root: Entity, font: &TextFont, small
     commands.spawn((ChildOf(send),Entry::Send,Text::new(""),font.clone(),TextColor(INK),FocusPolicy::Pass));
 }
 
-type ClipboardState = (u64, &'static str, Fees, super::chart::Decisions, [bool;3], &'static str, &'static str, TreatmentZone, i32, bool);
+type ClipboardState = (u64, &'static str, Fees, super::chart::Decisions, [bool;3], &'static str, &'static str, TreatmentZone, i32, bool, (i32,i32,i32,i32));
 #[expect(clippy::too_many_arguments, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
 pub(super) fn clipboard(
     mut rig: ResMut<Rig>, mut work: ResMut<Workspace>, mut clinic: ResMut<Clinic>,
@@ -705,9 +686,15 @@ pub(super) fn clipboard(
     let c = work.career(&clinic.game);
     let fees = work.case.fees(&clinic.game,c);
     let bill = work.case.record.receipt.unwrap_or_else(|| {
-        let mut bill = d.quote(chart,fees);
+        let mut patient_fees = fees;
+        if d.path != Path::Placebo { patient_fees.base = work.case.record.character.behavior.payout(fees.base); }
+        let mut bill = d.quote(chart,patient_fees);
+        if d.path != Path::Placebo && work.case.def.steps.iter().any(|s|s.kind==super::procedure::Action::Seal) {
+            let plan = &work.case.plan;
+            bill.supplies += plan.closure.site.profile.closure.pairs as i32 * plan.summary.modifiers.thread_price();
+        }
         work.case.scan_charges(&mut bill);
-        if work.case.wrong_room { bill.supplies += 28; bill.risk += 18; }
+        if work.case.wrong_room { bill.supplies += 28; bill.risk += 2; }
         bill
     });
     let person = work.case.record.character;
@@ -716,7 +703,9 @@ pub(super) fn clipboard(
         else if work.case.spotted || work.case.exam.located { "VERIFY SITE AND SEND TO OP" }
         else { work.case.guidance() }
     });
-    let key = (work.case.record.seed, guidance, fees, d, asked, person.id, work.case.def.label, work.case.zone(), bill.net(), paid);
+    let due = c.survival.due(c.day);
+    let price = work.case.plan.summary.modifiers.thread_price();
+    let key = (work.case.record.seed, guidance, fees, d, asked, person.id, work.case.def.label, work.case.zone(), bill.net(), paid, (c.cash,due,c.heat,price));
     if *previous == Some(key) { return; }
     *previous = Some(key);
     for (entry,mut text) in &mut entries {
@@ -724,15 +713,15 @@ pub(super) fn clipboard(
             Entry::CaseTitle => work.case.def.label.into(),
             Entry::Guidance => guidance.into(),
             Entry::Patient => format!("{} {}   /   AGE {}   /   #{}",chart.name.0,chart.name.1,chart.age,chart.id),
-            Entry::Insurance => format!("INSURANCE  {}",chart.insurance),
+            Entry::Insurance => format!("CASH: ${} | RENT DUE: ${due} | HEAT: {}/{}\n{}   /   THREAD ${price} PER PAIR",c.cash,c.heat,crate::economy::SHUTDOWN_SUSPICION_LIMIT,chart.insurance),
             Entry::Answer(i) => if asked[i] { chart.answers[i] } else { "Click to ask." }.to_owned(),
             Entry::KitRisk if d.path == Path::Placebo => "PATIENT MAY REFUSE".into(),
             Entry::KitRisk if d.path==Path::Cheap => "LEFT DRAWER   /   UNSTERILE KIT".into(),
             Entry::KitRisk => "STERILE TRAY   /   NO ADDED RISK".into(),
             Entry::Toggle(i) => if [d.extra_scan,d.reha_referral,d.over_60_joint][i] { "ON" } else { "OFF" }.to_owned(),
-            Entry::Bonus(i) => format!("+{} ",fees.extras[i].0),
+            Entry::Bonus(i) => format!("+${}",fees.extras[i].0),
             Entry::Risk(i) => if fees.extras[i].1>0 { "REVIEW RISK" } else { "STANDARD" }.into(),
-            Entry::Total => format!("{}  {:+} ",if paid { "NET" } else { "ESTIMATE" },bill.net()),
+            Entry::Total => format!("{} ${:+}",if paid { "NET" } else { "EST." },bill.net()-work.case.record.purchases),
             Entry::Intake => {
                 let [opening, clue] = person.dialogue.intake_lines;
                 format!("{opening}\n{clue}")
@@ -756,20 +745,21 @@ pub(super) fn accounts(work: Res<Workspace>, clinic: Res<Clinic>, rig: Res<Rig>,
     mut fields: Query<(&Balance, &mut Text)>,
     mut previous: Local<Option<LedgerState>>) {
     let c = work.career(&clinic.game);
-    let show = rig.room != Room3d::Op && !rig.zoomed() && !work.case.done();
+    let show = rig.room != Room3d::Op && rig.station != Station::Clipboard && !work.case.done();
     let visible = |v| if v { Display::Flex } else { Display::None };
     if ledger.display != visible(show) { ledger.display = visible(show); }
-    let due = if c.day_complete() { 0 } else { c.bills() + c.story.as_ref().map_or(0, |s| s.debt.min(100)) };
+    let due = c.survival.due(c.day);
     let preview = work.preview.is_some();
-    let key = (c.cash,due,c.cases,preview);
+    let key = (c.cash,due,c.heat,preview);
     if *previous == Some(key) { return; }
     *previous = Some(key);
     for (field,mut text) in &mut fields {
-        let value = match *field {
-            Balance::Cash => format!("{} {} ",if preview { "PREVIEW CASH" } else { "CASH" }, c.cash),
-            Balance::Due => format!("BILL DUE {due} "),
+        use std::fmt::Write;
+        text.0.clear();
+        let _ = match *field {
+            Balance::Cash => write!(text.0,"CASH: ${} | HEAT: {}/{}",c.cash,c.heat,crate::economy::SHUTDOWN_SUSPICION_LIMIT),
+            Balance::Due => write!(text.0,"RENT DUE: ${due}"),
         };
-        if text.0 != value { text.0 = value; }
     }
 }
 
@@ -857,7 +847,7 @@ pub(super) fn update(
                 continue;
             }
             Field::Cash => {
-                let display = if prep { Display::Flex } else { Display::None };
+                let display = if prep && op { Display::Flex } else { Display::None };
                 if node.display != display { node.display = display; }
                 if !prep { continue; }
                 if let Some(mut bg) = bg {
@@ -870,7 +860,7 @@ pub(super) fn update(
                 if *cash == value { continue; }
                 *cash = value;
                 let prefix = if work.preview.is_some() { "PREVIEW" } else { "CASH" };
-                format!("{prefix}   {available} ")
+                format!("{prefix}   ${available}")
             }
             Field::Price | Field::Tier => {
                 let display = if hover.is_some() { Display::Flex } else { Display::None };
@@ -879,7 +869,7 @@ pub(super) fn update(
                 if matches!(field, Field::Price) {
                     if *price == Some(cost) { continue; }
                     *price = Some(cost);
-                    format!("{cost} ")
+                    format!("${cost}")
                 } else {
                     let proper = id.tier() == ToolTier::Proper;
                     let label = if id.scalpel().is_some() {
@@ -903,18 +893,19 @@ pub(super) fn update(
 #[derive(Component)]
 pub(super) struct Fps;
 
-pub(super) fn fps(time: Res<Time<Real>>, mode: Res<super::Mode>,
+pub(super) fn fps(time: Res<Time<Real>>, mode: Res<super::Mode>, rig: Res<Rig>,
     mut label: Single<(&mut Text, &mut Visibility), With<Fps>>,
     mut sample: Local<(u32, f32)>) {
-    label.1.set_if_neq(if mode.hide_fps { Visibility::Hidden } else { Visibility::Inherited });
-    if mode.hide_fps { return; }
+    let hidden = mode.hide_fps || rig.station == Station::Clipboard;
+    label.1.set_if_neq(if hidden { Visibility::Hidden } else { Visibility::Inherited });
+    if hidden { return; }
     sample.0 += 1;
     sample.1 += time.delta_secs();
     if sample.1 >= 0.5 {
         let hz = sample.0 as f32 / sample.1;
         use std::fmt::Write;
         label.0.0.clear();
-        let _=write!(label.0.0,"{hz:.0} FPS / {:.1} MS",1000./hz);
+        let _=write!(label.0.0,"{hz:.0} FPS\n{:.1} MS",1000./hz);
         *sample = (0, 0.);
     }
 }

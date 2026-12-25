@@ -230,10 +230,10 @@ impl BodyArchetype {
         // Fit shoulders before Plan::new computes sleeves, drape and sockets.
         let (breadth, depth, slouch, turn) = match wardrobe.posture {
             Posture::Neutral => (1.,1.,self.slouch,self.tilt),
-            Posture::BroadSlump => (1.13,0.96,-0.13,-0.055),
-            Posture::RigidUpright => (1.035,1.07,0.015,0.),
-            Posture::NervousLean => (0.945,1.02,-0.16,0.145),
-            Posture::HeavySlouch => (0.97,0.93,-0.245,-0.095),
+            Posture::BroadSlump => (1.17,0.96,-0.19,-0.075),
+            Posture::RigidUpright => (1.035,1.07,0.053,0.),
+            Posture::NervousLean => (0.945,1.02,-0.225,0.155),
+            Posture::HeavySlouch => (0.97,0.93,-0.328,-0.11),
         };
         PatientAppearance {
             seed: rng.0,
@@ -309,8 +309,8 @@ impl Plan {
         let torso = Part { center: PATIENT_TABLE_OFFSET + Vec3::Y * half.y, half };
         let mut h = vec3(0.135, 0.121, 0.122) * a.head_scale;
         let crown = match a.wardrobe.head_accessory {
-            HeadAccessory::Beanie => 2.62,
-            HeadAccessory::WorkCap => 2.40,
+            HeadAccessory::Beanie => 2.78,
+            HeadAccessory::WorkCap => 2.72,
             _ => 2.32,
         };
         h.x = h.x.min((super::layout::PAD_HALF.x + PATIENT_TABLE_OFFSET.x - half.x - a.neck_len) / crown);
@@ -611,6 +611,9 @@ pub(super) struct Breath {
 pub(super) struct BlinkController {
     room: super::Room3d,
     clock: Blink,
+    idle: patients::IdleSpec,
+    phase: f32,
+    rest: Quat,
     half: Vec3,
     eyes: [[Entity; 3]; 2],
 }
@@ -651,15 +654,35 @@ impl Blink {
     }
 }
 
+// Move only the face pivot. The surgical sockets, cover and reaction
+// translation are independent. Sample on the same clock as the monitors.
+fn head_rotation(head: &BlinkController, seconds: f32) -> Quat {
+    let motion = head.idle;
+    if motion.period_ms == 0 {return head.rest;}
+    let wave = std::f32::consts::TAU * seconds * 1000. / motion.period_ms as f32 + head.phase;
+    let (nod, tilt) = wave.sin_cos();
+    let scale = if head.room == super::Room3d::ClinicHub { 0.001 } else { 0.00042 };
+    head.rest * Quat::from_rotation_z(nod * scale * motion.nod_mrad as f32)
+        * Quat::from_rotation_y(tilt * scale * motion.tilt_mrad as f32)
+}
+
 pub(super) fn blink(
     time: Res<Time>,
     rig: Res<super::Rig>,
-    mut heads: Query<&mut BlinkController>,
+    mut heads: Query<(Entity,&mut BlinkController)>,
+    mut last: Local<Option<(super::Room3d,u32)>>,
     mut parts: Query<&mut Transform, With<Motion>>,
 ) {
-    for mut head in &mut heads {
+    let sample = Some((rig.room,super::displays::tick(&time)));
+    let refresh = *last != sample;
+    *last = sample;
+    for (entity,mut head) in &mut heads {
         if rig.room != head.room {
             continue;
+        }
+        if refresh && head.idle.period_ms != 0 && let Ok(mut pose) = parts.get_mut(entity) {
+            let rotation = head_rotation(&head,time.elapsed_secs());
+            if pose.rotation != rotation { pose.rotation = rotation; }
         }
         let closing = head.clock.step(time.delta_secs());
         let h = head.half;
@@ -802,7 +825,10 @@ fn face(m: &mut Model, parent: Entity, h: Vec3, a: &PatientAppearance, room: sup
             add(m.pupil.clone(), m.ink.clone(), vec3(-0.077, 1.126, z), vec3(0.142, 0.06, 0.151)),
         ]
     });
-    m.commands.entity(parent).insert(BlinkController { room, clock: Blink::new(a.seed), half: h, eyes });
+    m.commands.entity(parent).insert((Motion, BlinkController {
+        room, clock: Blink::new(a.seed), half: h, eyes, idle: a.wardrobe.idle,
+        rest: Quat::from_rotation_y(a.tilt), phase: (a.seed & 255) as f32 * 0.0245,
+    }));
     let signature = a.wardrobe.head_accessory;
     // Local -X is the crown and +Y points out of the face in both rigs.
     // Replace the hair mass under a hat. Glasses keep both shutters clear.
@@ -816,32 +842,34 @@ fn face(m: &mut Model, parent: Entity, h: Vec3, a: &PatientAppearance, room: sup
     let trim = m.accent.clone();
     match signature {
         HeadAccessory::WorkCap => {
-            m.form(slot, m.forms.hair.clone(), h * vec3(-0.88,0.04,0.), h * vec3(0.39,1.016,1.07), primary);
-            m.form(slot, m.forms.cuff.clone(), h * vec3(-0.57,0.04,0.), h * vec3(0.074,1.04,1.091), trim.clone());
-            m.piece(slot, h * vec3(-0.553,1.213,0.),h * vec3(0.095,0.88,1.65),trim,true,0.);
+            m.commands.entity(slot).insert(Transform::from_rotation(Quat::from_rotation_y(-0.115)));
+            m.form(slot, m.forms.hair.clone(), h * vec3(-0.997,0.07,0.), h * vec3(0.52,1.05,1.11), primary);
+            m.form(slot, m.forms.cuff.clone(), h * vec3(-0.59,0.04,0.), h * vec3(0.109,1.074,1.13), trim.clone());
+            m.piece(slot, h * vec3(-0.565,1.32,0.),h * vec3(0.14,1.06,1.83),trim,true,0.);
         }
         HeadAccessory::Beanie => {
-            m.form(slot, m.forms.joint.clone(), h * vec3(-1.04,0.055,0.),h * vec3(0.49,1.015,1.025),primary);
-            m.form(slot, m.forms.cuff.clone(), h * vec3(-0.65,0.05,0.),h * vec3(0.184,1.053,1.102),trim);
+            m.form(slot, m.forms.joint.clone(), h * vec3(-1.08,0.08,-0.08),h * vec3(0.56,1.062,1.11),primary);
+            m.form(slot, m.forms.cuff.clone(), h * vec3(-0.65,0.05,0.),h * vec3(0.205,1.094,1.15),trim);
             m.piece(slot,h * vec3(-0.657,1.107,0.32), h * vec3(0.228,0.046,0.215),m.ink.clone(),true,0.);
         }
         HeadAccessory::HeadBandage => {
-            m.form(slot,m.forms.cuff.clone(),h * vec3(-0.646,0.032,0.),h * vec3(0.175,1.054,1.055),m.linen.clone());
-            m.piece(slot,h * vec3(-0.67,1.096,-0.23),h * vec3(0.32,0.083,0.62),m.linen.clone(),true,-0.15);
-            m.piece(slot,h * vec3(-0.668,1.142,-0.23),h * vec3(0.116,0.031,0.31),trim,true,-0.15);
+            m.form(slot,m.forms.cuff.clone(),h * vec3(-0.69,0.032,0.),h * vec3(0.237,1.088,1.105),m.linen.clone());
+            m.piece(slot,h * vec3(-0.711,1.12,-0.36),h * vec3(0.435,0.148,0.84),m.linen.clone(),true,-0.22);
+            m.piece(slot,h * vec3(-0.71,1.20,-0.36),h * vec3(0.17,0.045,0.475),trim,true,-0.22);
+            m.piece(slot,h * vec3(-0.58,0.24,-1.03),h * vec3(0.45,0.52,0.32),m.linen.clone(),true,0.31);
         }
         HeadAccessory::ThickGlasses => {
             for side in [-1.,1.] {
-                let z = side*0.366;
+                let z = side*0.405;
                 for edge in [-1.,1.] {
-                    m.piece(slot,h * vec3(-0.08+edge*0.231,1.222,z), h * vec3(0.08,0.085,0.69),m.ink.clone(),true,0.);
-                    m.piece(slot,h * vec3(-0.08,1.222,z+edge*0.299), h * vec3(0.50,0.085,0.081),m.ink.clone(),true,0.);
+                    m.piece(slot,h * vec3(-0.08+edge*0.259,1.233,z), h * vec3(0.118,0.129,0.808),m.ink.clone(),false,0.);
+                    m.piece(slot,h * vec3(-0.08,1.233,z+edge*0.344), h * vec3(0.52,0.13,0.117),m.ink.clone(),false,0.);
                 }
                 // A short end piece and temple connect the frames to the ears.
                 m.piece(slot,h * vec3(-0.18,1.217,side*0.841),h * vec3(0.10,0.096,0.423),m.ink.clone(),true,0.);
                 m.piece(slot,h * vec3(-0.18,0.69,side*1.014),h * vec3(0.095,1.14,0.093),trim.clone(),true,0.);
             }
-            m.piece(slot,h * vec3(-0.12,1.222,0.),h * vec3(0.086,0.088,0.21),m.ink.clone(),true,0.);
+            m.piece(slot,h * vec3(-0.12,1.222,0.),h * vec3(0.112,0.124,0.21),m.ink.clone(),true,0.);
         }
         HeadAccessory::HighCollar | HeadAccessory::None => {}
     }
@@ -853,10 +881,10 @@ fn fit_collar(m:&mut Model, parent:Entity, a:&PatientAppearance, neck:Vec3, size
     if a.wardrobe.head_accessory != HeadAccessory::HighCollar { return; }
     m.form(parent,m.forms.cuff.clone(),neck,size,m.gown.clone());
     for side in [-1.,1.] {
-        m.piece(parent,neck+size*vec3(0.24,0.92,0.44*side),
-            size*vec3(2.12,0.29,0.71),m.gown.clone(),true,side*0.28);
+        m.piece(parent,neck+size*vec3(0.165,0.97,0.55*side),
+            size*vec3(2.45,0.42,0.83),m.gown.clone(),false,side*0.35);
     }
-    m.piece(parent,neck+size*vec3(0.65,1.024,0.),size*vec3(0.87,0.27,0.60),m.accent.clone(),true,0.);
+    m.piece(parent,neck+size*vec3(0.65,1.024,0.),size*vec3(0.95,0.36,0.66),m.accent.clone(),true,0.);
 }
 
 // The waiting chair has the same body profile as the table. Bend at the hip
@@ -1024,7 +1052,7 @@ pub(super) fn spawn_patient_rig(
     let head = m.joint(torso, plan.head.center - t.center, "HeadPivot");
     m.commands
         .entity(head)
-        .insert((Motion, Reaction { room, rest: plan.head.center - t.center, weight: 1. }));
+        .insert(Reaction { room, rest: plan.head.center - t.center, weight: 1. });
     m.commands.entity(head).insert(
         Transform::from_translation(plan.head.center - t.center).with_rotation(Quat::from_rotation_y(a.tilt)),
     );

@@ -25,10 +25,19 @@ pub(super) enum HeadAccessory {
 // these two public-facing specs. Never pass a hidden visitor role to the rig.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CharacterAppearanceSpec {
+    pub idle: IdleSpec,
     pub posture: Posture,
     pub head_accessory: HeadAccessory,
     pub primary_color: u32,
     pub accent_color: u32,
+}
+
+// Milliseconds and milliradians. Zero period holds the rest pose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct IdleSpec {
+    pub period_ms: u16,
+    pub nod_mrad: i16,
+    pub tilt_mrad: i16,
 }
 
 #[derive(Debug)]
@@ -123,6 +132,11 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
         id: "dockhand",
         display_role_debug: "NIGHT DOCKHAND",
         appearance: CharacterAppearanceSpec {
+            idle: IdleSpec {
+                period_ms: 1820,
+                nod_mrad: 49,
+                tilt_mrad: 22,
+            },
             posture: BroadSlump,
             head_accessory: WorkCap,
             primary_color: 0x465964,
@@ -130,16 +144,16 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
         },
         dialogue: CharacterDialogueSpec {
             intake_lines: [
-                "Caught a pallet hook at the docks.",
-                "Twenty minutes till shift. Just wrap it.",
+                "A forklift failed its eye test.",
+                "Wrap me quick. I'm training it at six.",
             ],
             complication_barks: ComplicationBarks {
-                vessel: "That's the good shirt. Get a clamp.",
-                messy: "You're cutting this like shrink wrap.",
+                vessel: "That's my only hi-vis shirt!",
+                messy: "You need a spotter for that turn.",
             },
-            report_reaction_clean: "NEAT WORK. I CAN STILL CLOCK IN.",
-            report_reaction_shortcut: "THE REST CAN WAIT TILL MY BREAK.",
-            report_reaction_complication: "THERE GOES MY ATTENDANCE BONUS.",
+            report_reaction_clean: "BEAUTIFUL. NOW I'M LATE.",
+            report_reaction_shortcut: "CLOCKED IN WITH A MINUTE TO SPARE.",
+            report_reaction_complication: "GOOD NEWS. I QUALIFY FOR A BREAK.",
         },
         behavior: CharacterBehaviorSpec {
             shortcut_suspicion: 0,
@@ -152,6 +166,11 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
         id: "fixer_suit",
         display_role_debug: "FIXER",
         appearance: CharacterAppearanceSpec {
+            idle: IdleSpec {
+                period_ms: 0,
+                nod_mrad: 0,
+                tilt_mrad: 0,
+            },
             posture: RigidUpright,
             head_accessory: HighCollar,
             primary_color: 0x343b3e,
@@ -159,16 +178,16 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
         },
         dialogue: CharacterDialogueSpec {
             intake_lines: [
-                "A door caught me. Leave the name blank.",
-                "Cash. Quick seal. Lose the carbon copy.",
+                "The paper shredder knows too much.",
+                "No names. Cash. Two stitches. I'm gone.",
             ],
             complication_barks: ComplicationBarks {
-                vessel: "Keep your voice down. And stop that leak.",
-                messy: "One discreet line was the arrangement.",
+                vessel: "Even the mop will need hush money.",
+                messy: "That's starting to look like a signature.",
             },
-            report_reaction_clean: "GOOD. NOW SHRED THE DUPLICATE.",
-            report_reaction_shortcut: "QUICK AND QUIET. WE NEVER MET.",
-            report_reaction_complication: "THE RECEPTIONIST HEARD THAT.",
+            report_reaction_clean: "A PERFECT SEAM. NOW EAT THE RECEIPT.",
+            report_reaction_shortcut: "FAST. DISCREET. WHO ARE YOU AGAIN?",
+            report_reaction_complication: "I'M ADDING THE MOP TO THE PAYROLL.",
         },
         behavior: CharacterBehaviorSpec {
             shortcut_suspicion: 0,
@@ -181,6 +200,11 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
         id: "connected_local",
         display_role_debug: "COUNTY COUSIN",
         appearance: CharacterAppearanceSpec {
+            idle: IdleSpec {
+                period_ms: 4170,
+                nod_mrad: 105,
+                tilt_mrad: 32,
+            },
             posture: HeavySlouch,
             head_accessory: Beanie,
             primary_color: 0x69705a,
@@ -188,16 +212,16 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
         },
         dialogue: CharacterDialogueSpec {
             intake_lines: [
-                "Kitchen slip. My cousin knows this place.",
-                "She does inspections for County Health.",
+                "I opened a can with another can.",
+                "My cousin audits clinics for County.",
             ],
             complication_barks: ComplicationBarks {
-                vessel: "Oh. My cousin has a form for that.",
-                messy: "She's always asking about straight cuts.",
+                vessel: "Hang on. She has a form for fountains.",
+                messy: "Ooh. She circles those in red.",
             },
-            report_reaction_clean: "I'LL TELL MY COUSIN YOU DO GOOD WORK.",
-            report_reaction_shortcut: "DOES COUNTY KNOW ABOUT THOSE GAPS?",
-            report_reaction_complication: "SHE'LL WANT THE DATE AND ROOM NUMBER.",
+            report_reaction_clean: "MY COUSIN SAYS YOU CAN USE HER AS A REFERENCE.",
+            report_reaction_shortcut: "SHE'S ASKING IF YOU RAN OUT OF STRING.",
+            report_reaction_complication: "SHE'S TYPING. SHE'S STILL TYPING.",
         },
         behavior: CharacterBehaviorSpec {
             shortcut_suspicion: 2,
@@ -210,6 +234,11 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
         id: "litigious_vip",
         display_role_debug: "LITIGIOUS VIP",
         appearance: CharacterAppearanceSpec {
+            idle: IdleSpec {
+                period_ms: 2850,
+                nod_mrad: 0,
+                tilt_mrad: 12,
+            },
             posture: RigidUpright,
             head_accessory: ThickGlasses,
             primary_color: 0xb8b5a5,
@@ -217,16 +246,16 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
         },
         dialogue: CharacterDialogueSpec {
             intake_lines: [
-                "I slipped. The photos are time-stamped.",
-                "Every stitch by the book, Doctor.",
+                "I tripped over a wet floor sign.",
+                "I'm filming. Every stitch, please.",
             ],
             complication_barks: ComplicationBarks {
-                vessel: "Recording the time of the bleed.",
-                messy: "I'm adding that detour to the file.",
+                vessel: "Exhibit B is getting on Exhibit A.",
+                messy: "My lawyer just unmuted.",
             },
-            report_reaction_clean: "I'VE DELETED THE DRAFT COMPLAINT.",
-            report_reaction_shortcut: "I COUNTED. SO WILL MY LAWYER.",
-            report_reaction_complication: "KEEP THE ORIGINALS FOR DISCLOSURE.",
+            report_reaction_clean: "I REGRET TO INFORM YOU I AM SATISFIED.",
+            report_reaction_shortcut: "I COUNTED. SO DID THE COURT REPORTER.",
+            report_reaction_complication: "MY LAWYER HAS CANCELLED HIS HOLIDAY.",
         },
         behavior: CharacterBehaviorSpec {
             shortcut_suspicion: 2,
@@ -239,6 +268,11 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
         id: "cheapskate_cab",
         display_role_debug: "CAB DRIVER",
         appearance: CharacterAppearanceSpec {
+            idle: IdleSpec {
+                period_ms: 365,
+                nod_mrad: 12,
+                tilt_mrad: 35,
+            },
             posture: NervousLean,
             head_accessory: HeadBandage,
             primary_color: 0x957641,
@@ -246,16 +280,16 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
         },
         dialogue: CharacterDialogueSpec {
             intake_lines: [
-                "Bent fare meter. I tried fixing it.",
+                "The cab meter bit me. Still running.",
                 "Easy on the thread. I'm paying cash.",
             ],
             complication_barks: ComplicationBarks {
-                vessel: "You started that leak. It's on you.",
-                messy: "That extra mileage better be free.",
+                vessel: "I don't pay for leaks you install.",
+                messy: "Scenic route? On my tab?",
             },
             report_reaction_clean: "DID I BUY THE WHOLE SPOOL?",
-            report_reaction_shortcut: "THAT'S THE SHORT ROUTE. THANKS.",
-            report_reaction_complication: "KNOCK OFF THE WAITING TIME.",
+            report_reaction_shortcut: "STRAIGHT THERE. NO DETOURS. FIVE STARS.",
+            report_reaction_complication: "THAT'S COMING OFF YOUR TIP.",
         },
         behavior: CharacterBehaviorSpec {
             shortcut_suspicion: 0,
@@ -268,6 +302,11 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
         id: "med_student",
         display_role_debug: "MED STUDENT",
         appearance: CharacterAppearanceSpec {
+            idle: IdleSpec {
+                period_ms: 515,
+                nod_mrad: 32,
+                tilt_mrad: 14,
+            },
             posture: HeavySlouch,
             head_accessory: ThickGlasses,
             primary_color: 0x365958,
@@ -275,16 +314,16 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
         },
         dialogue: CharacterDialogueSpec {
             intake_lines: [
-                "Forty hours awake. Walked into a cart.",
-                "Hang on. Why are there two scalpels?",
+                "Fell asleep in a revolving door.",
+                "Forty hours up. I still count stitches.",
             ],
             complication_barks: ComplicationBarks {
-                vessel: "That's pulsatile. Oh. That's mine.",
-                messy: "That wasn't in the demonstration.",
+                vessel: "I know that pulse. It's mine.",
+                messy: "Is that on the exam? Please say no.",
             },
-            report_reaction_clean: "CAN I BORROW YOUR NOTES?",
-            report_reaction_shortcut: "I'M FAIRLY SURE YOU MISSED A FEW.",
-            report_reaction_complication: "WELL, I'M AWAKE NOW.",
+            report_reaction_clean: "CAN I SHADOW YOU FROM DOWN HERE?",
+            report_reaction_shortcut: "ARE THE OTHER STITCHES HOMEWORK?",
+            report_reaction_complication: "FIRST TIME I'VE BEEN MY OWN CASE STUDY.",
         },
         behavior: CharacterBehaviorSpec {
             shortcut_suspicion: 1,
@@ -294,3 +333,34 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
         },
     },
 ];
+
+#[test]
+fn scripts_fit_the_native_strips_and_every_head_has_its_own_rhythm() {
+    assert_eq!(PATIENTS.len(), 6);
+    for (i, p) in PATIENTS.iter().enumerate() {
+        let d = &p.dialogue;
+        let idle = p.appearance.idle;
+        for previous in &PATIENTS[..i] {
+            assert_ne!(idle, previous.appearance.idle);
+            assert_ne!(d.intake_lines, previous.dialogue.intake_lines);
+        }
+        assert_eq!(
+            idle.period_ms == 0,
+            idle.nod_mrad == 0 && idle.tilt_mrad == 0
+        );
+        for line in d.intake_lines {
+            assert!(!line.is_empty() && line.len() <= 40, "{line}");
+        }
+        for line in [d.complication_barks.vessel, d.complication_barks.messy] {
+            assert!(!line.is_empty() && line.len() <= 46, "{line}");
+        }
+        let reactions = [
+            d.report_reaction_clean,
+            d.report_reaction_shortcut,
+            d.report_reaction_complication,
+        ];
+        for (i, line) in reactions.iter().enumerate() {
+            assert!(!line.is_empty() && !reactions[..i].contains(line));
+        }
+    }
+}

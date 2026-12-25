@@ -686,6 +686,15 @@ impl Canvas<'_> {
                 else if s.selected.is_some() {"SELECT OPPOSITE EDGE"} else {"CLICK OR DRAG A TO B"};
             self.label(action,168,10);
             if p.towel_prompt() {self.button(AUX,if p.loss.soak>=100. {"SWAP SURGICAL TOWEL"} else {"USE SURGICAL TOWEL"},true);}
+            else if s.armed {
+                let price = p.summary.modifiers.thread_price();
+                if s.can_finish() && !s.complete() {
+                    let difference = (s.site.profile.pairs - s.count()) as i32 * price - super::chart::EARLY_CLOSE_DEDUCTION;
+                    self.label(caption(&mut buf,format_args!("NOW ${difference:+} VS FULL")),168,29);
+                } else {
+                    self.label(caption(&mut buf,format_args!("THREAD ${price} PER PAIR")),168,29);
+                }
+            }
             if s.armed {
                 let (done, required) = (s.count(),s.site.profile.pairs);
                 if s.complete() {
@@ -707,7 +716,7 @@ impl Canvas<'_> {
                 self.button(PRIMARY,"CLEAN RETURN",false);
                 if work.can_stash(id) {
                     use super::chart::DRAWER_SAVING;
-                    self.button(AUX,caption(&mut buf,format_args!("DRAWER +{DRAWER_SAVING}€  RISK")),true);
+                    self.button(AUX,caption(&mut buf,format_args!("DRAWER +${DRAWER_SAVING}  RISK")),true);
                 } else {
                     self.ink_label("CLEANING INCLUDED",168,29,PALE);
                 }
@@ -823,24 +832,24 @@ impl Canvas<'_> {
         self.rect(16,140,328,1,DIM);
         let pairs = bill.shortcuts.closure.map_or_else(|| "-".into(),
             |x| format!("{}/{}",x.pairs_done,x.pairs_required));
-        for (x,name,value) in [(60,"NET PAY",format!("{:+} €",bill.net()-r.purchases)),
+        for (x,name,value) in [(60,"NET PAY",format!("${:+}",bill.net()-r.purchases)),
             (180,"SEAL",pairs),(300,"REPUTATION",format!("{reputation:+}"))] {
             self.ink_label(name,x,152,PALE);
             self.ink_label(&value,x,168,CHALK);
         }
+        let lines = bill.lines;
+        let mut line = [0;48];
+        let tools = bill.supplies - lines.sutures + r.purchases;
+        self.ink_label(caption(&mut line,format_args!("TOOLS -${tools}     SUTURES {} PAIRS -${}",
+            lines.suture_pairs,lines.sutures)),180,201,CHALK);
         if !c.placebo() {
-            let notes=bill.shortcuts;
-            let lines = bill.lines;
-            let mut line = [0;48];
-            if lines.trauma > 0 || lines.mistakes > 0 {
-                self.ink_label(caption(&mut line,format_args!("{} SLIPS   SCENIC ROUTE -{}   BLADE -${}",
-                    lines.mistakes, lines.trauma, lines.fees)),180,201,HOT);
-            } else if notes.dirty_count()>0 || notes.office_prep || lines.fees>0 {
-                let prep=if notes.office_prep {"OFFICE PREP   "} else {""};
-                self.ink_label(caption(&mut line,format_args!("{prep}BLADE -${}   UNWASHED {}",lines.fees,notes.dirty_count())),180,201,PALE);
+            if lines.trauma>0 || lines.mistakes>0 {
+                self.ink_label(caption(&mut line, format_args!("{} SLIPS   TRAUMA -${}   BLADE -${}",
+                    lines.mistakes,lines.trauma,lines.fees)),180,186,HOT);
+            } else {
+                self.ink_label(caption(&mut line, format_args!("{} MISTAKES   PEAK LOSS {}%   BLADE -${}",
+                    p.errors,p.loss.peak.round(),lines.fees)),180,186,PALE);
             }
-            self.label(&format!("{} MISTAKES    {} S DELAY    PEAK LOSS {}%    {}",
-                p.errors,p.delay as i32,p.loss.peak.round(),if p.flagged { "LATE RETURN" } else { "TOOLS IN" }),180,186);
         }
         let reaction = if c.placebo() { "NO PROCEDURE RECORDED" }
             else { r.character.dialogue.report(&p.summary) };

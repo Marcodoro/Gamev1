@@ -39,6 +39,7 @@ fn pristine(p: &ProcedurePlan) {
     assert_eq!(p.summary.shortcuts, chart::Shortcuts::default());
     assert_eq!(p.summary.cut.travel, 0.);
     assert!(p.summary.used.is_empty());
+    assert_eq!(p.summary.suture_pairs, 0);
     assert_eq!(p.closure.count(), 0);
     assert!(!p.dressing && !p.closure.armed && p.incision.progress == 0.);
 }
@@ -177,7 +178,11 @@ fn each_character_settles_one_base_fee_and_one_signed_response() {
                 "{name}"
             );
             assert_eq!(c.cash, before.cash + bill.net());
-            assert_eq!(c.heat, (start + delta).max(0), "{name}/{pairs}");
+            assert_eq!(
+                c.heat,
+                (start + delta).clamp(0, crate::economy::SHUTDOWN_SUSPICION_LIMIT),
+                "{name}/{pairs}"
+            );
             assert_eq!(c.daily.daily_suspicion_delta, c.heat - start);
             assert_eq!(c.daily.daily_cash_delta, bill.net());
             let posted = c.clone();
@@ -621,6 +626,7 @@ fn partial_seal_and_patch_are_scored_together_and_reset_on_retirement() {
         risk: 0,
         complaint: false,
     };
+    assert_eq!(p.summary.suture_pairs, 3, "one repair plus two Seal pairs");
     let scored = score_procedure(quote, &p.summary);
     assert_eq!(
         scored.payout,
@@ -629,7 +635,7 @@ fn partial_seal_and_patch_are_scored_together_and_reset_on_retirement() {
     assert_eq!(
         (scored.supplies, scored.risk),
         (
-            PRECISION.use_cost,
+            PRECISION.use_cost + 3 * crate::economy::SUTURE_COST_PER_PAIR,
             3 + PATCH_SUSPICION + (scored.lines.trauma + TRAUMA_PER_RISK - 1) / TRAUMA_PER_RISK
         )
     );
@@ -674,5 +680,202 @@ fn hub_return_preserves_the_chart_and_new_sessions_drop_the_whole_attempt() {
             assert_eq!(hub.cash, balance);
         }
         pristine(&work.case.plan);
+    }
+}
+
+#[test]
+fn seal_profit_includes_real_thread_on_every_active_case_even_after_discount() {
+    use crate::economy::{SUTURE_COST_PER_PAIR, UPGRADES};
+    let (game, work, _) = clinic();
+    for discounted in [false, true] {
+        let mut opening = work.career(&game).clone();
+        if discounted {
+            opening.cash = 1000;
+            opening.cases = PATIENTS_PER_DAY as i32;
+            opening.close_clinic_day();
+            assert!(
+                opening.buy_upgrade(UPGRADES.iter().find(|u| u.id == "bulk_sutures").unwrap().id)
+            );
+            opening.next_day();
+            opening.assigned = true;
+        }
+        let unit = if discounted { 5 } else { SUTURE_COST_PER_PAIR };
+        assert!(3 * unit > chart::EARLY_CLOSE_DEDUCTION);
+        for def in cases::REGISTRY.iter().filter(|d| {
+            d.steps
+                .iter()
+                .any(|s| s.kind == super::super::procedure::Action::Seal)
+        }) {
+            for person in patients::PATIENTS {
+                let net = [2, 5].map(|count| {
+                    let mut case = cases::Case::from_def(81, def, def.site().regions[0]);
+                    case.record.character = person;
+                    case.exam.zone = case.zone();
+                    case.exam.located = true;
+                    case.submit();
+                    let p = &mut case.plan;
+                    while !p.suturing() {
+                        assert!(!p.done());
+                        p.finish();
+                    }
+                    for pair in 0..count {
+                        p.sew_pair(pair);
+                    }
+                    p.finish_seal().unwrap();
+                    while !p.done() {
+                        p.finish();
+                    }
+                    assert_eq!(p.summary.suture_pairs, count as u32);
+                    let mut c = opening.clone();
+                    let fees = case.fees(&game, &c);
+                    assert_eq!(fees.base, def.base_payout + c.rank_pay());
+                    assert!(resolve_procedure_outcome(&mut case, &mut c, fees));
+                    let bill = case.record.receipt.unwrap();
+                    assert_eq!(bill.lines.sutures, count as i32 * unit);
+                    assert_eq!(c.survival.ledger.sutures, bill.lines.sutures);
+                    assert_eq!(c.survival.ledger.tools, case.record.decisions.path.cost());
+                    assert_eq!(c.daily.daily_cash_delta, bill.net());
+                    let once = c.clone();
+                    assert!(!resolve_procedure_outcome(&mut case, &mut c, fees));
+                    assert_eq!(once, c);
+                    c.cash - opening.cash
+                });
+                assert_eq!(net[0] - net[1], 3 * unit - chart::EARLY_CLOSE_DEDUCTION);
+            }
+        }
+    }
+}
+
+#[test]
+fn shutdown_stops_admissions_and_new_game_replaces_the_whole_run() {
+    use crate::economy::{SHUTDOWN_SUSPICION_LIMIT, Shutdown, UPGRADES};
+    let (mut game, mut work, mut hub) = clinic();
+    work.new_clinic(&mut game);
+    assert!(work.preview.is_none() && !game.c.needs_refill());
+    game.c.cases = PATIENTS_PER_DAY as i32;
+    game.c.cash = 1000;
+    game.c.close_clinic_day();
+    hub.arrive(&mut work, &mut game);
+    assert!(hub.buy(UPGRADES[0].id, &mut work, &mut game));
+    assert!(!hub.buy(UPGRADES[0].id, &mut work, &mut game));
+    assert_eq!(game.checkpoint.as_ref(), Some(&game.c));
+    hub.start_day(&mut work, &mut game);
+    assert_eq!(game.c.survival.owned_upgrades.count(), 1);
+    assert_eq!(game.c.survival.ledger, Default::default());
+    game.c.survival.arrears = 18;
+    game.c.survival.rent_overdue_warnings = 1;
+    game.c.heat = SHUTDOWN_SUSPICION_LIMIT - 1;
+    hub.visit(Target::Next, &mut work);
+    work.case.exam.decisions.path = chart::Path::Cheap;
+    work.case.exam.zone = work.case.zone();
+    work.case.submit();
+    while !work.case.done() {
+        work.case.plan.finish();
+    }
+    hub.settle(&mut work, &mut game);
+    assert_eq!(hub.day.survival.shutdown, Some(Shutdown::LicenseRevoked));
+    assert!(hub.visit(Target::Next, &mut work).is_none());
+    assert_eq!(game.c.cases, 1);
+    assert_eq!(game.checkpoint.as_ref(), Some(&game.c));
+    hub.start_day(&mut work, &mut game);
+    assert_eq!(
+        (game.c.day, game.c.cases, game.c.heat, game.c.cash),
+        (1, 0, 0, crate::career::Career::new(false).cash)
+    );
+    assert_eq!(game.c.daily, Default::default());
+    assert_eq!(
+        game.c.survival,
+        crate::economy::Survival {
+            active: true,
+            ..default()
+        }
+    );
+    assert_eq!(game.checkpoint.as_ref(), Some(&game.c));
+    assert!(hub.active_patient.is_none() && hub.queue.iter().all(Option::is_some));
+    pristine(&work.case.plan);
+}
+
+#[test]
+fn physical_kit_and_lamp_reduce_loss_and_trauma_without_guiding_the_blade() {
+    let (mut game, mut work, mut hub) = access_case();
+    let mut run = |upgraded: bool| {
+        work.case.restart_operation();
+        while !work.case.plan.cutting() {
+            assert!(!work.case.done());
+            work.case.plan.finish();
+        }
+        let p = &mut work.case.plan;
+        if upgraded {
+            let c = &mut game.c;
+            c.begin_survival();
+            c.cash = 1000;
+            c.cases = PATIENTS_PER_DAY as i32;
+            c.close_clinic_day();
+            assert!(c.buy_upgrade("coagulant_tray") && c.buy_upgrade("precision_lamp"));
+            p.summary.modifiers = c.survival.owned_upgrades.modifiers();
+        }
+        p.choose_blade(CHEAP.tool);
+        let h = p.spec.anatomy.half.x;
+        let z = p.spec.anatomy.hazards[0].center.z;
+        trace(&mut hub, p, 0., h);
+        trace(&mut hub, p, z, h);
+        assert!(p.interrupted());
+        let loss = p.loss.value;
+        p.tick(0.1, None, 0, &mut Vec::new());
+        (
+            p.summary.cut.trauma,
+            p.summary.cut.travel,
+            p.loss.value - loss,
+        )
+    };
+    let normal = run(false);
+    let kit = run(true);
+    assert!(normal.0 > 0. && normal.2 > 0.);
+    assert_eq!(normal.1, kit.1);
+    assert!((kit.0 - normal.0 * 0.75).abs() < 0.001);
+    assert!((kit.2 - normal.2 * 0.65).abs() < 0.001);
+}
+
+#[test]
+fn shredder_offsets_one_incident_point_without_erasing_other_fees_or_clean_cooling() {
+    let (game, work, _) = clinic();
+    let mut wallet = work.career(&game).clone();
+    wallet.cash = 500;
+    wallet.cases = PATIENTS_PER_DAY as i32;
+    wallet.close_clinic_day();
+    assert!(wallet.buy_upgrade("shredder_retainer"));
+    wallet.next_day();
+    wallet.assigned = true;
+    wallet.heat = 3;
+    let profile = patients::PATIENTS
+        .iter()
+        .find(|p| p.id == "connected_local")
+        .unwrap();
+    let def = cases::REGISTRY
+        .iter()
+        .find(|d| d.visibility == cases::CaseVisibility::Surface)
+        .unwrap();
+    for (count, messy, expected) in [(2, false, 1), (2, true, 2), (5, true, 0), (5, false, -1)] {
+        let mut c = wallet.clone();
+        let mut case = cases::Case::from_def(91, def, def.site().regions[0]);
+        case.record.character = profile;
+        case.exam.zone = case.zone();
+        case.submit();
+        let p = &mut case.plan;
+        while !p.suturing() {
+            assert!(!p.done());
+            p.finish();
+        }
+        for pair in 0..count {
+            p.sew_pair(pair);
+        }
+        p.finish_seal().unwrap();
+        p.summary.cut.mistakes = u16::from(messy);
+        while !p.done() {
+            p.finish();
+        }
+        let fees = case.fees(&game, &c);
+        assert!(resolve_procedure_outcome(&mut case, &mut c, fees));
+        assert_eq!(c.heat - wallet.heat, expected);
     }
 }

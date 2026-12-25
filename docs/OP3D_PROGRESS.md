@@ -1,4 +1,4 @@
-# Minor Complications · Stage 2A · Minor_Complicationsv0.9.11.0 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
+# Minor Complications · Stage 2B · Minor_Complicationsv0.9.11.1 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
 
 See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVED_TOOLS.md).
 
@@ -15,7 +15,7 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - Hold the tool on the top strip and drag it to the site, or pick one from the prep table and hold T to transfer.
 - The left handle exposes the cheap drawer. Q/E turn, T carries back. Esc or OVERVIEW returns to Overview in OP. Debug N rerolls.
 - SCROLL and Z keep anchored zoom. The default 360P canvas follows the full window aspect. Shift+F9 toggles native and 360P with dev tools enabled. Settings also offers 270P. FPS / ms is on by default in debug and release.
-- Keep UNLIMITED_CASH enabled in both builds until explicitly disabled by the user. €99,999 refills without replacing saved cash.
+- UNLIMITED_CASH remains enabled for legacy desk testing. The 3D clinic uses saved funds in both builds. A fresh clinic starts with $165. Continue converts older heat to the ten-point scale once, capped at nine. Already settled days stay paid. An incompatible desk checkpoint stays protected by an in-memory preview.
 
 ## Active case and equipment
 
@@ -28,6 +28,16 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - cases.rs REGISTRY draws eligible nonempty templates by tier (55 / 30 / 15), then by weight. Age is rolled first.
 - Heat and shoulder rows have zero weight and no template until complete kits return. Scheduled cases can use min_age Some(60).
 - Rerolls reject the last case, zone and size combination. Object shape, angle, seating, budget and extra fragment vary by seed.
+
+## Stage 2B · Survival economy
+
+- Case bases are $85 surface, $100 external and $118 or $142 internal, plus rank before the character multiplier. The clipboard estimates a full Seal before optional blade fees or mistakes. A signed report deducts kit, blade, purchases and actual thread. A vessel repair adds thread without advancing Seal.
+- Each connected pair costs $7. At 2/5, omitting three pairs saves $21 less the $12 payout deduction, leaving $9 more. With the contract, three saved pairs are worth $15 and the advantage is $3. Read the patient's priorities before deciding.
+- Rent starts at $86 and rises $6 per day. Three neutral $85/$100/$118 jobs with $24 kits, 15 pairs and one $35 blade leave $91 before rent. This is a tuning example before bonuses, deductions and extra purchases.
+- Heat runs from 0 to 10. A spotless full closure can cool it. At 6–9, the third signed case triggers a $40 fine and removes two heat before rent. At 10 the license is revoked immediately. A short rent payment uses available cash and carries the unpaid amount forward. A second consecutive shortfall forecloses. Paying the full bill clears Final Notice.
+- After TOTALS, buy permanent upgrades before START DAY. Bulk Thread Contract costs $60 and reduces pairs to $5. Emergency Coagulant Kit costs $75 and slows vessel loss by 35% with the same repair window. Salvaged Surgical Lamp costs $95 and reduces off-line trauma by 25%. Quiet Paperwork Shredder costs $145 and removes at most one shortcut or incident heat per invoice.
+- NEW GAME after shutdown starts a fresh clinic. F9 practice stays separate. +$500 TEST CASH funds practice. +$500 CLINIC, CLEAR SUSPICION / REVIVE and RESET OVERDUE explicitly edit the live clinic. Test grants are excluded from earned revenue.
+- Six revised intake excuses, emergency barks and report callbacks follow the [patient design bible](PATIENT_DESIGN_BIBLE.md). Watch for the crooked work cap, squared frames and asymmetrical head wrap. Motion stays on the head pivot.
 
 ## Stage 2A · Patient characters
 
@@ -45,15 +55,15 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 
 - F9 opens the test panel in both builds. Choose a registry row or JUMP TO OP for the current case. Authored cases start after prep. The two inactive rows offer PREP ONLY. Use +$500 TEST CASH to fund the isolated test balance. RESET STATE starts the selected test over at $0. Back from practice restores the parked session. Set `DEV_TEST_TOOLS_ENABLED` to false before distribution.
 - BLOOD AMOUNT runs from 0.10 to 4.00, default 1.00. Drag for live visual feedback and release to log once. It leaves loss, scoring and the repair timer unchanged.
-- `CaseAnatomySpec` supplies the X-ray and physical site. A `SurgicalHazardSpec` contact suspends the current case step via `ComplicationInterrupt`. `ToolSpec` controls rusty and clean models, cost and reach. `ProcedureSummary` tracks the attempt until `resolve_procedure_outcome` grades it. Off-line cuts, extra travel and reversals can cost up to 12 in trauma deductions and 4 suspicion.
+- `CaseAnatomySpec` supplies the X-ray and physical site. A `SurgicalHazardSpec` contact suspends the current case step via `ComplicationInterrupt`. `ToolSpec` controls rusty and clean models, cost and reach. `ProcedureSummary` tracks the attempt until `resolve_procedure_outcome` grades it. Off-line cuts, extra travel and reversals can cost up to 12 in trauma deductions and 3 suspicion.
 
 ## OP shortcuts
 
-- Access uses your blade choice independently of the signed kit. RUSTY costs $0 and has a faster, wider, deeper cut. PROPER reserves $35 on first cutting contact. Lifting, marking and switching are free. The signed invoice includes the fee once. The existing unlimited build balance remains enabled.
-- On internal sites, sweeping across the thin vessel trace can nick the conduit. A fast slash adds reach even with PROPER. TAKE SUTURE and drag between matching eyes within 60 seconds. Resume the unfinished cut. The default repair needs one pair and costs 6 payout and 1 suspicion. A timeout ends the case with zero payout, a complaint and 8 extra suspicion.
+- Access uses your blade choice independently of the signed kit. RUSTY costs $0 and has a faster, wider, deeper cut. PROPER reserves $35 on first cutting contact. Lifting, marking and switching are free. The signed invoice includes the fee once.
+- On internal sites, sweeping across the thin vessel trace can nick the conduit. A fast slash adds reach even with PROPER. TAKE SUTURE and drag between matching eyes within 60 seconds. Resume the unfinished cut. The default repair needs one pair and costs 6 payout and 1 suspicion. A timeout ends the case with zero payout, a complaint and 4 extra suspicion.
 - Seal counts only its own stitches. FINISH (2/5) [RISK] keeps the two real bridges and leaves the other eyes open through dressing and report. This costs 12 payout. The patient determines the standard shortcut suspicion, from zero to two. The report shows “2/5 pairs — optimistic”. A full set finishes automatically without the shortcut penalty.
 - The budget kit retains its existing prep risk. Blade wear and loss follow actual cutting contact.
-- At tool count choose CLEAN RETURN (included in the quoted kit) or DRAWER on a used tool (+€1 saved, +1 suspicion per occupied bay). For a manual return, hold the tool, press T and release over the open drawer. Unwashed instruments settle in the drawer and block their bay for the rest of the case.
+- At tool count choose CLEAN RETURN (included in the quoted kit) or DRAWER on a used tool (+$1 saved, +1 suspicion per occupied bay). For a manual return, hold the tool, press T and release over the open drawer. Unwashed instruments settle in the drawer and block their bay for the rest of the case.
 - The surgical drape settles over the faceted patient profiles with gravity, tension and bending constraints at admission. Its binding remains pinned to the work site.
 
 ## Stage 5D.2
@@ -106,7 +116,7 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - Set lift travel, SPEED and PICK_PAD there. Future drivers can feed the same Covered / Lifted(t) / Removed states.
 - CaseDef selects ExternalVisible, InternalHidden or Surface plus a SiteProfile. The patient socket supplies region, pivot, local normal and yaw. SiteAnchor places the seat in that frame. Sleeve panels stay separate from LiftDriver and the normalized shirt travel.
 - CaseRecord.unnecessary_scans stores method bits. Matching images locate the site without changing exterior visibility.
-- Visible findings need no film. Redundant imaging adds €12 and 6 suspicion once per method on the signed invoice.
+- Visible findings need no film. Redundant imaging adds $12 and 1 suspicion once per method on the signed invoice.
 - In Stage 5B.2 lighting.rs set the OP key to 42,500 and CLOTH at #C6C4BA. Each room uses one shadow key.
 - rhythm.rs samples a 384-point ring at 84 Hz. Seeded intervals, respiration, signal noise and shape vary by beat.
 - BPM averages three intervals. Its trend, pressure drift and oxygen flicker share the same beat clock.

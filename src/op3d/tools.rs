@@ -356,6 +356,10 @@ impl Tool {
         }
         c.spend(self.cost);
         c.stock.spent += self.cost;
+        if c.survival.active {
+            c.survival.ledger.tools += self.cost;
+            c.daily.daily_cash_delta -= self.cost;
+        }
         Ok(slot)
     }
 }

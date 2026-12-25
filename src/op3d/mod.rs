@@ -58,17 +58,15 @@ pub struct OpRoomPlugin;
 // Both build profiles use the same gate. Disable before distribution.
 pub const DEV_TEST_TOOLS_ENABLED: bool = true;
 
-// Keep the refill active in debug and release until the user requests otherwise.
+// Legacy desk testing keeps build funding. Survival careers and 3D clinic
+// previews always use a finite wallet. F9 has its own explicit test balance.
 const UNLIMITED_CASH: bool = true;
 
-fn fund_build(mut clinic: ResMut<Clinic>, mut work: ResMut<Workspace>) {
+fn fund_build(mut clinic: ResMut<Clinic>) {
     if !UNLIMITED_CASH { return; }
     if clinic.game.c.needs_refill() { clinic.game.c.refill_cash(); }
     if clinic.game.checkpoint.as_ref().is_some_and(Career::needs_refill) {
         clinic.game.checkpoint.as_mut().unwrap().refill_cash();
-    }
-    if work.preview.as_ref().is_some_and(Career::needs_refill) {
-        work.preview.as_mut().unwrap().refill_cash();
     }
 }
 
@@ -347,11 +345,13 @@ fn switch(
         work.enter(&clinic.game);
     } else if !window.focused {
         return;
-    } else if mode.playing() && hub.day_complete() && work.test_cash.is_none() {
+    } else if mode.playing() && work.test_cash.is_none()
+        && (hub.day_complete() || work.career(&clinic.game).survival.shutdown.is_some()) {
         if rig.room != Room3d::ClinicHub {
             // Posting the last receipt makes its report visible. Leave it on
             // screen until the player acknowledges it, even in close-up.
-            if work.case.record.receipt.is_some() && work.case.active(rig.room) && !back && !escape {
+            if work.career(&clinic.game).survival.shutdown.is_none()
+                && work.case.record.receipt.is_some() && work.case.active(rig.room) && !back && !escape {
                 return;
             }
             work.leave_room(rig.room);
@@ -360,10 +360,13 @@ fn switch(
             rooms.show(&mut commands,Some(rig.room));
         } else if hub.start_requested {
             hub.start_day(&mut work,&mut clinic.game);
+        } else if let Some(id) = hub.purchase_requested.take() {
+            hub.buy(id,&mut work,&mut clinic.game);
         }
         return;
     } else if mode.in_panel() {
-        if !toggle && matches!(clinic.game.page, Page::Computer | Page::Storage | Page::Market) {
+        if !toggle && clinic.game.c.survival.shutdown.is_none()
+            && matches!(clinic.game.page, Page::Computer | Page::Storage | Page::Market) {
             return;
         }
         mode.panel.take().unwrap().close(&mut clinic.game, &mut work);
@@ -396,15 +399,24 @@ fn switch(
         } else { None };
         match action {
             Some(MenuAction::Enter(room)) => {
+                if work.preview.is_some() && clinic.game.checkpoint.is_none() {
+                    work.new_clinic(&mut clinic.game);
+                    *hub = default();
+                }
                 hub.arrive(&mut work,&mut clinic.game);
                 rig.enter(room);
                 mode.menu = MenuState::Hidden;
             }
             Some(MenuAction::Continue) => {
                 let game = &mut clinic.game;
-                game.page = Page::Start;
-                game.choose(3);
-                if game.page == Page::Report && !game.c.day_complete() { game.choose(2); }
+                if let Some(saved) = &game.checkpoint {
+                    game.c = saved.clone();
+                    game.c.resume_clinic();
+                    game.checkpoint = Some(game.c.clone());
+                    game.page = if game.c.day_complete() { Page::Report } else { Page::Desk };
+                    *hub = default();
+                    *work = default();
+                }
                 work.enter(game);
                 hub.arrive(&mut work,game);
                 rig.enter(Room3d::ClinicHub);
@@ -531,6 +543,27 @@ impl Workspace {
         rig.enter(room);
     }
 
+    fn new_clinic(&mut self, game: &mut Game) {
+        // An incompatible, unrelated desk save stays untouched in preview mode.
+        let preview = self.preview.is_some() && game.checkpoint.is_some();
+        *self = Self::default();
+        if !preview {
+            let path = game.path.take();
+            let prefs = game.prefs;
+            *game = Game::new(None);
+            game.path = path;
+            game.prefs = prefs;
+            game.c = Career::new(false);
+            game.c.seed = crate::shift::new_seed();
+            game.c.begin_survival();
+            game.c.rack = true;
+            game.c.stock.slots.fill(None);
+            game.page = Page::Desk;
+            game.save();
+        }
+        self.enter(game);
+    }
+
     fn enter(&mut self, game: &Game) {
         // A title-screen visit must never replace a saved hospital.
         let closed = game.page == Page::Report;
@@ -551,7 +584,7 @@ impl Workspace {
             self.case = cases::Case::first(seed);
             self.preview = preview.then(|| {
                 let mut c = Career::new(false);
-                c.assigned = true;
+                c.begin_survival();
                 c.rack = true;
                 c.stock.slots.fill(None);
                 c
@@ -675,31 +708,24 @@ impl Workspace {
         let c = self.preview.as_mut().unwrap_or(&mut game.c);
         if !clinic_hub::resolve_procedure_outcome(&mut self.case,c,fees) { return; }
         if self.preview.is_none() {
-            if game.c.ending().is_some() { game.page = Page::Ending; }
-            else if game.c.day_complete() { game.page = Page::Report; }
+            if game.c.day_complete() { game.page = Page::Report; }
             game.save();
         }
     }
 
     fn advance_day(&mut self, game: &mut Game) {
-        if self.preview.is_none() && game.page == Page::Ending {
+        let c = self.preview.as_mut().unwrap_or(&mut game.c);
+        if !c.day_complete() || c.survival.shutdown.is_some() { return; }
+        c.next_day();
+        c.assigned = true;
+        let day = c.day;
+        if self.preview.is_none() {
+            game.page = Page::Desk;
+            game.save();
             self.enter(game);
-            return;
+        } else if let Some(key) = &mut self.session {
+            key.3 = day;
         }
-        if !self.career(game).day_complete() { return; }
-        if let Some(c) = &mut self.preview {
-            if c.lost() {
-                self.session = None;
-            } else {
-                c.next_day();
-            }
-            c.assigned = true;
-        } else if game.c.lost() || game.c.ending().is_some() {
-            game.page = Page::Ending;
-        } else {
-            game.choose(2); // Report → next day at the desk.
-        }
-        self.enter(game);
     }
 
     fn purchase(&mut self, game: &mut Game, id: ToolId) -> Result<(), &'static str> {
@@ -1449,7 +1475,7 @@ mod tests {
         let gross = reward + fees.extras.iter().map(|e| e.0).sum::<i32>();
         assert_eq!(game.c.cash,before.cash+gross-6);
         assert_eq!((game.c.receipts,game.c.expenses,game.c.stock.spent),(gross,6,6));
-        assert_eq!(game.c.heat,9+12+fees.extras[1].1+46);
+        assert_eq!(game.c.heat,(9+12+fees.extras[1].1+46+9)/10);
         assert_eq!(game.checkpoint.as_ref(),Some(&game.c));
         let once = game.c.clone();
         work.case.submit();
@@ -1476,9 +1502,10 @@ mod tests {
             let bill = work.case.record.receipt.unwrap();
             expected.receive(bill.payout);
             expected.spend(1);
-            expected.add_heat(bill.risk);
+            expected.heat += bill.risk;
             expected.complaints += i32::from(bill.complaint);
-            if seed == 2 { expected.finish_day(); }
+            expected.cases += 1;
+            expected.close_clinic_day();
             assert_eq!(work.career(&game).cash,expected.cash);
             assert_eq!(work.career(&game).heat,expected.heat);
         }
@@ -1502,7 +1529,7 @@ mod tests {
             work.case.exam.zone = work.case.record.true_zone;
             work.case.submit();
             while !work.case.plan.done() { work.case.plan.finish(); }
-            cash += work.case.fees(&game,&game.c).base - 24;
+            cash += work.case.report(work.case.fees(&game,&game.c)).0.net();
             work.settle(&mut game);
             assert_eq!(game.c.cases,slot+1);
             if slot < 2 {
@@ -1511,7 +1538,7 @@ mod tests {
                 assert_ne!(seed,resumed.case.record.seed);
             }
         }
-        assert_eq!(game.c.cash,cash-game.c.bills());
+        assert_eq!(game.c.cash,cash-crate::economy::DAILY_RENT_BASE);
         assert_eq!(game.page,Page::Report);
         work.advance_day(&mut game);
         assert_eq!((game.c.day,game.c.cases,game.page),(2,0,Page::Desk));

@@ -2,6 +2,7 @@
 #[cfg(debug_assertions)]
 mod debug_drag;
 mod career;
+mod economy;
 mod clinic;
 mod coach;
 mod game;

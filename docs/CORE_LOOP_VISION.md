@@ -18,8 +18,8 @@ Run a back-alley urgent-care clinic where an invoice can say “2/5 pairs — op
 1. **Read the room.** Hover over the waiting chairs or call the next chart. In Exam, listen to the opening line, interview the patient and check the film. The chart and body must agree about the site.
 2. **Make a plan.** Read bone, object and vessel positions from the same anatomy used in OP. Mark a freehand opening. Choose the rusty or precision blade on the tray. Charge a tool only on its first qualifying use.
 3. **Handle the consequences.** Cut off the ink if needed. Repair a nick with a physical stitch. Pinch with RMB, pull against resistance and release to drop. The patient can speak without taking control away.
-4. **Decide when to stop.** A partial Seal saves motion and leaves empty eyelets. Completing every pair takes effort. The person who wants to catch a shift and the person keeping photographs read those gaps differently.
-5. **See the result.** The signed invoice delivers one reaction. Three settled visits lead to the day totals. Keep the final report readable until TOTALS or Esc. START DAY opens the next queue.
+4. **Decide when to stop.** A partial Seal saves thread and leaves empty eyelets. Completing every pair takes effort. The person who wants to catch a shift and the person keeping photographs read those gaps differently.
+5. **See the result.** The signed invoice delivers one reaction. Three settled visits lead to the day totals. TOTALS or Esc opens the ledger. Pay rent, read the inspection result and choose whether to invest before START DAY. Losing the license closes the clinic immediately.
 
 ## Boundaries
 
@@ -29,6 +29,6 @@ Keep choices on the tray or in the existing chart. No pre-OP shop menus, cheap-t
 
 - **Stage 1C** delivered shared radiographs, forceps joints, freehand access, vessel repair, partial Seal and daily reporting.
 - **Stage 2A** adds six scheduled characters, readable tells, three dialogue beats and per-patient settlement. Balance the experience by observing whether people can predict the reaction from the conversation.
-- **Stage 2B** will evaluate material costs, rent and oversight at settlement and day close. No new charges or shutdown systems in 2A.
+- **Stage 2B** charges per completed pair, collects escalating rent, enforces inspections and offers permanent clinic upgrades from the day ledger.
 - **Stage 3** will extend the visitor model to walk-ins and disguised visitors.
 - **Stage 4** will let returning regulars remember outcomes and carry visible history.

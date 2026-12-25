@@ -9,10 +9,10 @@ use super::{chart, procedure::{ComplicationState, ProcedureSummary}};
 
 const PATCH_DEDUCTION: i32 = 6;
 const PATCH_SUSPICION: i32 = 1;
-const ABORT_SUSPICION: i32 = 8;
+const ABORT_SUSPICION: i32 = 4;
 
 const TRAUMA_MAX: i32 = 12;
-const TRAUMA_PER_RISK: i32 = 3;
+const TRAUMA_PER_RISK: i32 = 4;
 
 pub(super) use crate::career::PATIENTS_PER_DAY;
 
@@ -26,46 +26,56 @@ struct DayCycleState {
     day_number: u32,
     patients_completed_today: u32,
     totals: crate::career::DailyTotals,
+    survival: crate::economy::Survival,
 }
 impl DayCycleState {
     fn read(c: &crate::career::Career) -> Self {
-        Self { day_number: c.day as u32, patients_completed_today: c.cases as u32, totals: c.daily }
+        Self { day_number: c.day as u32, patients_completed_today: c.cases as u32, totals: c.daily, survival: c.survival }
     }
     fn complete(self) -> bool { self.patients_completed_today >= PATIENTS_PER_DAY }
 }
 
-// SCALABILITY: previews only call score_procedure. Step 2 character tells
-// affect the signed quote before post. Any future rent belongs in the existing
-// end-of-day close. Step 3 walk-ins and undercover cases post through this same
-// receipt guard, with no ledger writes from input, report views or F9.
+// SCALABILITY: one signed receipt posts character terms and the whole procedure.
+// At quota the same boundary closes the ledger once. F9 and previews never post.
 pub(super) fn resolve_procedure_outcome(case:&mut cases::Case, c:&mut crate::career::Career, fees:chart::Fees) -> bool {
-    if !case.done() || !case.exam.submitted || case.practice || case.record.receipt.is_some() || c.day_complete() {
+    if !case.done() || !case.exam.submitted || case.practice || case.record.receipt.is_some() || c.day_complete() || c.survival.shutdown.is_some() {
         return false;
     }
+    c.begin_survival();
+    if c.survival.shutdown.is_some() { return false; }
+    case.plan.summary.modifiers = c.survival.owned_upgrades.modifiers();
     let (invoice,rep) = case.report(fees);
     let cash = c.cash;
     let heat = c.heat;
-    // Only the clinic's ordinary risk is eligible for administrative discounts.
-    // The person's signed reaction can cool an existing balance, even at zero base risk.
-    let response = invoice.lines.patient_delta;
-    chart::Invoice { risk: invoice.risk - response, ..invoice }.post(c);
-    c.heat = (c.heat + response).clamp(0, if c.story.is_some() { 100 } else { 200 });
+    invoice.post(c);
+    c.check_license();
+    let ledger = &mut c.survival.ledger;
+    ledger.gross += invoice.payout;
+    ledger.tools += invoice.supplies - invoice.lines.sutures;
+    ledger.sutures += invoice.lines.sutures;
+    ledger.suture_pairs += invoice.lines.suture_pairs;
     case.record.reputation = c.adjust_reputation(rep);
     case.record.suspicion = c.heat-heat;
     case.record.receipt = Some(invoice);
-    if c.day_complete() && c.ending().is_none() { c.finish_day(); }
     let notes = invoice.shortcuts;
     let d = &mut c.daily;
-    // The test build may top up its wallet between patients. Only real
-    // transaction deltas, including previously paid tools, enter the totals.
-    d.daily_cash_delta += c.cash - cash - case.record.purchases;
-    d.daily_suspicion_delta += c.heat - heat + case.record.purchase_risk;
+    // Drawer purchases post when paid and already survive checkpoint reload.
+    d.daily_cash_delta += c.cash - cash;
+    d.daily_suspicion_delta += c.heat - heat;
     d.daily_shortcuts_taken += u32::from(notes.early()) + u32::from(notes.office_prep)
         + notes.dirty_count() as u32 + case.plan.spec.steps.iter().filter(|s|s.skipped).count() as u32;
     d.daily_complications_count += case.plan.summary.complications.len() as u32;
+    c.close_clinic_day();
     true
 }
 
+
+// SCALABILITY (Stage 3 Stock-Pricing): this is a pure material quote.
+// Consume physical suture stock for these pairs at signed posting above,
+// replacing the corresponding cash charge without mutating stock on preview.
+fn material_cost(summary: &ProcedureSummary) -> i32 {
+    summary.suture_pairs as i32 * summary.modifiers.thread_price()
+}
 
 pub(super) fn score_procedure(mut bill: chart::Invoice, summary: &ProcedureSummary) -> chart::Invoice {
     let notes = summary.shortcuts;
@@ -93,10 +103,12 @@ pub(super) fn score_procedure(mut bill: chart::Invoice, summary: &ProcedureSumma
     let trauma = (summary.cut.trauma.round() as i32).clamp(0, TRAUMA_MAX);
     bill.lines.trauma = trauma;
     bill.lines.fees = summary.fees;
+    bill.lines.suture_pairs = summary.suture_pairs;
+    bill.lines.sutures = material_cost(summary);
     bill.lines.mistakes = summary.cut.mistakes;
     bill.payout = (bill.payout - trauma).max(0);
     bill.risk += (trauma + TRAUMA_PER_RISK - 1) / TRAUMA_PER_RISK;
-    bill.supplies = (bill.supplies - chart::DRAWER_SAVING * notes.dirty_count()).max(0) + summary.fees;
+    bill.supplies = (bill.supplies - chart::DRAWER_SAVING * notes.dirty_count()).max(0) + summary.fees + bill.lines.sutures;
     bill.risk += chart::DRAWER_SUSPICION * notes.dirty_count()
         + chart::OFFICE_PREP_SUSPICION * i32::from(notes.office_prep);
     bill
@@ -205,6 +217,7 @@ pub(super) struct ClinicState {
     suspicion: i32,
     day: DayCycleState,
     pub start_requested: bool,
+    pub purchase_requested: Option<&'static str>,
     cases_completed: i32,
     rooms: [ClinicRoomSlot; 5],
     queue: [Option<PatientQueueEntry>; SEATS.len()],
@@ -221,8 +234,9 @@ impl Default for ClinicState {
         Self {
             cash: 0,
             suspicion: 0,
-            day: DayCycleState {day_number:1,patients_completed_today:0,totals:default()},
+            day: DayCycleState {day_number:1,patients_completed_today:0,totals:default(),survival:default()},
             start_requested: false,
+            purchase_requested: None,
             cases_completed: 0,
             rooms: floor_plan(),
             queue: [None; SEATS.len()],
@@ -248,10 +262,34 @@ impl ClinicState {
         }
     }
 
-    pub fn day_complete(&self) -> bool { self.day.complete() }
+    pub fn day_complete(&self) -> bool {
+        self.day.complete() || self.day.survival.shutdown.is_some()
+    }
+
+    pub fn sync_balance(&mut self, c: &crate::career::Career) {
+        self.cash = c.cash;
+        self.suspicion = c.heat;
+        self.day = DayCycleState::read(c);
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub fn buy(&mut self, id:&str, work:&mut Workspace, game:&mut Game) -> bool {
+        if work.test_cash.is_some() || !self.day_complete() { return false; }
+        let c = work.preview.as_mut().unwrap_or(&mut game.c);
+        if !c.buy_upgrade(id) { return false; }
+        self.sync_balance(c);
+        if work.preview.is_none() { game.save(); }
+        true
+    }
 
     pub fn start_day(&mut self, work:&mut Workspace,game:&mut Game) {
         if !self.day_complete() || work.test_cash.is_some() { return; }
+        if self.day.survival.shutdown.is_some() {
+            work.new_clinic(game);
+            *self = Self::default();
+            self.arrive(work,game);
+            return;
+        }
         work.return_kit();
         work.advance_day(game);
         let seed=cases::admission(work.career(game));
@@ -346,7 +384,7 @@ impl ClinicState {
         {
             self.cases_completed += 1;
             self.report(if work.case.plan.aborted() { "ABORTED   " } else { "CASE COMPLETE   " });
-            let _ = write!(self.notice, "{:+} EUR", bill.net() - work.case.record.purchases);
+            let _ = write!(self.notice, "${:+}", bill.net() - work.case.record.purchases);
             if let Some(note) = bill.lines.complication {
                 let _ = write!(self.notice, "   /   {note}");
             }
@@ -692,11 +730,11 @@ pub(super) fn update(
             Readout::Ledger => {
                 let _ = write!(
                     line,
-                    "CLINIC   /   DAY {}     CASH {} EUR     QUEUE {}     TODAY {}/{PATIENTS_PER_DAY}",
-                    state.day.day_number,
-                    state.cash,
-                    state.queue.iter().flatten().count(),
-                    state.day.patients_completed_today
+                    "DAY {}    {}/{PATIENTS_PER_DAY}     CASH: ${}   |   RENT DUE: ${}   |   HEAT: {} / {}{}",
+                    state.day.day_number, state.day.patients_completed_today, state.cash,
+                    state.day.survival.due(state.day.day_number as i32), state.suspicion,
+                    crate::economy::SHUTDOWN_SUSPICION_LIMIT,
+                    if state.day.survival.rent_overdue_warnings > 0 { "   /   FINAL NOTICE" } else { "" }
                 );
             }
             Readout::Notice => {

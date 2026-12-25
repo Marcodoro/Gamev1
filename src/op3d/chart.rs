@@ -251,10 +251,10 @@ pub(super) struct Fees {
 }
 
 impl Fees {
-    pub fn new(game: &Game, c: &Career, chart: PatientChart) -> Self {
+    pub fn new(game: &Game, base: i32, chart: PatientChart) -> Self {
         let (_, reha, risk) = game.rehab();
         let scan = 22 + 16*i32::from(chart.insurance != "SELF-PAY") + 16*i32::from(chart.vip);
-        Self { base: game.base_fee(c.cases.min(2)) + c.rank_pay(),
+        Self { base,
             extras: [(scan,12),(reha,risk),(112,46)] }
     }
 }
@@ -297,6 +297,8 @@ pub(super) struct ReportLines {
     pub mistakes: u16,
     pub trauma: i32,
     pub fees: i32,
+    pub suture_pairs: u32,
+    pub sutures: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,7 +348,8 @@ impl Invoice {
         career.receive(self.payout);
         career.spend(self.supplies);
         career.stock.spent += self.supplies;
-        career.add_heat(self.risk);
+        // The invoice is already on the clinic scale, including clean-work cooling.
+        career.heat += self.risk;
         career.complaints += i32::from(self.complaint);
         career.successes += i32::from(!self.complaint);
         career.cases += 1;

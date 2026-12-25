@@ -19,6 +19,7 @@ pub struct DailyTotals {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Career {
     pub daily: DailyTotals,
+    pub survival: crate::economy::Survival,
     pub hard: bool,
     pub progress: crate::progress::Progress,
     pub story: Option<crate::story::Story>,
@@ -68,7 +69,31 @@ impl Career {
     pub fn day_complete(&self) -> bool { self.cases >= PATIENTS_PER_DAY as i32 }
 
     pub fn needs_refill(&self) -> bool {
-        self.unfunded_cash.is_none() || self.cash != Self::BUILD_CASH
+        !self.survival.active && (self.unfunded_cash.is_none() || self.cash != Self::BUILD_CASH)
+    }
+
+    /// Translate the old desk scale on first Continue only. An existing
+    /// checkpoint always gets at least one decision before a license loss.
+    pub fn resume_clinic(&mut self) {
+        if self.survival.active { return; }
+        let convert = |n| crate::economy::clinic_heat(n)
+            .min(crate::economy::SHUTDOWN_SUSPICION_LIMIT - 1);
+        let opening = convert(self.heat - self.daily.daily_suspicion_delta);
+        self.heat = convert(self.heat);
+        self.daily.daily_suspicion_delta = self.heat - opening;
+        self.begin_survival();
+        // Pre-OP2 day-end checkpoints have already paid the legacy bills.
+        self.survival.ledger.closed = self.day_complete();
+    }
+
+    pub fn begin_survival(&mut self) {
+        if self.survival.active { return; }
+        if let Some(balance) = self.unfunded_cash.take() { self.cash = balance; }
+        self.survival.active = true;
+        // A pre-survival checkpoint may already contain settled stock costs.
+        self.survival.ledger.tools = self.stock.spent;
+        self.assigned = true;
+        self.check_license();
     }
 
     const BUILD_CASH: i32 = 99_999;
@@ -90,6 +115,7 @@ impl Career {
             day: 1,
             cases: 0,
             daily: DailyTotals::default(),
+            survival: Default::default(),
             cash: if hard { 110 } else { 165 },
             unfunded_cash: None,
             rep: 65,
@@ -252,16 +278,25 @@ impl Career {
         self.medical.max(self.admin) >= 2
     }
     pub fn risk_limit(&self) -> i32 {
+        if self.survival.active { return crate::economy::SHUTDOWN_SUSPICION_LIMIT; }
         if self.story.is_some() {
             return 100;
         }
         if self.hard { 65 } else { 80 }
     }
     pub fn risk(&self, n: i32) -> i32 {
+        if self.survival.active { return crate::economy::clinic_heat(n); }
         let discount = if !self.care { 5 + self.admin.min(6) } else { 0 };
         (n - discount).max(0)
     }
     pub fn add_heat(&mut self, n: i32) {
+        if self.survival.active {
+            let before = self.heat;
+            self.heat += self.risk(n);
+            self.check_license();
+            self.daily.daily_suspicion_delta += self.heat - before;
+            return;
+        }
         self.heat =
             (self.heat + self.risk(n)).clamp(0, if self.story.is_some() { 100 } else { 200 });
     }
@@ -363,6 +398,7 @@ impl Career {
         self.day += 1;
         self.cases = 0;
         self.daily = DailyTotals::default();
+        self.survival.ledger = Default::default();
         self.receipts = 0;
         self.expenses = 0;
         self.stock.spent = 0;
@@ -449,6 +485,10 @@ impl Career {
             line.push_str(&format!(" OP1 {} {} {} {}",d.daily_cash_delta,d.daily_suspicion_delta,
                 d.daily_shortcuts_taken,d.daily_complications_count));
         }
+        if self.survival.active {
+            line.push_str(" OP2 ");
+            line.push_str(&self.survival.fields().map(|n| n.to_string()).join(" "));
+        }
         line.push('\n');
         line
     }
@@ -511,7 +551,7 @@ impl Career {
             crate::stock::Stock::starter(v[1].min(100_000_000))
         };
         let story = if matches!(version, "KLEMM-5" | "KLEMM-6" | "KLEMM-7" | "KLEMM-8")
-            && words.clone().next().is_some_and(|s| s != "OP1")
+            && words.clone().next().is_some_and(|s| !matches!(s, "OP1" | "OP2"))
         {
             let mut fields = [0; 8];
             for n in &mut fields {
@@ -536,6 +576,10 @@ impl Career {
                 return None;
             }
         }
+        let survival = if words.clone().next() == Some("OP2") {
+            words.next();
+            crate::economy::Survival::parse(&mut words)?
+        } else { Default::default() };
         if words.next().is_some()
             || v.iter().any(|&i| !(-2000..=100_000_000).contains(&i))
             || v.iter().enumerate().any(|(i, &n)| i != 3 && n < 0)
@@ -567,6 +611,7 @@ impl Career {
             day: v[1],
             cases: v[2],
             daily,
+            survival,
             cash: v[3],
             unfunded_cash: None,
             rep: v[4],
@@ -647,4 +692,52 @@ fn signed_day_totals_survive_resume_and_reset_with_a_new_career() {
     resumed.next_day();
     assert_eq!(resumed.daily, DailyTotals::default());
     assert_eq!(Career::new(false).daily, DailyTotals::default());
+}
+
+#[test]
+fn legacy_continue_converts_heat_once_and_preserves_a_settled_balance() {
+    for (old, current) in [(0, 0), (12, 2), (60, 6), (99, 9), (200, 9)] {
+        let mut c = Career::new(false);
+        c.assigned = true;
+        c.heat = old;
+        c.daily.daily_suspicion_delta = old;
+        c.cases = PATIENTS_PER_DAY as i32;
+        c.cash = 42;
+        let mut saved = Career::parse(&c.encode()).unwrap();
+        saved.refill_cash();
+        saved.resume_clinic();
+        assert_eq!((saved.cash, saved.heat, saved.daily.daily_suspicion_delta), (42, current, current));
+        assert!(saved.survival.ledger.closed && saved.survival.shutdown.is_none());
+        let mut loaded = Career::parse(&saved.encode()).unwrap();
+        loaded.resume_clinic();
+        loaded.close_clinic_day();
+        assert_eq!(loaded, saved);
+    }
+}
+
+#[test]
+fn survival_resumes_wallet_purchases_audit_and_unpaid_rent_without_reposting() {
+    let mut c = Career::new(false);
+    c.refill_cash();
+    c.begin_survival();
+    assert_eq!(c.cash, Career::new(false).cash);
+    assert!(!c.needs_refill());
+    assert_eq!(Career::parse(&c.encode()).unwrap(), c);
+    c.cases = PATIENTS_PER_DAY as i32;
+    c.cash = 800;
+    c.heat = crate::economy::AUDIT_SUSPICION_THRESHOLD;
+    c.close_clinic_day();
+    assert!(c.buy_upgrade("bulk_sutures"));
+    let mut resumed = Career::parse(&c.encode()).unwrap();
+    resumed.close_clinic_day();
+    assert_eq!(resumed, c);
+    for _ in 0..2 {
+        c.next_day();
+        c.assigned = true;
+        c.cases = PATIENTS_PER_DAY as i32;
+        c.cash = 10;
+        c.close_clinic_day();
+        assert_eq!(Career::parse(&c.encode()).unwrap(), c);
+    }
+    assert_eq!(c.survival.shutdown, Some(crate::economy::Shutdown::Foreclosed));
 }
