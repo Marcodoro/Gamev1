@@ -4,6 +4,8 @@ Complete tasks correctly with minimal total Codex usage. Native 2.5D Rust game u
 
 ## Workflow
 
+- Start a fresh session with [START_HERE.md](START_HERE.md) for the game vision, current milestone, reading map and reusable development prompts. Reuse unchanged context on follow-ups.
+
 - Before changing the clinic, movement or cameras, read the [black market and carry bible](docs/BLACK_MARKET_AND_CARRY_BIBLE.md), [onboarding and visual goals](docs/ONBOARDING_AND_VISUAL_GOALS.md), [movement and camera bible](docs/MOVEMENT_AND_CAMERA_BIBLE.md), [clinic layout and FPS bible](docs/CLINIC_LAYOUT_AND_FPS_BIBLE.md), [Office Blender handoff](docs/BLENDER_ASSET_HANDOFF.md), [FPS progress](docs/FPS_CLINIC_PROGRESS.md) and [future backlog](docs/FUTURE_IDEAS.md).
 
 - Before gameplay or character work read the [core loop vision](docs/CORE_LOOP_VISION.md) and [patient design bible](docs/PATIENT_DESIGN_BIBLE.md).
