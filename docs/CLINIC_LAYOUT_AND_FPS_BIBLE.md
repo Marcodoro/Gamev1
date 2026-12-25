@@ -84,3 +84,19 @@ Strictly obey `LOW_POLY_ART_BIBLE.md` and `STYLE_CONTRACT.md`:
 3. Are all 4 `ClinicUpgradeSpec` props visibly mounted/placed cleanly without overlapping walls or walkways?
 4. Does the waiting patient render cleanly with Stage 2 silhouettes/idle motion without clipping the bench/desk?
 5. Do `Esc`, `F9`, `Exam`, `OP`, `DayOverview`, and `GameOver` all unlock the cursor reliably and restore cleanly without a 180° camera snap?
+
+## 6. Stage 3A build coordinates and ownership
+
+Use metres, +Y up, with north along −Z. The interior spans X ±4.25, Z ±3.25 and Y 0–3. Spawn at (0, 0, 2.68) facing the open arch with the eyes about 1.65 m above the tiles. The straight return route runs along X 0. Keep a 1.2 m aisle in front of every bank of furniture. Route the 0.35 m capsule through the centre with at least 0.875 m to either jamb.
+
+| Zone | X / Z bounds | Fit and supports |
+|---|---|---|
+| Reception | −4.25…1.10 / 0.16…3.25 | Bench along the partition, seat height 0.432, three silhouettes facing +Z. Counter on south wall, bin on its outer end. Street door centred on X 0. |
+| Supply and Ledger | 1.10…4.25 / 0.16…3.25 | Rack and desk face +Z. Stock shelf at Y 1.30, sealed thread cartons on the Y 1.68 shelf. Shredder against the right end. |
+| Exam / OP | −4.25…4.25 / −3.25…0 | Partition at Z 0…0.16. Finished opening X ±0.96, height 2.35. Table centred at (0, 0.91, −2.69) with film above, cart and cooler to the west, cabinet east. Hang the optional lamp clear of head height. |
+
+The low-poly walkable room belongs to the ClinicHub root. The matching treatment station retains its authored close-up environment. Use the existing single world camera and separate HUD camera. Furniture bounds in `clinic_world.rs` drive solid dimensions and prop placement. Keep optional floor obstacles out of the broad phase until purchased. Maintain one shadow source and transfer the existing fill budget between rooms.
+
+Run manual gravity, autostep, floor snap and wall slide through Rapier. Use actual horizontal displacement for bob. Discard stale motion on entry or refocus. Never lock an unfocused window. Esc pauses walking or dismisses the ledger. F9 takes priority over both. Keep mouse picking and all tool bindings in the fixed stations.
+
+Stage 3B can extend the existing anchor and interaction data. Keep local look, cursor and overlays out of admissions and invoices. Check [FPS clinic progress](FPS_CLINIC_PROGRESS.md) for anchors, measured bounds and verification.

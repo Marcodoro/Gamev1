@@ -266,7 +266,8 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
         ImageNode { image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) },
         Node { position_type: PositionType::Absolute, ..default() },
     )).id();
-    super::clinic_hub::hud(commands,backdrop);
+    super::clinic_hub::day_overview::spawn(commands,backdrop);
+    super::clinic_fps::hud(commands,backdrop);
     super::dev::spawn(commands,backdrop);
     let stack = commands.spawn((
         ChildOf(backdrop), TitleStack, Layer { menu: true },

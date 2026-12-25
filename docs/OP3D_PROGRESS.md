@@ -1,11 +1,12 @@
-# Minor Complications · Stage 2B · Minor_Complicationsv0.9.11.1 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
+# Minor Complications · Stage 3A · Minor_Complicationsv0.9.12.0 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
 
 See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVED_TOOLS.md).
 
 ## Play
 
-- PLAY CLINIC or CONTINUE CLINIC opens a separate cutaway floor. CALL NEXT takes the oldest waiting patient. Clicking a seated patient selects their exact chart. EXAM opens Exam, where OFFICE still reaches the desk and storage. OP opens practice without an admission and resumes signed cases. Locked doors only display a notice.
-- RETURN TO CLINIC keeps the admitted chart. Leaving during incision or suturing clears the unfinished OP attempt and releases the blade reservation. CALL NEXT resumes that patient. A signed report returns the invoice result and refills the seat. MENU returns to the title. A title preview remains in memory. Continue uses the existing Career checkpoint.
+- PLAY CLINIC and CONTINUE CLINIC enter Reception. Walk with WASD, hold Shift to hurry, and look with the mouse. Aim at a seated patient to hear their story in text. Press E to admit that patient. The OP table admits the oldest waiting patient or resumes the current chart. Exam still leads to the Office, storage and OP. The street door stays locked.
+- E at the right desk shows cash, rent, heat and equipment. The supply rack holds a Stage 3B notice. Esc closes those overlays or pauses walking. In pause use M for the title or P for practice when no chart is open.
+- RETURN TO CLINIC keeps the admitted chart. Leaving mid-incision or mid-suture clears the unfinished attempt and releases the blade reservation. Acknowledging a signed report refills the seat and returns you inside the bay. The last report opens the day ledger. Continue uses the existing Career checkpoint.
 - F6 cycles External → Internal → Surface before signing or in direct OP practice. It clears the kit from the field, resets the case and returns to Overview. NEXT PATIENT is available in practice.
 - External has an open sleeve and a rigid forearm prop. CONFIRM FINDING selects the site. Surface has a chest seam visible after LIFT SHIRT. Internal stays concealed even at full lift.
 - For imaging, open the Exam monitor. Select a site, then X-RAY. The result names the scanned site. Other sites are clear.
@@ -29,6 +30,10 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - Heat and shoulder rows have zero weight and no template until complete kits return. Scheduled cases can use min_age Some(60).
 - Rerolls reject the last case, zone and size combination. Object shape, angle, seating, budget and extra fragment vary by seed.
 
+## Stage 3A · Walkable clinic
+
+See the [layout bible](CLINIC_LAYOUT_AND_FPS_BIBLE.md) and [FPS implementation and checks](FPS_CLINIC_PROGRESS.md). One shared 3D camera changes between roaming and fixed stations. F9 and overlays release the cursor. The walking world has its own Rapier space. Its four upgrade props follow the career ledger. The original treatment scenes, picking, instruments and settlement remain authoritative.
+
 ## Stage 2B · Survival economy
 
 - Case bases are $85 surface, $100 external and $118 or $142 internal, plus rank before the character multiplier. The clipboard estimates a full Seal before optional blade fees or mistakes. A signed report deducts kit, blade, purchases and actual thread. A vessel repair adds thread without advancing Seal.
@@ -41,7 +46,7 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 
 ## Stage 2A · Patient characters
 
-- Read the [core loop](CORE_LOOP_VISION.md) and [patient design bible](PATIENT_DESIGN_BIBLE.md). Hover a chair or CALL NEXT for intake. Exam repeats the patient's words on the clipboard. Look for posture and one fitted accessory. A suit or a pair of glasses alone cannot tell you how someone will react.
+- Read the [core loop](CORE_LOOP_VISION.md) and [patient design bible](PATIENT_DESIGN_BIBLE.md). Aim at a waiting patient or the OP table for intake. Exam repeats the patient's words on the clipboard. Look for posture and one fitted accessory. A suit or a pair of glasses alone cannot tell you how someone will react.
 - A wandering blade or vessel nick prompts a brief response at the play edge. The report recalls the incident even after repair. Otherwise it reacts to the actual Seal. Clinic totals remain on the daily sheet. The profile scales the base procedure fee once. It does not scale supplies or extras.
 - F9 shows numbered cases on the left. Click a name for Exam on the current case or a number in that person's row for direct OP. The two inactive cases remain prep-only. JUMP TO OP retains the person. Back from the test room restores the live session. Practices never post an invoice.
 
@@ -108,7 +113,7 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - The old loss timer started when Clean advanced into Extract or Seal. That step check alone could spawn drops above an untouched site. Clean now parks the swab and completes only the amber skin wash. Loss requires blade contact or a procedure mistake. Only advancing blade contact can leave the muted rim traces in LOSS FX MILD.
 - Historical 5C controls, superseded in 5D. The internal template sets AccessMode::ScalpelIncision. Once prepped, trace the mark left to right with the marker, release, then repeat with the automatically selected scalpel. Pause and resume on the existing stroke. Off-axis movement pauses progress. The partial recess follows the blade and the pass completes at 95%. Only then can the object appear and be extracted. Overview cancels pointer capture and preserves both passes.
 - The access and closure cameras share SiteAnchor framing and a 35 mm near plane. geometry.rs builds the curved skin, bound surgical drape opening, folded surgical towel, beveled recess, marker, scalpel and turned props at startup. Baked vertex shading adds contact and depth. Filtered mip levels support the wash, fabric and brushed metal. One shadow key is shared between rooms.
-- clinic_hub.rs holds five ClinicRoomSlot records with kind, tier, bounds, doors and seats. Three queue entries cover the playable registry presentations. Admission transfers one entry to active_patient. On return a signed receipt updates the completed count, replaces the vacated seat at the end of the queue and mirrors Career cash and suspicion. The session queue has no separate save file.
+- Historical cutaway room slots were retired in Stage 3A. Three queue entries cover the playable registry presentations. Admission transfers one entry to active_patient. On return a signed receipt updates the completed count, replaces the vacated seat at the end of the queue and mirrors Career cash and suspicion. The session queue has no separate save file.
 
 ## Stage 5B.2
 

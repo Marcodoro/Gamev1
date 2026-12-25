@@ -2,6 +2,9 @@ mod style;
 mod camera;
 mod collection;
 mod clinic_hub;
+mod clinic_world;
+mod clinic_architecture;
+mod clinic_fps;
 mod cases;
 mod chart;
 mod displays;
@@ -117,6 +120,7 @@ impl Plugin for OpRoomPlugin {
                 warm.pending = pending;
             });
         app.init_resource::<Warmup>()
+            .init_resource::<clinic_fps::LocalView>()
             .init_resource::<dev::Panel>()
             .init_resource::<dev::DevTuneSettings>()
             .init_resource::<Mode>()
@@ -128,12 +132,13 @@ impl Plugin for OpRoomPlugin {
             .init_resource::<scene::TablePlacement>()
             .insert_resource(DirectionalLightShadowMap { size: lighting::SHADOW_SIZE })
             .add_systems(Startup, setup)
-            .add_systems(PreUpdate, (dev::input, switch.run_if(dev::unblocked), fund_build).chain().after(InputSystems))
+            .add_systems(PreUpdate, (dev::input, clinic_fps::actions.run_if(dev::unblocked),
+                switch.run_if(dev::unblocked), clinic_fps::cursor, fund_build).chain().after(InputSystems))
             .add_systems(Update, (resize, ui::resize, lighting::sync_room_lighting.before(camera::navigate)))
-            .add_systems(Update, (camera::navigate.run_if(dev::unblocked),
+            .add_systems(Update, (clinic_fps::walk, camera::navigate,
                 (cases::prepare, interact, sync_models, tools::hinge, tools::return_bays, patient::animate, garment::animate, ui::clipboard, ui::accounts, ui::update, ui::panels).chain().run_if(playing).run_if(dev::unblocked).run_if(|rig:Res<Rig>|rig.room!=Room3d::ClinicHub),
                 (fx::sync, collection::sync, fx::seam_view, fx::upload, loss::hand).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
-                lighting::field_shadows, clinic_hub::occupants, patient::blink.run_if(playing), clinic_hub::update.run_if(dev::unblocked), clinic_hub::day_overview::update.run_if(dev::unblocked), displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
+                lighting::field_shadows, (clinic_world::refresh,clinic_world::sync_props), patient::blink.run_if(playing), clinic_fps::display, clinic_hub::day_overview::update, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
         app.add_systems(Update, ui::fps.run_if(playing));
         if DEV_TEST_TOOLS_ENABLED {
@@ -187,7 +192,8 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
     tools::scalpel(&mut commands,rooms.get(Room3d::Op).root,&fx);
     let work_cube=fx.rounded.clone();
     let hub=clinic_hub::ClinicState::default();
-    clinic_hub::spawn(&mut commands,rooms.get(Room3d::ClinicHub).root,&hub,&fx,&mut meshes,&mut materials);
+    clinic_world::spawn(&mut commands,rooms.get(Room3d::ClinicHub).root,&mut meshes,&mut materials);
+    clinic_fps::spawn(&mut commands);
     commands.insert_resource(hub);
     commands.insert_resource(fx);
     commands.insert_resource(patient);
@@ -331,7 +337,7 @@ fn switch(
     let toggle = cfg!(debug_assertions) && keys.just_pressed(KeyCode::F7);
     let click = mouse.just_pressed(MouseButton::Left);
     let escape = keys.just_pressed(KeyCode::Escape);
-    let back = mode.playing() && ((escape && !rig.zoomed() && rig.locked())
+    let back = mode.playing() && rig.room != Room3d::ClinicHub && ((escape && !rig.zoomed() && rig.locked())
         || (click && ui::button_at(&window, &rig, &work.case) == Some(ui::Button::Back)));
     if !mode.loaded {
         if let Some(loader) = &clinic.loading {

@@ -337,6 +337,10 @@ fn adjust_clinic(
     }
 }
 
+impl Panel {
+    pub(super) fn blocking(&self) -> bool { self.open || self.consumed }
+}
+
 pub(super) fn unblocked(panel: Res<Panel>) -> bool {
     !panel.open && !panel.consumed
 }

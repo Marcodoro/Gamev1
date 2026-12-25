@@ -155,7 +155,7 @@ mod tests {
     }
 }
 
-pub(super) fn spawn(commands: &mut Commands, parent: Entity) {
+pub(in crate::op3d) fn spawn(commands: &mut Commands, parent: Entity) {
     use Line::*;
     let root = commands
         .spawn((
@@ -322,6 +322,7 @@ pub(in crate::op3d) fn update(
     rig: Res<Rig>,
     window: Single<&Window>,
     mouse: Res<ButtonInput<MouseButton>>,
+    panel: Option<Res<super::super::dev::Panel>>,
     mut blocks: Query<(&Block, &mut Node)>,
     mut labels: Query<(&Line, &mut Text)>,
     mut button: Single<(&Interaction, &mut BackgroundColor), With<Line>>,
@@ -367,7 +368,7 @@ pub(in crate::op3d) fn update(
         *last = None;
         return;
     }
-    let fresh = !entered && window.focused && mouse.just_pressed(MouseButton::Left);
+    let fresh = !entered && window.focused && !panel.is_some_and(|p|p.blocking()) && mouse.just_pressed(MouseButton::Left);
     let (hit, fill) = &mut *button;
     fill.set_if_neq(BackgroundColor(if **hit == Interaction::None {
         TEAL

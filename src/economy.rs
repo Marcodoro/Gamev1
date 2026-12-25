@@ -47,10 +47,19 @@ enum Effect {
     Paperwork(i32),
 }
 
+#[derive(bevy::prelude::Component, Debug, Copy, Clone, PartialEq, Eq)]
+pub enum ClinicPropAnchor {
+    Thread,
+    Cooler,
+    Lamp,
+    Shredder,
+}
+
 // SCALABILITY (Future Physical Upgrades & Stage 3 Black Market): bind a prop
 // or seller to the stable ID. Keep saved bits unique and permanent. Only this
 // registry translates ownership into effects, independent of the selling UI.
 pub struct ClinicUpgradeSpec {
+    pub prop: ClinicPropAnchor,
     pub id: &'static str,
     bit: u32,
     pub name: &'static str,
@@ -62,6 +71,7 @@ pub struct ClinicUpgradeSpec {
 pub const UPGRADES: &[ClinicUpgradeSpec] = &[
     ClinicUpgradeSpec {
         id: "bulk_sutures",
+        prop: ClinicPropAnchor::Thread,
         bit: 1,
         name: "Bulk Thread Contract",
         description: "Save $2 on every pair, including repairs.",
@@ -70,6 +80,7 @@ pub const UPGRADES: &[ClinicUpgradeSpec] = &[
     },
     ClinicUpgradeSpec {
         id: "coagulant_tray",
+        prop: ClinicPropAnchor::Cooler,
         bit: 2,
         name: "Emergency Coagulant Kit",
         description: "35% slower vessel blood loss.",
@@ -78,6 +89,7 @@ pub const UPGRADES: &[ClinicUpgradeSpec] = &[
     },
     ClinicUpgradeSpec {
         id: "precision_lamp",
+        prop: ClinicPropAnchor::Lamp,
         bit: 4,
         name: "Salvaged Surgical Lamp",
         description: "25% less trauma from stray cuts.",
@@ -86,6 +98,7 @@ pub const UPGRADES: &[ClinicUpgradeSpec] = &[
     },
     ClinicUpgradeSpec {
         id: "shredder_retainer",
+        prop: ClinicPropAnchor::Shredder,
         bit: 8,
         name: "Quiet Paperwork Shredder",
         description: "Hide 1 shortcut or incident heat per case.",

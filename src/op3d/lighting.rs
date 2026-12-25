@@ -55,16 +55,16 @@ const PROFILES: &[RoomLightingProfile] = &[
     },
     RoomLightingProfile {
         room: Room3d::ClinicHub,
-        ambient_color: COOL, ambient_brightness: 410.,
+        ambient_color: COOL, ambient_brightness: 495.,
         table_focus_offset: Vec3::ZERO, clear_color: super::CHARCOAL,
         key_spot: KeySpot {
-            local_pos: Vec3::new(-3.,9.,3.), look_at: Vec3::ZERO,
-            color: WARM, intensity: 1_940_000., range: 19.,
-            inner_angle: 0.39, outer_angle: 1.02, shadows_enabled: true, shadow_bias: 0.003,
+            local_pos: Vec3::new(-1.32,2.77,1.98), look_at: Vec3::new(-1.44,0.82,0.67),
+            color: WARM, intensity: 71_000., range: 5.1,
+            inner_angle: 0.55, outer_angle: 1.28, shadows_enabled: true, shadow_bias: 0.003,
         },
         fill_lights: &[
-            Fill { local_pos: Vec3::new(1.,4.,-2.), color: COOL, intensity: 150_000., range: 7.5 },
-            Fill { local_pos: Vec3::new(-2.,3.,3.), color: WARM, intensity: 82_000., range: 6. },
+            Fill { local_pos: Vec3::new(0.35,2.52,-1.69), color: COOL, intensity: 36_000., range: 5.6 },
+            Fill { local_pos: Vec3::new(2.42,2.35,1.93), color: WARM, intensity: 24_000., range: 5.8 },
         ],
     },
     RoomLightingProfile {
@@ -103,13 +103,14 @@ fn profile(room: Room3d) -> &'static RoomLightingProfile {
 #[derive(Resource)]
 pub(super) struct RoomLightRig {
     room: Option<Room3d>,
+    lamp: bool,
     key: Entity,
     fill: [Entity;2],
 }
 
 impl RoomLightRig {
     pub fn spawn(commands: &mut Commands) -> Self {
-        Self { room: None, key: commands.spawn_empty().id(),
+        Self { room: None, lamp: false, key: commands.spawn_empty().id(),
             fill: std::array::from_fn(|_| commands.spawn_empty().id()) }
     }
 }
@@ -117,8 +118,11 @@ impl RoomLightRig {
 // One set of emitters for the whole clinic. A hidden room has no light components.
 #[expect(clippy::type_complexity, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
 pub(super) fn sync_room_lighting(mut commands: Commands, rooms: Res<Rooms>, mut rig: ResMut<RoomLightRig>,
+    hub:Res<super::clinic_hub::ClinicState>,
     mut view: Single<(&mut AmbientLight,&mut Camera),(With<Camera3d>,With<OpCamera>)>) {
-    if rig.room == rooms.current { return; }
+    let lamp=rooms.current==Some(Room3d::ClinicHub) && crate::economy::ClinicPropAnchor::Lamp.owned(hub.owned());
+    if rig.room == rooms.current && rig.lamp==lamp { return; }
+    rig.lamp=lamp;
     rig.room = rooms.current;
     let Some(room) = rig.room else {
         commands.entity(rig.key).remove::<SpotLight>();
@@ -143,10 +147,13 @@ pub(super) fn sync_room_lighting(mut commands: Commands, rooms: Res<Rooms>, mut 
             commands.entity(id).remove::<PointLight>();
             continue;
         };
+        // The acquired lamp redirects the existing non-shadow bay bounce.
+        let (pos,intensity)=if lamp && i==0 {(Vec3::new(0.,2.045,-2.62),41_000.)}
+            else {(f.local_pos,f.intensity)};
         commands.entity(id).insert((ChildOf(parent), PointLight {
-            color: f.color, intensity: f.intensity, range: f.range, shadow_maps_enabled: false,
+            color: f.color, intensity, range: f.range, shadow_maps_enabled: false,
             ..default()
-        }, Transform::from_translation(f.local_pos)));
+        }, Transform::from_translation(pos)));
     }
 }
 

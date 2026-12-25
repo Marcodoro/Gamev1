@@ -307,11 +307,15 @@ pub(super) fn navigate(
     mouse: Res<ButtonInput<MouseButton>>,
     time: Res<Time>,
     scroll: Option<Res<AccumulatedMouseScroll>>,
+    panel: Option<Res<super::dev::Panel>>,
     sockets: Query<(&PatientRoot, &PatientSockets)>,
     seam: Query<&GlobalTransform, With<super::fx::SeamRoot>>,
     mut camera: Single<(&Camera, &GlobalTransform, &mut Transform, &mut Projection),
         (With<Camera3d>, With<OpCamera>)>,
 ) {
+    if rig.room==Room3d::ClinicHub { return; }
+    // Reframe even on the consumed F9 jump edge, without replaying its click.
+    let input=window.focused && !panel.is_some_and(|p|p.blocking());
     let (lens, global, pose, projection) = &mut *camera;
     let button = ui::button_at(&window, &rig, &work.case);
     let click = mouse.just_pressed(MouseButton::Left);
@@ -322,7 +326,7 @@ pub(super) fn navigate(
         bench.drop_floor();
     }
 
-    if rig.room!=Room3d::ClinicHub && mode.menu == ui::MenuState::Hidden && !mode.is_changed() && window.focused {
+    if mode.menu == ui::MenuState::Hidden && !mode.is_changed() && input {
         #[cfg(debug_assertions)]
         for (key, station) in [
             (KeyCode::Digit1, Station::Overview),
@@ -371,7 +375,7 @@ pub(super) fn navigate(
 
     rig.elapsed = (rig.elapsed + time.delta_secs()).min(GLIDE);
     let mut view = rig.start.glide(rig.room.view(rig.station, &table), rig.elapsed);
-    let held = bench.held().is_some();
+    let held = input && bench.held().is_some();
     if rig.room==Room3d::Op && rig.station==Station::Patient && work.case.plan.focused()
         && let Some((_,sites))=sockets.iter().find(|(root,_)|root.0==rig.room) {
         let s=sites.get(work.case.zone());
@@ -384,10 +388,10 @@ pub(super) fn navigate(
     } else if rig.station == Station::Patient && (rig.locked() || rig.zoom==CLOSE)
         && let Some((_, sites)) = sockets.iter().find(|(root,_)| root.0 == rig.room)
     {
-        let wheel = scroll.filter(|_| window.focused).map_or(0., |s| match s.unit {
+        let wheel = scroll.filter(|_| input).map_or(0., |s| match s.unit {
             MouseScrollUnit::Line => s.delta.y, MouseScrollUnit::Pixel => s.delta.y / 100.,
         });
-        let snap = window.focused && keys.just_pressed(KeyCode::KeyZ);
+        let snap = input && keys.just_pressed(KeyCode::KeyZ);
         let ray = if held || snap || wheel != 0. { cursor_ray(&window, lens, global) } else { None };
         let full=rig.room.view(Station::Patient,&table);
         let locked=rig.locked();

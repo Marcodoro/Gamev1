@@ -1,8 +1,6 @@
-//! Resident cutaway floor. Only the admission and signed invoice cross the scene boundary.
-use super::{
-    CHARCOAL, Game, Mode, OpCamera, Rig, Room3d, TEAL, Workspace, camera, cases, fx,
-    patient::Motion, patients::{self, CharacterProfile},
-};
+//! Admissions, settlement and the day ledger. View state stays local to the clinic.
+use super::{CHARCOAL, Game, Mode, Rig, Room3d, TEAL, Workspace, cases,
+    clinic_world::SEATS, patients::{self, CharacterProfile}};
 use bevy::{prelude::*, ui::DeprecatedInteraction as Interaction};
 use std::fmt::Write;
 use super::{chart, procedure::{ComplicationState, ProcedureSummary}};
@@ -114,69 +112,6 @@ pub(super) fn score_procedure(mut bill: chart::Invoice, summary: &ProcedureSumma
     bill
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Waiting,
-    Exam,
-    Op,
-    Expansion,
-}
-
-struct ClinicRoomSlot {
-    id: usize,
-    label: &'static str,
-    kind: Kind,
-    unlocked: bool,
-    tier: u8,
-    bounds: Rect,
-    door: Vec2,
-    seats: &'static [Vec2],
-}
-
-const SEATS: &[Vec2] = &[
-    Vec2::new(-4.75, 2.1),
-    Vec2::new(-3.55, 2.1),
-    Vec2::new(-2.35, 2.1),
-];
-fn floor_plan() -> [ClinicRoomSlot; 5] {
-    use Kind::*;
-    let bay = |id, label, kind, bounds: Rect, door_x| ClinicRoomSlot {
-        id,
-        label,
-        kind,
-        bounds,
-        door: vec2(door_x, bounds.max.y),
-        unlocked: kind != Expansion,
-        tier: u8::from(kind != Expansion),
-        seats: if kind == Waiting { SEATS } else { &[] },
-    };
-    [
-        bay(0, "WAITING", Waiting, Rect::new(-6., 1., 2.8, 4.), 0.),
-        bay(
-            1,
-            "EXAM / OFFICE",
-            Exam,
-            Rect::new(-6., -4., -1.6, 0.),
-            -2.85,
-        ),
-        bay(2, "OP ROOM", Op, Rect::new(-1.6, -4., 2.8, 0.), -0.4),
-        bay(
-            3,
-            "IMAGING WING",
-            Expansion,
-            Rect::new(2.8, -4., 6., 0.),
-            4.4,
-        ),
-        bay(
-            4,
-            "RECOVERY WARD",
-            Expansion,
-            Rect::new(2.8, 1., 6., 4.),
-            4.4,
-        ),
-    ]
-}
-
 #[derive(Clone, Copy)]
 struct PatientQueueEntry {
     seed: u64,
@@ -204,7 +139,7 @@ impl PatientQueueEntry {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Target {
     Seat(usize),
-    Room(usize),
+    Street,
     Next,
     Exam,
     Op,
@@ -219,14 +154,13 @@ pub(super) struct ClinicState {
     pub start_requested: bool,
     pub purchase_requested: Option<&'static str>,
     cases_completed: i32,
-    rooms: [ClinicRoomSlot; 5],
     queue: [Option<PatientQueueEntry>; SEATS.len()],
     active_patient: Option<PatientQueueEntry>,
     session: Option<(bool, bool, u32, i32)>,
     pub pending: Option<Target>,
     notice: String,
     remaining: f32,
-    revision: usize,
+    pub(super) revision: usize,
 }
 
 impl Default for ClinicState {
@@ -238,7 +172,6 @@ impl Default for ClinicState {
             start_requested: false,
             purchase_requested: None,
             cases_completed: 0,
-            rooms: floor_plan(),
             queue: [None; SEATS.len()],
             active_patient: None,
             session: None,
@@ -430,22 +363,10 @@ impl ClinicState {
 
     pub fn visit(&mut self, target: Target, work: &mut Workspace) -> Option<Room3d> {
         if self.day_complete() {return None;}
-        let target = match target {
-            Target::Room(index) => {
-                let room = self.rooms.get(index)?;
-                if !room.unlocked || room.tier == 0 {
-                    self.report("LOCKED  /  FUTURE UPGRADE");
-                    return None;
-                }
-                match room.kind {
-                    Kind::Waiting => Target::Next,
-                    Kind::Exam => Target::Exam,
-                    Kind::Op => Target::Op,
-                    Kind::Expansion => return None,
-                }
-            }
-            t => t,
-        };
+        if target == Target::Street {
+            self.report("LOCKED  /  CLINIC HOURS");
+            return None;
+        }
         if target == Target::Menu {
             return None;
         }
@@ -500,565 +421,32 @@ impl ClinicState {
         door
     }
 
-    fn pick(&self, ray: Ray3d) -> Option<Target> {
-        // Three fixed seat volumes, then five floor rectangles. No entity or mesh search.
-        let cast = RayCast3d::from_ray(ray, 40.);
-        for room in &self.rooms {
-            for (i, p) in room.seats.iter().enumerate() {
-                if self.queue[i].is_some()
-                    && cast
-                        .aabb_intersection_at(&Aabb3d::new(
-                            vec3(p.x, 0.8, p.y + 0.12),
-                            vec3(0.39, 0.77, 0.38),
-                        ))
-                        .is_some()
-                {
-                    return Some(Target::Seat(i));
-                }
-            }
-        }
-        // A door projects across the hall. Resolve its upright bounds before the floor.
-        for r in &self.rooms {
-            if r.kind != Kind::Waiting
-                && cast
-                    .aabb_intersection_at(&Aabb3d::new(
-                        vec3(r.door.x, 0.72, r.door.y),
-                        vec3(0.74, 0.72, 0.12),
-                    ))
-                    .is_some()
-            {
-                return Some(Target::Room(r.id));
-            }
-        }
-        let floor = super::plane(ray, 0.)?.xz();
-        self.rooms
-            .iter()
-            .find(|r| r.bounds.contains(floor))
-            .map(|r| Target::Room(r.id))
-    }
-}
-
-#[derive(Component)]
-pub(super) struct FloorHud;
-#[derive(Clone, Copy, Component)]
-pub(super) enum Readout {
-    Ledger,
-    Status,
-    Notice,
-}
-#[derive(Component)]
-pub(super) struct Control(Target);
-#[derive(Component)]
-pub(super) struct Seated(usize, Option<(u64,&'static str)>, Handle<StandardMaterial>);
-
-// Only replace a chair's occupant on admission/refill, never while hovering.
-pub(super) fn occupants(
-    mut commands: Commands,
-    state: Res<ClinicState>,
-    kit: Res<super::patient::Kit>,
-    mut seats: Query<(Entity, &mut Seated)>,
-) {
-    for (root, mut seat) in &mut seats {
-        let occupant = state.queue[seat.0];
-        let key = occupant.map(|e| (e.seed, e.character.id));
-        if seat.1 == key { continue; }
-        seat.1 = key;
-        commands.entity(root).despawn_children();
-        if let Some(entry) = occupant {
-            let profile = super::patient::appearance_for(entry.seed, entry.character.appearance);
-            let shirt = super::patient::seated(&mut commands, root, &kit, &profile);
-            let tint = kit.gown(&profile);
-            commands
-                .entity(shirt)
-                .insert((Motion, Tint(Target::Seat(seat.0), tint, seat.2.clone())));
-        }
-    }
-}
-#[derive(Component)]
-pub(super) struct Tint(Target, Handle<StandardMaterial>, Handle<StandardMaterial>);
-
-pub(super) fn hud(commands: &mut Commands, backdrop: Entity) {
-    day_overview::spawn(commands,backdrop);
-    let root = commands
-        .spawn((
-            ChildOf(backdrop),
-            FloorHud,
-            Node {
-                display: Display::None,
-                position_type: PositionType::Absolute,
-                width: percent(100),
-                height: percent(100),
-                align_items: AlignItems::FlexStart,
-                flex_direction: FlexDirection::Column,
-                padding: UiRect::all(px(20)),
-                row_gap: px(6),
-                ..default()
-            },
-        ))
-        .id();
-    let font = TextFont::from_font_size(FontSize::Px(16.));
-    let ink = TextColor(Color::srgb_u8(232, 230, 220));
-    for field in [Readout::Ledger, Readout::Notice, Readout::Status] {
-        let bottom = matches!(field, Readout::Status);
-        commands.spawn((
-            ChildOf(root),
-            field,
-            Text::new(String::with_capacity(150)),
-            font.clone(),
-            ink,
-            BackgroundColor(CHARCOAL),
-            Node {
-                margin: UiRect::top(if bottom { Val::Auto } else { px(0) }),
-                padding: UiRect::axes(px(12), px(7)),
-                ..default()
-            },
-        ));
-    }
-    let row = commands
-        .spawn((
-            ChildOf(root),
-            Node {
-                column_gap: px(8),
-                ..default()
-            },
-        ))
-        .id();
-    for (action, label) in [
-        (Target::Next, "CALL NEXT"),
-        (Target::Exam, "EXAM"),
-        (Target::Op, "OP"),
-        (Target::Menu, "MENU"),
-    ] {
-        commands.spawn((
-            ChildOf(row),
-            Control(action),
-            Interaction::None,
-            Text::new(label),
-            font.clone(),
-            ink,
-            BackgroundColor(CHARCOAL),
-            BorderColor::all(TEAL),
-            Node {
-                border: UiRect::left(px(4)),
-                padding: UiRect::axes(px(22), px(13)),
-                ..default()
-            },
-        ));
-    }
-}
-
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(super) fn update(
-    mut state: ResMut<ClinicState>,
-    mode: Res<Mode>,
-    rig: Res<Rig>,
-    work: Res<Workspace>,
-    time: Res<Time>,
-    window: Single<&Window>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    camera: Single<(&Camera, &GlobalTransform), (With<Camera3d>, With<OpCamera>)>,
-    mut hud: Single<&mut Node, With<FloorHud>>,
-    mut fields: Query<(&Readout, &mut Text, &mut Node), Without<FloorHud>>,
-    mut controls: Query<(&Control, &Interaction, &mut BackgroundColor)>,
-    mut seats: Query<(&Seated, &mut Visibility)>,
-    mut tints: Query<(&Tint, &mut MeshMaterial3d<StandardMaterial>)>,
-    mut previous: Local<Option<(Option<Target>, i32, i32, bool, bool, usize)>>,
-) {
-    let show = mode.playing() && rig.room == Room3d::ClinicHub && !state.day_complete();
-    let display = if show { Display::Flex } else { Display::None };
-    let entered = hud.display != display;
-    if entered {
-        hud.display = display;
-    }
-    if !show {
-        return;
-    }
-    let mut over = None;
-    for (button, interaction, mut bg) in &mut controls {
-        let hover = *interaction != Interaction::None;
-        if hover {
-            over = Some(button.0);
-        }
-        bg.set_if_neq(BackgroundColor(if hover { TEAL } else { CHARCOAL }));
-    }
-    if window.focused && over.is_none() {
-        over = camera::cursor_ray(&window, camera.0, camera.1).and_then(|ray| state.pick(ray));
-    }
-    if window.focused && !entered && mouse.just_pressed(MouseButton::Left) {
-        state.pending = over;
-    }
-    let notice = state.remaining > 0.;
-    let key = (
-        over,
-        state.cash,
-        state.cases_completed,
-        notice,
-        state.active_patient.is_some(),
-        state.revision,
-    );
-    if !entered && *previous == Some(key) {
-        if notice {
-            state.remaining -= time.delta_secs();
-        }
-        return;
-    }
-    *previous = Some(key);
-    if notice {
-        state.remaining -= time.delta_secs();
-    }
-    for (seat, mut visibility) in &mut seats {
-        visibility.set_if_neq(if state.queue[seat.0].is_some() {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
-    }
-    for (tint, mut material) in &mut tints {
-        let handle = if Some(tint.0) == over {
-            &tint.2
-        } else {
-            &tint.1
-        };
-        if material.0 != *handle {
-            material.0 = handle.clone();
-        }
-    }
-    for (field, mut text, mut node) in &mut fields {
-        let line = &mut text.0;
-        line.clear();
-        match field {
-            Readout::Ledger => {
-                let _ = write!(
-                    line,
-                    "DAY {}    {}/{PATIENTS_PER_DAY}     CASH: ${}   |   RENT DUE: ${}   |   HEAT: {} / {}{}",
-                    state.day.day_number, state.day.patients_completed_today, state.cash,
-                    state.day.survival.due(state.day.day_number as i32), state.suspicion,
-                    crate::economy::SHUTDOWN_SUSPICION_LIMIT,
-                    if state.day.survival.rent_overdue_warnings > 0 { "   /   FINAL NOTICE" } else { "" }
-                );
-            }
-            Readout::Notice => {
-                let layout = if notice { Display::Flex } else { Display::None };
-                if node.display != layout {
-                    node.display = layout;
-                }
-                if notice {
-                    line.push_str(&state.notice);
-                }
-            }
-            Readout::Status => match over {
-                Some(Target::Seat(i)) => {
-                    if let Some(e) = state.queue[i] {
-                        let [opening, clue] = e.character.dialogue.intake_lines;
-                        let _ = write!(line, "{} {}   /   WAITING {}\n{} {}", e.name.0,e.name.1,i+1,opening,clue);
-                    }
-                }
-                Some(Target::Next | Target::Exam) if state.active_patient.is_none() => {
-                    if let Some(e) = state.next() {
-                        let [opening, clue] = e.character.dialogue.intake_lines;
-                        let _ = write!(line, "{} {}   /   NEXT\n{} {}", e.name.0,e.name.1,opening,clue);
-                    }
-                }
-                Some(Target::Room(i)) => {
-                    let slot = &state.rooms[i];
-                    line.push_str(slot.label);
-                    line.push_str(if slot.unlocked {
-                        "  /  READY"
-                    } else {
-                        "  /  LOCKED"
-                    });
-                }
-                Some(Target::Op) if state.active_patient.is_none() => {
-                    line.push_str("OP ROOM  /  PRACTICE")
-                }
-                Some(Target::Menu) => line.push_str("MAIN MENU"),
-                _ if state.active_patient.is_some() => {
-                    let _ = write!(
-                        line,
-                        "RESUME {}  /  {}",
-                        if work.case.exam.submitted {
-                            "OP"
-                        } else {
-                            "EXAM"
-                        },
-                        work.case.record.chart.name.0
-                    );
-                }
-                _ => line.push_str("SELECT A PATIENT OR CALL NEXT"),
-            },
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Finish {
-    Base,
-    Tile,
-    Wall,
-    Door,
-    Trim,
-    Pine,
-    Metal,
-    Pad,
-    Porcelain,
-    Tape,
-    Shadow,
-    Glaze,
-    Hover,
-    Coat,
-}
-
-struct Model<'a, 'w, 's> {
-    commands: &'a mut Commands<'w, 's>,
-    parent: Entity,
-    block: Handle<Mesh>,
-    shadow: Handle<Mesh>,
-    paints: [Handle<StandardMaterial>; 14],
-}
-
-use Finish::*;
-
-impl Model<'_, '_, '_> {
-    fn part(&mut self, mat: Finish, pos: Vec3, size: Vec3) -> Entity {
-        let mesh = match mat {
-            Shadow => &self.shadow,
-            _ => &self.block,
-        };
-        let pos = if matches!(mat, Shadow) {
-            pos + Vec3::Y * 0.004
-        } else {
-            pos
-        };
-        self.commands
-            .spawn((
-                ChildOf(self.parent),
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(self.paints[mat as usize].clone()),
-                Transform::from_translation(pos).with_scale(size),
-            ))
-            .id()
-    }
-    fn interactive(&mut self, id: Entity, mat: Finish, target: Target) {
-        self.commands.entity(id).insert((
-            Motion,
-            Tint(
-                target,
-                self.paints[mat as usize].clone(),
-                self.paints[Hover as usize].clone(),
-            ),
-        ));
-    }
-    fn floor(&mut self, r: &ClinicRoomSlot) {
-        let size = r.bounds.size();
-        let p = r.bounds.center();
-        let back = r.bounds.min.y;
-        let left = r.bounds.min.x;
-        let right = r.bounds.max.x;
-        let front = r.bounds.max.y;
-        let floor = if r.unlocked { Tile } else { Door };
-        let base = self.part(floor, vec3(p.x, -0.063, p.y), vec3(size.x, 0.12, size.y));
-        self.interactive(base, floor, Target::Room(r.id));
-        self.part(Wall, vec3(left, 0.32, p.y), vec3(0.13, 0.64, size.y));
-        self.part(
-            Trim,
-            vec3(left + 0.07, 0.07, p.y),
-            vec3(0.055, 0.14, size.y),
-        );
-        if r.kind == Kind::Waiting {
-            return;
-        }
-        let height = if back > 0. { 0.38 } else { 1.72 };
-        self.part(
-            Wall,
-            vec3(p.x, height * 0.5, back),
-            vec3(size.x, height, 0.14),
-        );
-        self.part(
-            Trim,
-            vec3(p.x, height * 0.56, back + 0.075),
-            vec3(size.x, 0.25, 0.06),
-        );
-        self.part(Trim, vec3(p.x, 0.08, back + 0.08), vec3(size.x, 0.16, 0.07));
-        let x = r.door.x;
-        for (a, b) in [(left, x - 0.64), (x + 0.64, right)] {
-            self.part(
-                Wall,
-                vec3((a + b) * 0.5, 0.23, front),
-                vec3(b - a, 0.46, 0.12),
-            );
-        }
-        let edge = if r.unlocked { Trim } else { Metal };
-        for side in [-1., 1.] {
-            self.part(
-                edge,
-                vec3(x + side * 0.68, 0.69, front),
-                vec3(0.13, 1.38, 0.2),
-            );
-        }
-        self.part(edge, vec3(x, 1.39, front), vec3(1.48, 0.14, 0.2));
-        if !r.unlocked {
-            self.part(Door, vec3(x, 0.67, front), vec3(1.26, 1.34, 0.1));
-            self.part(
-                Metal,
-                vec3(x - 0.45, 0.75, front + 0.08),
-                vec3(0.23, 0.06, 0.08),
-            );
-            for i in -3..=3 {
-                self.part(
-                    Tape,
-                    vec3(x + i as f32 * 0.38, 0.013, front - 0.46),
-                    vec3(0.25, 0.02, 0.075),
-                );
-            }
-            self.part(
-                Base,
-                vec3(p.x + 0.75, 0.33, back + 0.6),
-                vec3(0.92, 0.66, 0.8),
-            );
-            self.part(
-                Metal,
-                vec3(p.x + 0.75, 0.69, back + 0.6),
-                vec3(0.98, 0.065, 0.84),
-            );
-        }
+    pub fn seated(&self,seat:usize)->Option<(u64,CharacterProfile)> {
+        self.queue[seat].map(|entry|(entry.seed,entry.character))
     }
 
-    fn station(&mut self, r: &ClinicRoomSlot) {
-        let p = r.bounds.center();
-        let op = r.kind == Kind::Op;
-        let x = p.x + if op { 0.25 } else { -0.57 };
-        let z = p.y + 0.08;
-        self.part(Shadow, vec3(x, 0., z), vec3(0.81, 0.018, 1.37));
-        self.part(Door, vec3(x, 0.10, z), vec3(0.84, 0.2, 1.46));
-        self.part(Metal, vec3(x, 0.43, z), vec3(0.53, 0.75, 0.97));
-        self.part(Porcelain, vec3(x, 0.81, z), vec3(1.08, 0.15, 2.4));
-        self.part(
-            if op { Pad } else { Coat },
-            vec3(x, 0.94, z),
-            vec3(1.05, 0.21, 2.35),
-        );
-        self.part(Porcelain, vec3(x, 1.1, z - 0.83), vec3(0.87, 0.17, 0.57));
-        let desk = p.x + if op { -1.36 } else { 1.29 };
-        self.part(Trim, vec3(desk, 0.42, z - 1.13), vec3(1.36, 0.85, 0.68));
-        self.part(
-            if op { Metal } else { Pine },
-            vec3(desk, 0.9, z - 1.13),
-            vec3(1.45, 0.1, 0.76),
-        );
-        self.part(Base, vec3(desk, 1.23, z - 1.16), vec3(0.81, 0.57, 0.14));
-        self.part(Glaze, vec3(desk, 1.25, z - 1.08), vec3(0.7, 0.43, 0.035));
-        if op {
-            self.part(Metal, vec3(x + 1.01, 1.16, z - 0.38), vec3(0.09, 2.3, 0.09));
-            self.part(Metal, vec3(x + 0.73, 2.28, z - 0.38), vec3(0.7, 0.09, 0.1));
-            self.part(
-                Porcelain,
-                vec3(x + 0.28, 2.22, z - 0.38),
-                vec3(0.78, 0.18, 0.63),
-            );
-            self.part(
-                Metal,
-                vec3(x + 0.28, 2.34, z - 0.38),
-                vec3(0.35, 0.12, 0.26),
-            );
-        } else {
-            self.part(Metal, vec3(desk, 0.26, z), vec3(0.26, 0.52, 0.26));
-            self.part(Pine, vec3(desk, 0.53, z), vec3(0.68, 0.13, 0.62));
-            self.part(Trim, vec3(desk, 0.82, z + 0.28), vec3(0.68, 0.56, 0.12));
-        }
+    pub fn intake(&self, target: Target) -> Option<(&'static str,&'static str,[&'static str;2])> {
+        let visitor = match target {
+            Target::Seat(i) => self.queue[i],
+            _ => self.active_patient.or_else(||self.next()),
+        }?;
+        Some((visitor.name.0,visitor.name.1,visitor.character.dialogue.intake_lines))
     }
 
-    fn waiting(&mut self, r: &ClinicRoomSlot) {
-        let desk = vec3(0.75, 0., 2.85);
-        self.part(Shadow, desk, vec3(1.84, 0.02, 0.74));
-        self.part(Trim, desk + Vec3::Y * 0.48, vec3(2.84, 0.96, 0.89));
-        self.part(Pine, desk + Vec3::Y, vec3(3., 0.12, 1.03));
-        self.part(Wall, desk + vec3(0., 0.52, 0.46), vec3(2.44, 0.53, 0.04));
-        self.part(Base, desk + vec3(0.32, 1.35, 0.), vec3(0.76, 0.56, 0.1));
-        self.part(
-            Porcelain,
-            desk + vec3(-0.67, 1.11, 0.05),
-            vec3(0.51, 0.1, 0.4),
-        );
-        for (i, p) in r.seats.iter().enumerate() {
-            let at = vec3(p.x, 0., p.y);
-            self.part(Shadow, at, vec3(0.59, 0.02, 0.51));
-            self.part(Door, at + Vec3::Y * 0.24, vec3(0.56, 0.48, 0.44));
-            self.part(
-                Pad,
-                at + Vec3::Y * (super::patient::BENCH_TOP - 0.08),
-                vec3(0.92, 0.16, 0.76),
-            );
-            self.part(Pad, at + vec3(0., 0.84, -0.32), vec3(0.92, 0.76, 0.15));
-            self.commands.spawn((
-                ChildOf(self.parent),
-                Motion,
-                Seated(i, None, self.paints[Hover as usize].clone()),
-                Transform::from_translation(at),
-                Visibility::Inherited,
-            ));
-        }
-    }
-}
+    pub fn admitted(&self)->bool { self.active_patient.is_some() }
 
-pub(super) fn spawn(
-    commands: &mut Commands,
-    parent: Entity,
-    state: &ClinicState,
-    fx: &fx::Kit,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-) {
-    let paints = [
-        (44, 55, 56),
-        (135, 142, 134),
-        (176, 175, 158),
-        (88, 98, 98),
-        (63, 100, 97),
-        (150, 119, 85),
-        (142, 151, 151),
-        (74, 112, 126),
-        (205, 205, 186),
-        (182, 143, 72),
-        (48, 56, 52),
-        (85, 128, 127),
-        (163, 171, 161),
-        (143, 155, 158),
-    ]
-    .map(|(r, g, b)| {
-        materials.add(StandardMaterial {
-            base_color: Color::srgb_u8(r, g, b),
-            perceptual_roughness: 0.87,
-            ..default()
-        })
-    });
-    materials
-        .get_mut(&paints[Shadow as usize])
-        .unwrap()
-        .alpha_mode = AlphaMode::Blend;
-    let mut m = Model {
-        shadow: meshes.add(super::geometry::contact_shadow()),
-        parent,
-        commands,
-        block: fx.rounded.clone(),
-        paints,
-    };
-    m.part(Base, vec3(0., -0.29, 0.), vec3(12.32, 0.4, 8.35));
-    m.part(Tile, vec3(0., -0.063, 0.5), vec3(12., 0.12, 1.));
-    for x in -5..6 {
-        m.part(Coat, vec3(x as f32, 0., 0.), vec3(0.027, 0.004, 8.));
+    pub fn owned(&self)->crate::economy::OwnedUpgrades { self.day.survival.owned_upgrades }
+
+    pub fn ledger(&self) -> (u32,u32,i32,i32,i32,bool) {
+        (self.day.day_number,self.day.patients_completed_today,self.cash,
+            self.day.survival.due(self.day.day_number as i32),self.suspicion,
+            self.day.survival.rent_overdue_warnings>0)
     }
-    for z in -3..4 {
-        m.part(Coat, vec3(0., 0., z as f32), vec3(12., 0.004, 0.027));
+
+    pub fn notice(&mut self,dt:f32)->&str {
+        self.remaining=(self.remaining-dt).max(0.);
+        if self.remaining>0. { &self.notice }else{ "" }
     }
-    for r in &state.rooms {
-        m.floor(r);
-        match r.kind {
-            Kind::Waiting => m.waiting(r),
-            Kind::Exam | Kind::Op => m.station(r),
-            Kind::Expansion => (),
-        }
-    }
-    m.part(Wall, vec3(6., 0.34, 0.), vec3(0.14, 0.68, 8.));
 }
 
 #[cfg(test)]
@@ -1116,9 +504,9 @@ mod tests {
             .find(|e| e.def.visibility == cases::CaseVisibility::ExternalVisible)
             .unwrap();
         let p = SEATS[entry.seat];
-        let target = hub
-            .pick(Ray3d::new(vec3(p.x, 4., p.y), Dir3::NEG_Y))
-            .unwrap();
+        let hit = super::super::clinic_world::pick(Ray3d::new(vec3(p.x, 2.4, p.y), Dir3::NEG_Y),&hub);
+        let Some(super::super::clinic_world::InteractableKind::ExamineOrOperatePatient(target))=hit
+            else { panic!("missed occupied chair") };
         assert_eq!(target, Target::Seat(entry.seat));
         assert_eq!(hub.visit(target, &mut work), Some(Room3d::Exam));
         assert_eq!(work.case.record.seed, entry.seed);
@@ -1209,8 +597,7 @@ mod tests {
     fn practice_locked_room_and_resuming_do_not_consume_a_seat() {
         let (mut game, mut work, mut hub) = clinic();
         let first = hub.next().unwrap();
-        let locked = hub.rooms.iter().find(|r| !r.unlocked).unwrap().id;
-        assert_eq!(hub.visit(Target::Room(locked), &mut work), None);
+        assert_eq!(hub.visit(Target::Street, &mut work), None);
         assert!(hub.notice.contains("LOCKED"));
         assert_eq!(hub.visit(Target::Op, &mut work), Some(Room3d::Op));
         assert!(work.case.practice);
