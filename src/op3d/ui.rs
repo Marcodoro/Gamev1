@@ -339,10 +339,9 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
         position_type: PositionType::Absolute, top: px(24), right: px(212),
         column_gap: px(8), padding: UiRect::axes(px(8),px(4)), ..default()
     })).id();
-    for field in [Balance::Cash, Balance::Due, Balance::Suspicion] {
-        let mut label = commands.spawn((ChildOf(account),field,Text::new(""),small.clone(),
-            TextColor(if field == Balance::Suspicion { AMBER } else { INK })));
-        if field != Balance::Suspicion { label.with_children(|p| { p.spawn(currency.clone()); }); }
+    for field in [Balance::Cash, Balance::Due] {
+        commands.spawn((ChildOf(account),field,Text::new(""),small.clone(),TextColor(INK),
+            children![currency.clone()]));
     }
     spawn_panels(commands,root,vitals,images);
     for (button, label) in [(Button::Back, "BACK"), (Button::Overview, "OVERVIEW"),
@@ -376,7 +375,7 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
         margin: UiRect::bottom(px(MARGIN)), align_items: AlignItems::Center,
         column_gap: px(GAP), ..default()
     })).id();
-    commands.spawn((ChildOf(cues), Field::Hint, Text::new(""), font.clone(), TextColor(INK),
+    commands.spawn((ChildOf(cues), Field::Hint, Text::new(String::with_capacity(128)), font.clone(), TextColor(INK),
         Node { padding: UiRect::axes(px(GAP), px(4)), ..default() }));
     commands.spawn((ChildOf(cues),Field::Price,Text::new(""),font.clone(),TextColor(INK),
         children![currency.clone()],Node { display: Display::None, ..default() }));
@@ -544,7 +543,7 @@ pub(super) enum Choice { Ask(usize), Zone(TreatmentZone), Kit(Path), Extra(usize
 
 #[derive(Component, Clone, Copy)]
 pub(super) enum Entry {
-    CaseTitle, Guidance, Patient, Insurance, Answer(usize), KitRisk, Toggle(usize), Bonus(usize), Risk(usize), Total, Exposure, Send,
+    CaseTitle, Guidance, Patient, Insurance, Answer(usize), KitRisk, Toggle(usize), Bonus(usize), Risk(usize), Total, Intake, Send,
 }
 
 fn at(x: i32, y: i32) -> Node {
@@ -611,14 +610,15 @@ fn spawn_clipboard(commands: &mut Commands, root: Entity, font: &TextFont, small
     }
     commands.spawn((ChildOf(footer),Entry::Total,Text::new(""),font.clone(),TextColor(INK),
         at(24,20),children![currency.clone()]));
-    commands.spawn((ChildOf(footer),Entry::Exposure,Text::new(""),small.clone(),TextColor(AMBER),at(208,20)));
+    commands.spawn((ChildOf(footer),Entry::Intake,Text::new(""),small.clone(),TextColor(INK),
+        Node { width:px(400), ..at(204,12) }));
     let treat = button(commands,footer,Choice::Treat,620,12,200);
     label(commands,treat,"TREAT IN EXAM");
     let send = button(commands,footer,Choice::Send,828,12,204);
     commands.spawn((ChildOf(send),Entry::Send,Text::new(""),font.clone(),TextColor(INK),FocusPolicy::Pass));
 }
 
-type ClipboardState = (u64, &'static str, Fees, super::chart::Decisions, [bool;3], i32, bool);
+type ClipboardState = (u64, &'static str, Fees, super::chart::Decisions, [bool;3], &'static str, &'static str, TreatmentZone, i32, bool);
 #[expect(clippy::too_many_arguments, reason = "Bevy injects system parameters and uses query filters for disjoint access")]
 pub(super) fn clipboard(
     mut rig: ResMut<Rig>, mut work: ResMut<Workspace>, mut clinic: ResMut<Clinic>,
@@ -710,13 +710,13 @@ pub(super) fn clipboard(
         if work.case.wrong_room { bill.supplies += 28; bill.risk += 18; }
         bill
     });
-    let risk = c.risk(bill.risk);
+    let person = work.case.record.character;
     let guidance = blocker.unwrap_or_else(|| {
         if work.case.exam.submitted { "CHART SIGNED" }
         else if work.case.spotted || work.case.exam.located { "VERIFY SITE AND SEND TO OP" }
         else { work.case.guidance() }
     });
-    let key = (work.case.record.seed, guidance, fees, d, asked, risk, paid);
+    let key = (work.case.record.seed, guidance, fees, d, asked, person.id, work.case.def.label, work.case.zone(), bill.net(), paid);
     if *previous == Some(key) { return; }
     *previous = Some(key);
     for (entry,mut text) in &mut entries {
@@ -724,21 +724,19 @@ pub(super) fn clipboard(
             Entry::CaseTitle => work.case.def.label.into(),
             Entry::Guidance => guidance.into(),
             Entry::Patient => format!("{} {}   /   AGE {}   /   #{}",chart.name.0,chart.name.1,chart.age,chart.id),
-            Entry::Insurance => format!("INSURANCE  {}    /    VIP  {}",chart.insurance,if chart.vip { "YES" } else { "NO" }),
+            Entry::Insurance => format!("INSURANCE  {}",chart.insurance),
             Entry::Answer(i) => if asked[i] { chart.answers[i] } else { "Click to ask." }.to_owned(),
-            Entry::KitRisk if d.path == Path::Placebo => format!("ACCEPTANCE {}%   /   REFUSAL +24 SUSPICION",chart.acceptance()),
-            Entry::KitRisk if d.path==Path::Cheap => {
-                let blade = if work.case.plan.spec.steps.iter().any(|s| s.kind==super::procedure::Action::Access) {
-                    "   /   CHOOSE BLADE IN OP"
-                } else { "" };
-                format!("LEFT DRAWER   /   +{} SUSPICION\nOFFICE VODKA +{} RISK{blade}",c.risk(d.path.risk()),super::chart::OFFICE_PREP_SUSPICION)
-            }
+            Entry::KitRisk if d.path == Path::Placebo => "PATIENT MAY REFUSE".into(),
+            Entry::KitRisk if d.path==Path::Cheap => "LEFT DRAWER   /   UNSTERILE KIT".into(),
             Entry::KitRisk => "STERILE TRAY   /   NO ADDED RISK".into(),
             Entry::Toggle(i) => if [d.extra_scan,d.reha_referral,d.over_60_joint][i] { "ON" } else { "OFF" }.to_owned(),
             Entry::Bonus(i) => format!("+{} ",fees.extras[i].0),
-            Entry::Risk(i) => format!("+{} SUSPICION",fees.extras[i].1),
-            Entry::Total => format!("{}  {:+} ",if paid { "NET" } else { "MAX NET" },bill.net()),
-            Entry::Exposure => format!("SUSPICION  +{risk}    /    AUDIT AT {}",c.risk_limit()),
+            Entry::Risk(i) => if fees.extras[i].1>0 { "REVIEW RISK" } else { "STANDARD" }.into(),
+            Entry::Total => format!("{}  {:+} ",if paid { "NET" } else { "ESTIMATE" },bill.net()),
+            Entry::Intake => {
+                let [opening, clue] = person.dialogue.intake_lines;
+                format!("{opening}\n{clue}")
+            }
             Entry::Send => if blocker.is_some() { "SEND TO OP LOCKED" }
                 else if locked { "RETURN TO OP" } else { "SEND TO OP" }.to_owned(),
         };
@@ -750,9 +748,9 @@ pub(super) fn clipboard(
 pub(super) struct Ledger;
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Balance { Cash, Due, Suspicion }
+pub(super) enum Balance { Cash, Due }
 
-type LedgerState = (i32,i32,i32,i32,bool);
+type LedgerState = (i32,i32,i32,bool);
 pub(super) fn accounts(work: Res<Workspace>, clinic: Res<Clinic>, rig: Res<Rig>,
     mut ledger: Single<&mut Node, With<Ledger>>,
     mut fields: Query<(&Balance, &mut Text)>,
@@ -763,14 +761,13 @@ pub(super) fn accounts(work: Res<Workspace>, clinic: Res<Clinic>, rig: Res<Rig>,
     if ledger.display != visible(show) { ledger.display = visible(show); }
     let due = if c.day_complete() { 0 } else { c.bills() + c.story.as_ref().map_or(0, |s| s.debt.min(100)) };
     let preview = work.preview.is_some();
-    let key = (c.cash,due,c.heat,c.cases,preview);
+    let key = (c.cash,due,c.cases,preview);
     if *previous == Some(key) { return; }
     *previous = Some(key);
     for (field,mut text) in &mut fields {
         let value = match *field {
             Balance::Cash => format!("{} {} ",if preview { "PREVIEW CASH" } else { "CASH" }, c.cash),
             Balance::Due => format!("BILL DUE {due} "),
-            Balance::Suspicion => format!("SUSPICION {}%",c.heat.clamp(0,100)),
         };
         if text.0 != value { text.0 = value; }
     }
@@ -803,11 +800,17 @@ pub(super) fn update(
     let p = &work.case.plan;
     let mut line = [0; 48];
     let op = rig.room == Room3d::Op;
+    let script = &work.case.record.character.dialogue;
     let hint = if op && p.insufficient && rig.station == Station::Patient {
             super::displays::caption(&mut line, format_args!("Insufficient cash (${}) — use Cheap Scalpel", p.blade.use_cost))
         }
-        else if let Some(line) = p.patient_line().filter(|_| op) { line }
+        else if let Some(line) = p.patient_line(script).filter(|_| op) { line }
         else if work.notice.1 > 0. { work.notice.0 }
+        else if rig.room==Room3d::Exam && rig.station==Station::Overview && rig.hover.is_none()
+            && !work.case.exam.submitted { script.intake_lines[1] }
+        else if op && work.test_cash.is_some() && rig.station==Station::Patient && !carrying
+            && !work.case.done() && !p.blade_selected && !p.engaged() && p.incision.mark == 0.
+            && p.summary.used.is_empty() { script.intake_lines[1] }
         else if rig.room==Room3d::Exam && rig.station==Station::Patient && !carrying && !rig.expanded
             && !work.case.exam.submitted && !work.case.spotted && !work.case.exam.located { work.case.guidance() }
         else if rig.station==Station::Overview && rig.room==Room3d::Op && work.case.plan.dressing
@@ -850,7 +853,7 @@ pub(super) fn update(
                 let display = if hint.is_empty() { Display::None } else { Display::Flex };
                 if node.display != display { node.display = display; }
                 color.set_if_neq(TextColor(if hint==super::cases::EXTRA_SCAN || hint == "LOW CASH" || p.interrupted() || p.insufficient || hint.starts_with("TRANSFER") || hint.starts_with("EXAM ONLY") { AMBER } else { INK }));
-                if text.0 != hint { text.0 = hint.into(); }
+                if text.0 != hint { text.0.clear(); text.0.push_str(hint); }
                 continue;
             }
             Field::Cash => {

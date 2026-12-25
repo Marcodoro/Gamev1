@@ -88,6 +88,240 @@ fn only_a_real_cut_reserves_the_fee_and_a_broke_clinic_can_always_cut() {
 }
 
 #[test]
+fn each_character_settles_one_base_fee_and_one_signed_response() {
+    // All values below are independent of the registry implementation.
+    for (name, shortcut, cooling, bonus, gross) in [
+        ("dockhand", 0, 0, 0, 200),
+        ("fixer_suit", 0, 0, 1, 250),
+        ("connected_local", 2, -1, 1, 200),
+        ("litigious_vip", 2, -1, 1, 270),
+        ("cheapskate_cab", 0, 0, 0, 170),
+        ("med_student", 1, 0, 1, 190),
+    ] {
+        let person = patients::PATIENTS.iter().find(|p| p.id == name).unwrap();
+        let words = &person.dialogue;
+        for (pairs, start, sloppy) in [
+            (2, 8, false),
+            (5, 8, false),
+            (5, 0, false),
+            (5, 8, true),
+            (2, 8, true),
+        ] {
+            let (game, mut work, mut hub) = clinic();
+            let seat = hub
+                .queue
+                .iter()
+                .flatten()
+                .find(|e| e.def.visibility == cases::CaseVisibility::Surface)
+                .unwrap()
+                .seat;
+            hub.visit(Target::Seat(seat), &mut work);
+            let case = &mut work.case;
+            case.record.character = person;
+            case.exam.zone = case.zone();
+            case.exam.kind = case.record.true_kind;
+            case.submit();
+            let p = &mut case.plan;
+            while !p.suturing() {
+                p.finish();
+            }
+            for i in 0..pairs {
+                p.sew_pair(i);
+            }
+            p.finish_seal().unwrap();
+            if sloppy {
+                p.summary.cut.mistakes = 2;
+            }
+            while !p.done() {
+                p.finish();
+            }
+            let early = pairs < 5;
+            let response = if sloppy {
+                words.report_reaction_complication
+            } else if early {
+                words.report_reaction_shortcut
+            } else {
+                words.report_reaction_clean
+            };
+            assert_eq!(words.report(&p.summary), response);
+            let c = work.preview.as_mut().unwrap();
+            c.heat = start;
+            // Administrative discounts on generic risk cannot erase the tell.
+            c.care = false;
+            let fees = chart::Fees {
+                base: 200,
+                ..case.fees(&game, c)
+            };
+            let before = c.clone();
+            let preview = case.report(fees).0;
+            assert_eq!(*c, before);
+            assert!(resolve_procedure_outcome(case, c, fees));
+            let bill = case.record.receipt.unwrap();
+            assert_eq!(bill, preview);
+            let delta = if early {
+                shortcut
+            } else if !sloppy {
+                cooling
+            } else {
+                0
+            } + if sloppy { bonus } else { 0 };
+            assert_eq!(bill.lines.patient_delta, delta, "{name}/{pairs}");
+            assert_eq!(
+                bill.payout,
+                gross
+                    - if early {
+                        chart::EARLY_CLOSE_DEDUCTION
+                    } else {
+                        0
+                    },
+                "{name}"
+            );
+            assert_eq!(c.cash, before.cash + bill.net());
+            assert_eq!(c.heat, (start + delta).max(0), "{name}/{pairs}");
+            assert_eq!(c.daily.daily_suspicion_delta, c.heat - start);
+            assert_eq!(c.daily.daily_cash_delta, bill.net());
+            let posted = c.clone();
+            assert!(!resolve_procedure_outcome(case, c, fees));
+            assert_eq!(*c, posted);
+        }
+    }
+}
+
+#[test]
+fn returning_without_a_blade_clears_the_external_snag_but_keeps_the_person() {
+    let (mut game, mut work, mut hub) = clinic();
+    let seat = hub
+        .queue
+        .iter()
+        .flatten()
+        .find(|e| e.def.visibility == cases::CaseVisibility::ExternalVisible)
+        .unwrap()
+        .seat;
+    hub.visit(Target::Seat(seat), &mut work);
+    work.case.spot();
+    work.case.submit();
+    let person = work.case.record.character;
+    work.case.plan.summary.extraction.snags = 1;
+    assert!(!work.case.plan.blade_selected && !work.case.plan.closure.armed);
+    assert_eq!(
+        person.dialogue.report(&work.case.plan.summary),
+        person.dialogue.report_reaction_complication
+    );
+    hub.arrive(&mut work, &mut game);
+    assert_eq!(work.case.record.character.id, person.id);
+    assert!(!work.case.plan.summary.incident());
+    assert!(work.case.record.receipt.is_none());
+    assert_eq!(hub.day.patients_completed_today, 0);
+}
+
+#[test]
+fn chair_chart_and_attempt_have_separate_lifetimes() {
+    for seed in 0..24 {
+        let (mut game, mut work, _) = clinic();
+        let mut hub = ClinicState::default();
+        work.case = cases::Case::first(seed);
+        hub.arrive(&mut work, &mut game);
+        let mut previous = None;
+        for visit in 0..PATIENTS_PER_DAY {
+            let seats = hub.queue.map(Option::unwrap);
+            for (i, e) in seats.iter().enumerate() {
+                assert!(
+                    seats[..i]
+                        .iter()
+                        .all(|other| other.character.id != e.character.id)
+                );
+                assert_ne!(previous, Some(e.character.id));
+            }
+            // Also exercise manual selection of a freshly refilled seat.
+            let entry = if seed % 2 == 0 {
+                hub.next().unwrap()
+            } else {
+                seats[seed as usize % seats.len()]
+            };
+            hub.visit(Target::Seat(entry.seat), &mut work);
+            assert_eq!(work.case.record.character.id, entry.character.id);
+            previous = Some(entry.character.id);
+            if visit == 0 {
+                work.case.plan.blade_selected = true;
+                work.case.plan.summary.cut.mistakes = 1;
+                hub.arrive(&mut work, &mut game);
+                assert!(!work.case.plan.summary.incident());
+                assert_eq!(work.case.record.character.id, entry.character.id);
+            }
+            work.case.exam.zone = work.case.zone();
+            work.case.exam.located = true;
+            work.case.submit();
+            while !work.case.done() {
+                work.case.plan.finish();
+            }
+            hub.settle(&mut work, &mut game);
+            hub.arrive(&mut work, &mut game);
+            assert!(hub.active_patient.is_none());
+        }
+        hub.start_day(&mut work, &mut game);
+        assert!(hub.active_patient.is_none());
+        assert!(work.case.record.receipt.is_none() && !work.case.plan.summary.incident());
+        let next = hub.next().unwrap();
+        assert_eq!(work.case.record.character.id, next.character.id);
+        hub.visit(Target::Next, &mut work);
+        let replacement = cases::cycle_seed(next.seed);
+        let new_profile = hub.replace_unsigned(replacement);
+        assert_ne!(new_profile.id, next.character.id);
+        assert_eq!(hub.active_patient.unwrap().character.id, new_profile.id);
+        work.session = None;
+        work.enter(&game);
+        hub.arrive(&mut work, &mut game);
+        assert!(hub.active_patient.is_none());
+        assert_eq!(hub.day.day_number, 1);
+        assert_eq!(hub.day.totals, Default::default());
+        assert_eq!(
+            work.case.record.character.id,
+            hub.next().unwrap().character.id
+        );
+    }
+}
+
+#[test]
+fn missed_ink_and_repaired_nick_have_distinct_voices_and_one_incident_bonus() {
+    for person in patients::PATIENTS {
+        let (_, mut work, mut hub) = access_case();
+        let p = &mut work.case.plan;
+        let script = &person.dialogue;
+        assert_ne!(
+            script.complication_barks.vessel,
+            script.complication_barks.messy
+        );
+        let h = p.spec.anatomy.half.x;
+        let vessel = p.spec.anatomy.hazards[0].center.z;
+        trace(&mut hub, p, 0., h);
+        p.choose_blade(CHEAP.tool);
+        trace(&mut hub, p, -vessel, -h * 0.4);
+        assert_eq!(
+            p.patient_line(script),
+            Some(script.complication_barks.messy)
+        );
+        trace(&mut hub, p, vessel, h);
+        assert!(p.interrupted());
+        assert_eq!(
+            p.patient_line(script),
+            Some(script.complication_barks.vessel)
+        );
+        p.sew_pair(0);
+        assert!(!p.interrupted());
+        assert_eq!(
+            script.report(&p.summary),
+            script.report_reaction_complication
+        );
+        assert_eq!(
+            person.behavior.suspicion(&p.summary, true),
+            person.behavior.complication_suspicion_bonus
+        );
+        work.case.restart_operation();
+        assert!(work.case.plan.patient_line(script).is_none());
+    }
+}
+
+#[test]
 fn signed_invoices_drive_the_day_once_and_only_start_day_opens_a_new_queue() {
     let (mut game, mut work, mut hub) = access_case();
     let initial = work.career(&game).clone();
@@ -284,7 +518,11 @@ fn vessel_contact_interrupts_access_until_the_last_repair_eyelet() {
         trace(&mut hub, p, z, h);
         assert!(p.interrupted() && p.summary.complications[0].state == ComplicationState::Active);
         assert_eq!(p.current().label, p.spec.anatomy.hazards[0].label);
-        assert!(p.patient_line().unwrap().contains("Fix that"));
+        let script = &work.case.record.character.dialogue;
+        assert_eq!(
+            p.patient_line(script),
+            Some(script.complication_barks.vessel)
+        );
         assert!(p.cutting() && p.stitching() && p.finish_seal().is_err());
         assert_eq!(p.stitches().site.profile.pairs, expected);
         let partial = p.incision.progress;
@@ -312,7 +550,11 @@ fn vessel_contact_interrupts_access_until_the_last_repair_eyelet() {
         );
         assert_eq!(p.closure.count(), 0);
         assert_eq!(p.summary.complications[0].hazard.id, cases::AORTA.id);
-        assert!(p.patient_line().unwrap().contains("finish it cleanly"));
+        assert!(
+            p.patient_line(script)
+                .unwrap()
+                .contains("finish it cleanly")
+        );
         assert_eq!(p.incision.progress, partial);
         trace(&mut hub, p, 0., h);
         assert!(p.accessed && !p.interrupted());

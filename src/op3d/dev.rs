@@ -2,6 +2,7 @@
 use super::{
     AMBER, CHARCOAL, Clinic, Mode, Rig, Room3d, Rooms, Station, TEAL, Workspace,
     cases::{self, CaseDef, REGISTRY},
+    patients::PATIENTS,
     procedure::Phase,
     scene::TablePlacement,
     tools, ui, viewport,
@@ -11,11 +12,21 @@ use bevy::prelude::*;
 pub(super) const MIN_BLOOD: f32 = 0.10;
 pub(super) const MAX_BLOOD: f32 = 4.;
 const TEST_CREDIT: i32 = 500;
-const WIDTH: f32 = 376.;
+const CASE_WIDTH: f32 = 344.;
+const NAME_WIDTH: f32 = 168.;
+const CELL: f32 = 36.;
+const NAMES: f32 = GAP + CASE_WIDTH + GAP;
+const GRID: f32 = NAMES + NAME_WIDTH;
+const WIDTH: f32 = GRID + CELL * REGISTRY.len() as f32 + GAP;
 const GAP: f32 = 16.;
 const TOP: f32 = 48.;
 const ROW: f32 = 32.;
-const ACTIONS: f32 = TOP + ROW * REGISTRY.len() as f32 + 8.;
+const ROWS: usize = if PATIENTS.len() > REGISTRY.len() {
+    PATIENTS.len()
+} else {
+    REGISTRY.len()
+};
+const ACTIONS: f32 = TOP + ROW * ROWS as f32 + 8.;
 const TRACK: f32 = ACTIONS + 126.;
 const HEIGHT: f32 = TRACK + 32.;
 const INK: Color = Color::srgb_u8(232, 230, 220);
@@ -65,6 +76,9 @@ pub(super) struct Panel {
 pub(super) enum Action {
     Close,
     Case(usize),
+    Intake(usize),
+    Pair(usize, usize),
+    Guide,
     Jump,
     Credit,
     Reset,
@@ -78,8 +92,16 @@ impl Action {
         let w = WIDTH - GAP * 2.;
         let half = (w - 8.) * 0.5;
         let (x, y, width, h) = match self {
-            Self::Close => (GAP, 8., w, 32.),
-            Self::Case(i) => (GAP, TOP + i as f32 * ROW, w, ROW - 4.),
+            Self::Close => (GAP, 8., CASE_WIDTH, 32.),
+            Self::Guide => (NAMES, 8., WIDTH - NAMES - GAP, 32.),
+            Self::Case(i) => (GAP, TOP + i as f32 * ROW, CASE_WIDTH, ROW - 4.),
+            Self::Intake(i) => (NAMES, TOP + i as f32 * ROW, NAME_WIDTH - 4., ROW - 4.),
+            Self::Pair(i, j) => (
+                GRID + j as f32 * CELL,
+                TOP + i as f32 * ROW,
+                CELL - 4.,
+                ROW - 4.,
+            ),
             Self::Jump => (GAP, ACTIONS, half, ROW),
             Self::Reset => (GAP + half + 8., ACTIONS, half, ROW),
             Self::Credit => (GAP, ACTIONS + 40., w, ROW),
@@ -95,8 +117,20 @@ impl Action {
         }
         if (TOP..ACTIONS).contains(&point.y) {
             let i = ((point.y - TOP) / ROW) as usize;
-            let a = Self::Case(i);
-            return (i < REGISTRY.len() && a.rect().contains(point)).then_some(a);
+            let a = if point.x < NAMES && i < REGISTRY.len() {
+                Self::Case(i)
+            } else if i >= PATIENTS.len() {
+                return None;
+            } else if point.x < GRID {
+                Self::Intake(i)
+            } else {
+                let col = ((point.x - GRID) / CELL) as usize;
+                if col >= REGISTRY.len() {
+                    return None;
+                }
+                Self::Pair(i, col)
+            };
+            return a.rect().contains(point).then_some(a);
         }
         [
             Self::Close,
@@ -136,7 +170,10 @@ pub(super) fn spawn(commands: &mut Commands, parent: Entity) {
         .id();
     let mut row = |action: Action, label: String| {
         let r = action.rect();
-        let plain = matches!(action, Action::Close | Action::Readout | Action::Fill);
+        let plain = matches!(
+            action,
+            Action::Close | Action::Readout | Action::Fill | Action::Guide
+        );
         commands.spawn((
             ChildOf(root),
             action,
@@ -173,7 +210,20 @@ pub(super) fn spawn(commands: &mut Commands, parent: Entity) {
                 cases::Rarity::Common => "COMMON",
             }
         };
-        row(Action::Case(i), format!("{}  /  {suffix}", d.label));
+        row(
+            Action::Case(i),
+            format!("{}   {}  /  {suffix}", i + 1, d.label),
+        );
+    }
+    row(
+        Action::Guide,
+        "NAME   /   EXAM                 NUMBER   /   OPEN IN OP".into(),
+    );
+    for (i, p) in PATIENTS.iter().enumerate() {
+        row(Action::Intake(i), p.display_role_debug.into());
+        for j in 0..REGISTRY.len() {
+            row(Action::Pair(i, j), (j + 1).to_string());
+        }
     }
     row(Action::Jump, "JUMP TO OP".into());
     row(Action::Reset, "RESET STATE".into());
@@ -185,7 +235,13 @@ pub(super) fn spawn(commands: &mut Commands, parent: Entity) {
 
 // Park the entire live workspace, including the original physics worlds. No
 // day, seat, patient, tool purchase or paid invoice leaves this sandbox.
-fn jump(work: &mut Workspace, panel: &mut Panel, def: &'static CaseDef) {
+fn jump(
+    work: &mut Workspace,
+    panel: &mut Panel,
+    def: &'static CaseDef,
+    person: super::patients::CharacterProfile,
+    room: Room3d,
+) {
     let seed = work.case.record.seed;
     let zone = if def.site().regions.contains(&work.case.zone()) {
         work.case.zone()
@@ -199,15 +255,17 @@ fn jump(work: &mut Workspace, panel: &mut Panel, def: &'static CaseDef) {
         notice: (def.label, 1.5),
         ..default()
     };
-    demo.case.practice = true;
-    demo.case.exam.vitals.xray(zone);
-    demo.case.exam.located = true;
-    demo.case.plan.located = true;
-    demo.case.scan_result = false;
-    let plan = &mut demo.case.plan;
-    if !def.steps.is_empty() {
-        while !plan.done() && plan.current().phase == Phase::Prep {
-            plan.finish();
+    demo.case.record.character = person;
+    if room == Room3d::Op {
+        demo.case.practice = true;
+        demo.case.exam.vitals.xray(zone);
+        demo.case.exam.located = true;
+        let plan = &mut demo.case.plan;
+        plan.located = true;
+        if !def.steps.is_empty() {
+            while !plan.done() && plan.current().phase == Phase::Prep {
+                plan.finish();
+            }
         }
     }
     demo.loaned.extend_from_slice(&tools::CATALOG);
@@ -264,11 +322,23 @@ pub(super) fn input(
         panel.hover = pos.and_then(Action::hit);
         if click && let Some(action) = panel.hover {
             match action {
-                Action::Case(_) | Action::Jump | Action::Reset => {
-                    let def = if let Action::Case(i) = action {
-                        &REGISTRY[i]
+                Action::Case(_)
+                | Action::Pair(..)
+                | Action::Intake(_)
+                | Action::Jump
+                | Action::Reset => {
+                    let def = match action {
+                        Action::Case(i) | Action::Pair(_, i) => &REGISTRY[i],
+                        _ => work.case.def,
+                    };
+                    let person = match action {
+                        Action::Pair(i, _) | Action::Intake(i) => &PATIENTS[i],
+                        _ => work.case.record.character,
+                    };
+                    let room = if matches!(action, Action::Intake(_)) {
+                        Room3d::Exam
                     } else {
-                        work.case.def
+                        Room3d::Op
                     };
                     if action == Action::Reset {
                         panel.funds = 0;
@@ -276,11 +346,18 @@ pub(super) fn input(
                     if panel.parked.is_none() {
                         panel.origin = Some((std::mem::take(&mut *rig), mode.menu));
                     }
-                    jump(&mut work, &mut panel, def);
+                    jump(&mut work, &mut panel, def, person, room);
                     mode.menu = ui::MenuState::Hidden;
-                    rig.enter(Room3d::Op);
-                    rig.go(Station::Patient, &table);
-                    rooms.show(&mut commands, Some(Room3d::Op));
+                    rig.enter(room);
+                    rig.go(
+                        if room == Room3d::Exam {
+                            Station::Clipboard
+                        } else {
+                            Station::Patient
+                        },
+                        &table,
+                    );
+                    rooms.show(&mut commands, Some(room));
                     panel.open = false;
                     panel.consumed = true;
                 }
@@ -306,7 +383,9 @@ pub(super) fn input(
     } else if panel.parked.is_some() && !panel.consumed && window.focused {
         let back = escape && !rig.zoomed() && rig.locked()
             || click && ui::button_at(&window, &rig, &work.case) == Some(ui::Button::Back)
-            || rig.pending.is_some()
+            || rig
+                .pending
+                .is_some_and(|door| !(rig.room == Room3d::Exam && door == Station::OpDoor))
             || keys.just_pressed(KeyCode::F7);
         if back {
             *work = *panel.parked.take().unwrap();
@@ -385,7 +464,8 @@ pub(super) fn render(
                 }
                 AMBER
             }
-            Action::Readout => CHARCOAL,
+            Action::Readout | Action::Guide => CHARCOAL,
+            Action::Intake(i) if work.case.record.character.id == PATIENTS[i].id => TEAL,
             _ if panel.hover == Some(action) => TEAL,
             Action::Close => CHARCOAL,
             _ => CONTROL,
@@ -447,6 +527,22 @@ mod tests {
             .iter()
             .position(|d| !d.site().profile.hazards.is_empty())
             .unwrap();
+        let initial = app.world().resource::<Workspace>().case.record.character.id;
+        let alternate = PATIENTS.iter().position(|p| p.id != initial).unwrap();
+        click(&mut app, Action::Intake(alternate));
+        assert_eq!(
+            app.world().resource::<Workspace>().case.record.character.id,
+            PATIENTS[alternate].id
+        );
+        assert!(app.world().resource::<Rig>().room == Room3d::Exam);
+        toggle(&mut app);
+        click(&mut app, Action::Pair(alternate, row));
+        assert!(app.world().resource::<Rig>().room == Room3d::Op);
+        assert_eq!(
+            app.world().resource::<Workspace>().case.record.character.id,
+            PATIENTS[alternate].id
+        );
+        toggle(&mut app);
         click(&mut app, Action::Case(row));
         let work = app.world().resource::<Workspace>();
         assert!(work.case.plan.cutting() && work.case.show_film() && !work.case.rebuild);
@@ -489,6 +585,7 @@ mod tests {
         let work = app.world().resource::<Workspace>();
         assert_eq!(work.test_cash, None);
         assert_eq!(work.case.record.seed, seed);
+        assert_eq!(work.case.record.character.id, initial);
         assert!(app.world().resource::<Mode>().menu == ui::MenuState::Main);
     }
 
@@ -510,6 +607,27 @@ mod tests {
     }
 
     #[test]
+    fn each_character_case_cell_is_clickable_and_isolated() {
+        let mut work = Workspace::default();
+        let mut panel = Panel::default();
+        for (i, p) in PATIENTS.iter().enumerate() {
+            let name = Action::Intake(i);
+            assert!(Action::hit(name.rect().center()) == Some(name));
+            for (j, d) in REGISTRY.iter().enumerate() {
+                let cell = Action::Pair(i, j);
+                assert!(Action::hit(cell.rect().center()) == Some(cell));
+                work.case.plan.summary.cut.trauma = 4.;
+                jump(&mut work, &mut panel, d, p, Room3d::Op);
+                assert!(std::ptr::eq(work.case.def, d));
+                assert_eq!(work.case.record.character.id, p.id);
+                assert!(work.case.plan.patient_line(&p.dialogue).is_none());
+                assert!(work.case.record.receipt.is_none() && !work.case.plan.summary.incident());
+            }
+        }
+        assert!(HEIGHT + GAP * 2. <= 496. && WIDTH + GAP * 2. <= 1144.);
+    }
+
+    #[test]
     fn every_case_button_rebuilds_an_isolated_procedure() {
         let mut work = Workspace::default();
         let mut panel = Panel::default();
@@ -520,7 +638,8 @@ mod tests {
             work.case.plan.summary.fees = 35;
             work.case.plan.summary.cut.trauma = 7.;
             work.case.plan.incision.mark = 1.;
-            jump(&mut work, &mut panel, def);
+            let person = work.case.record.character;
+            jump(&mut work, &mut panel, def, person, Room3d::Op);
             assert!(std::ptr::eq(work.case.def, def));
             assert!(work.case.active(Room3d::Op) && work.case.rebuild);
             assert_eq!(work.test_cash, Some(panel.funds));

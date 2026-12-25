@@ -18,6 +18,7 @@ mod loss;
 mod procedure;
 mod office;
 mod patient;
+mod patients;
 mod physics;
 mod rooms;
 mod rhythm;
@@ -1444,7 +1445,8 @@ mod tests {
         assert_eq!(game.c,before);
         while !work.case.plan.done() { work.case.plan.finish(); }
         work.settle(&mut game);
-        let gross = fees.base + fees.extras.iter().map(|e| e.0).sum::<i32>();
+        let reward = (fees.base as f32 * work.case.record.character.behavior.payout_multiplier).round() as i32;
+        let gross = reward + fees.extras.iter().map(|e| e.0).sum::<i32>();
         assert_eq!(game.c.cash,before.cash+gross-6);
         assert_eq!((game.c.receipts,game.c.expenses,game.c.stock.spent),(gross,6,6));
         assert_eq!(game.c.heat,9+12+fees.extras[1].1+46);

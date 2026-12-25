@@ -79,6 +79,9 @@ impl Canvas<'_> {
         for (i,c) in word.chars().enumerate() {
             let glyph = match c {
                 '€' => [7,8,30,8,30,8,7],
+                '\'' => [4,4,8,0,0,0,0],
+                ',' => [0,0,0,0,0,4,8],
+                '?' => [14,17,1,2,4,0,4],
                 '$' => [4,15,20,14,5,30,4],
                 '(' => [2,4,8,8,8,4,2],
                 ')' => [8,4,2,2,2,4,8],
@@ -394,7 +397,7 @@ pub(super) enum Display { Xray, Signal, Vitals, Hud, Wave, Wide, WideWave, Strip
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 struct Stamp {
-    film: Film, seed: u64, zone: TreatmentZone, step: usize, fill: i32,
+    film: Film, seed: u64, character: &'static str, zone: TreatmentZone, step: usize, fill: i32,
     phase: u32, distant: bool, noisy: bool,
 }
 
@@ -529,7 +532,7 @@ pub(super) fn refresh(work: Res<Workspace>, rig: Res<Rig>, time: Res<Time>, clin
     let active = case.active(rig.room);
     let patient = rig.station==Station::Patient;
     let chart = rig.station==Station::Monitor || (exam && patient && (work.exam_bench.held().is_some() || rig.expanded));
-    let mut stamp = Stamp { film: case.film(), seed: case.record.seed, zone: case.zone(), step: p.index,
+    let mut stamp = Stamp { film: case.film(), seed: case.record.seed, character: case.record.character.id, zone: case.zone(), step: p.index,
         fill: if case.done() { 100 } else { (p.current().progress*100.).round() as i32 },
         phase: 0, distant: !rig.zoomed(), noisy: p.noisy() };
     let tick = tick(&time);
@@ -703,8 +706,8 @@ impl Canvas<'_> {
             if let Some(id) = out {
                 self.button(PRIMARY,"CLEAN RETURN",false);
                 if work.can_stash(id) {
-                    use super::chart::{DRAWER_SAVING,DRAWER_SUSPICION};
-                    self.button(AUX,caption(&mut buf,format_args!("DRAWER +{DRAWER_SAVING}€  RISK +{DRAWER_SUSPICION}")),true);
+                    use super::chart::DRAWER_SAVING;
+                    self.button(AUX,caption(&mut buf,format_args!("DRAWER +{DRAWER_SAVING}€  RISK")),true);
                 } else {
                     self.ink_label("CLEANING INCLUDED",168,29,PALE);
                 }
@@ -741,7 +744,7 @@ impl Canvas<'_> {
                 }
             }
         }
-        if step.allow_skip { self.button(AUX,"SKIP  /  RISK +",true); }
+        if step.allow_skip { self.button(AUX,"SKIP  /  RISK",true); }
     }
 
     fn tray(&mut self,work: &Workspace,room: Room3d) {
@@ -772,10 +775,11 @@ impl Canvas<'_> {
         let c = &work.case;
         let p = &c.plan;
         let r = &c.record;
-        let (quote,rep) = c.report(c.fees(game,work.career(game)));
-        let bill = r.receipt.unwrap_or(quote);
-        let suspicion = r.purchase_risk + if c.practice {bill.risk} else {r.suspicion};
-        let reputation = if c.practice {rep} else {r.reputation};
+        let (bill,reputation) = if let Some(paid)=r.receipt {
+            (paid,r.reputation)
+        } else {
+            c.report(c.fees(game,work.career(game)))
+        };
         let prep = c.prep_quality();
         let accuracy = p.accuracy();
         let score = (accuracy*3 + prep + p.stability.round() as i32)/5
@@ -786,7 +790,9 @@ impl Canvas<'_> {
         let outcome = if p.aborted() { "ABORTED" } else if bill.complaint { "COMPLAINT" } else if c.placebo() { "PLACEBO" }
             else if c.complications()>0 { "FOLLOW-UP" } else { "COMPLETE" };
         self.rect(0,0,360,232,DARK);
-        self.ink_label("OPERATION REPORT",64,12,PALE);
+        let title = if c.practice || work.test_cash.is_some() { "PRACTICE REPORT" }
+            else if work.preview.is_some() { "PREVIEW REPORT" } else { "SIGNED REPORT" };
+        self.ink_label(title,64,12,PALE);
         self.label(&format!("{}   /   {}",r.case_kind,c.zone().label()),238,12);
         self.rect(16,32,328,1,DIM);
         let accent = if score<70 || bill.complaint { HOT } else { PALE };
@@ -815,10 +821,12 @@ impl Canvas<'_> {
             self.ink_label(note,if bill.shortcuts.early() { 266 } else { 180 },130,HOT);
         }
         self.rect(16,140,328,1,DIM);
+        let pairs = bill.shortcuts.closure.map_or_else(|| "-".into(),
+            |x| format!("{}/{}",x.pairs_done,x.pairs_required));
         for (x,name,value) in [(60,"NET PAY",format!("{:+} €",bill.net()-r.purchases)),
-            (180,"SUSPICION",format!("{suspicion:+}")),(300,"REPUTATION",format!("{reputation:+}"))] {
+            (180,"SEAL",pairs),(300,"REPUTATION",format!("{reputation:+}"))] {
             self.ink_label(name,x,152,PALE);
-            self.ink_label(&value,x,168,if x==180 && suspicion>0 { HOT } else { CHALK });
+            self.ink_label(&value,x,168,CHALK);
         }
         if !c.placebo() {
             let notes=bill.shortcuts;
@@ -834,7 +842,9 @@ impl Canvas<'_> {
             self.label(&format!("{} MISTAKES    {} S DELAY    PEAK LOSS {}%    {}",
                 p.errors,p.delay as i32,p.loss.peak.round(),if p.flagged { "LATE RETURN" } else { "TOOLS IN" }),180,186);
         }
-        self.ink_label(if c.practice { "PRACTICE / ESTIMATE ONLY" } else if work.preview.is_some() {
-            "PREVIEW / SANDBOX INVOICE" } else { "CLINIC / INVOICE POSTED" },180,217,PALE);
+        let reaction = if c.placebo() { "NO PROCEDURE RECORDED" }
+            else { r.character.dialogue.report(&p.summary) };
+        self.rect(16,212,328,1,DIM);
+        self.ink_label(reaction,180,218,CHALK);
     }
 }

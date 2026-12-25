@@ -326,6 +326,7 @@ pub(super) struct Film {
 }
 
 pub(super) struct CaseRecord {
+    pub character: super::patients::CharacterProfile,
     pub seed: u64,
     pub chart: PatientChart,
     pub decisions: Decisions,
@@ -350,7 +351,7 @@ pub(super) struct CaseRecord {
 pub(super) enum CaseVisibility { ExternalVisible, InternalHidden, Surface }
 pub(super) const XRAY: u8=1;
 pub(super) const PROBE: u8=2;
-pub(super) const EXTRA_SCAN: &str="UNNECESSARY SCAN   +12 €   +6 SUSPICION";
+pub(super) const EXTRA_SCAN: &str="UNNECESSARY SCAN   /   REVIEW RISK";
 
 pub(super) struct Case {
     pub garment: super::garment::Garment,
@@ -431,7 +432,7 @@ impl Case {
     }
 
     pub fn from_def(seed: u64, def: &'static CaseDef, zone: TreatmentZone) -> Self {
-        let chart = PatientChart::new(seed);
+        let chart = PatientChart::for_visit(seed,Some((def,zone)));
         let mut object = procedure::Object::new(seed,chart.severity,def.rarity==Rarity::Rare,def.props);
         // Keep both lips within the 60 mm skin window at every generated angle.
         object.angle*=0.23;
@@ -447,6 +448,7 @@ impl Case {
         Self {
             garment:default(),spotted:false,
             record: CaseRecord {
+                character: super::patients::seeded(seed),
                 seed, chart, decisions: Decisions::default(), receipt: None, appearance_summary: String::new(),
                 case_kind: def.label, true_kind: def.id, true_zone: zone, diagnosed_kind: def.id, diagnosed_zone: zone,
                 exam_tools_used: Vec::new(), exam_skipped: true, diagnosis_correct: true, reputation: 0, suspicion: 0, purchases: 0, purchase_risk: 0, unnecessary_scans:0,
@@ -563,6 +565,9 @@ impl Case {
 
     pub fn report(&self,fees: Fees) -> (Invoice,i32) {
         let r = &self.record;
+        let terms = r.character.behavior;
+        let mut fees = fees;
+        if !self.placebo() { fees.base = terms.payout(fees.base); }
         let mut bill = r.decisions.outcome(r.chart,fees,r.diagnosis_correct);
         let mut rep = if bill.complaint { -3 } else { 2 };
         if !self.placebo() {
@@ -577,6 +582,15 @@ impl Case {
                 + 2*i32::from(p.critical)).min(15);
             bill.complaint |= p.critical || p.errors>=8;
             bill = super::clinic_hub::score_procedure(bill, &p.summary);
+            let clean = !bill.complaint && r.diagnosis_correct && p.errors == 0 && skips == 0
+                && !p.critical && !p.flagged && !self.wrong_room && !self.wrong_exam
+                && r.unnecessary_scans == 0 && r.purchase_risk == 0 && bill.risk == 0;
+            // Keep any explicit case surcharge above the standard Seal rate.
+            if let Some(result) = bill.shortcuts.closure.filter(|r| r.early()) {
+                bill.risk -= result.shortcut_suspicion.min(super::chart::EARLY_CLOSE_SUSPICION);
+            }
+            bill.lines.patient_delta = terms.suspicion(&p.summary, clean);
+            bill.risk += bill.lines.patient_delta;
         }
         // Room penalties are posted once, with the signed invoice.
         if self.wrong_room { bill.supplies += 28; bill.risk += 18; }
@@ -613,7 +627,7 @@ impl Case {
         if self.exam.submitted { return Err("CASE ALREADY SIGNED"); }
         if room==Room3d::Op {
             if !self.wrong_room { self.plan.delay += 20.; self.wrong_room = true; }
-            Err("EXAM ONLY / ROOM FEE 28 / SUSPICION +18")
+            Err("EXAM ONLY / ROOM FEE 28 / REVIEW RISK")
         } else {
             if !self.wrong_exam { self.plan.delay += 12.; self.wrong_exam = true; }
             Err("TRANSFER TO OP / REPUTATION -2")
@@ -704,14 +718,16 @@ pub(super) fn prepare(
         work.exam_bench.clear_patient();
         work.case = Case::first(seed);
         if work.test_cash.is_none() { hub.refresh_funds(&work, &clinic.game); }
-        if !signed && !practice { hub.replace_unsigned(seed); }
+        if !signed && !practice && work.test_cash.is_none() {
+            work.case.record.character = hub.replace_unsigned(seed);
+        }
         if practice { work.practice(); }
         work.drawer.close();
         work.notice = (work.case.def.label,2.);
     }
     if !work.case.rebuild && !table.is_changed() { return; }
     let seed = work.case.record.seed;
-    let a = patient::generate_appearance(seed);
+    let a = patient::appearance_for(seed, work.case.record.character.appearance);
     let object = work.case.plan.object;
     work.bench.prepare_pan(object);
     let work = &mut *work;
@@ -1083,7 +1099,7 @@ pub(super) mod tests {
         let work = world.resource::<Workspace>();
         let c = &work.case;
         assert_eq!(c.record.seed, cycle_seed(original));
-        assert_eq!(c.record.appearance_summary, patient::generate_appearance(c.record.seed).appearance_summary);
+        assert_eq!(c.record.appearance_summary, patient::appearance_for(c.record.seed,c.record.character.appearance).appearance_summary);
         assert!(work.bench.held().is_none() && c.def.visibility == Surface);
         assert!(c.plan.active_interrupt.is_none() && c.plan.summary.complications.is_empty() && c.plan.blade_fee() == 0);
         assert_eq!(c.plan.summary.shortcuts, Default::default());

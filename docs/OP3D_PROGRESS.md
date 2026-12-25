@@ -1,4 +1,4 @@
-# Minor Complications · Stage 5D.2 · Minor_Complicationsv0.9.10.3 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
+# Minor Complications · Stage 2A · Minor_Complicationsv0.9.11.0 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
 
 See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVED_TOOLS.md).
 
@@ -29,6 +29,12 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 - Heat and shoulder rows have zero weight and no template until complete kits return. Scheduled cases can use min_age Some(60).
 - Rerolls reject the last case, zone and size combination. Object shape, angle, seating, budget and extra fragment vary by seed.
 
+## Stage 2A · Patient characters
+
+- Read the [core loop](CORE_LOOP_VISION.md) and [patient design bible](PATIENT_DESIGN_BIBLE.md). Hover a chair or CALL NEXT for intake. Exam repeats the patient's words on the clipboard. Look for posture and one fitted accessory. A suit or a pair of glasses alone cannot tell you how someone will react.
+- A wandering blade or vessel nick prompts a brief response at the play edge. The report recalls the incident even after repair. Otherwise it reacts to the actual Seal. Clinic totals remain on the daily sheet. The profile scales the base procedure fee once. It does not scale supplies or extras.
+- F9 shows numbered cases on the left. Click a name for Exam on the current case or a number in that person's row for direct OP. The two inactive cases remain prep-only. JUMP TO OP retains the person. Back from the test room restores the live session. Practices never post an invoice.
+
 ## Pass 1C · Film, extraction and day close
 
 - Exam and Access use the same four-layer film. Matte air surrounds a tissue contour with bright cortex, dimmer marrow and joint gaps. The dense object and thin contrast trace share the OP site transform. Left arm, shoulder and torso use BRACHIAL ARTERY, AXILLARY ARTERY and AORTA respectively.
@@ -45,7 +51,7 @@ See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVE
 
 - Access uses your blade choice independently of the signed kit. RUSTY costs $0 and has a faster, wider, deeper cut. PROPER reserves $35 on first cutting contact. Lifting, marking and switching are free. The signed invoice includes the fee once. The existing unlimited build balance remains enabled.
 - On internal sites, sweeping across the thin vessel trace can nick the conduit. A fast slash adds reach even with PROPER. TAKE SUTURE and drag between matching eyes within 60 seconds. Resume the unfinished cut. The default repair needs one pair and costs 6 payout and 1 suspicion. A timeout ends the case with zero payout, a complaint and 8 extra suspicion.
-- Seal counts only its own stitches. FINISH (2/5) [RISK] keeps the two real bridges and leaves the other eyes open through dressing and report. This costs 12 payout and 1 suspicion. The report shows “2/5 pairs — optimistic”. A full set finishes automatically without the shortcut penalty.
+- Seal counts only its own stitches. FINISH (2/5) [RISK] keeps the two real bridges and leaves the other eyes open through dressing and report. This costs 12 payout. The patient determines the standard shortcut suspicion, from zero to two. The report shows “2/5 pairs — optimistic”. A full set finishes automatically without the shortcut penalty.
 - The budget kit retains its existing prep risk. Blade wear and loss follow actual cutting contact.
 - At tool count choose CLEAN RETURN (included in the quoted kit) or DRAWER on a used tool (+€1 saved, +1 suspicion per occupied bay). For a manual return, hold the tool, press T and release over the open drawer. Unwashed instruments settle in the drawer and block their bay for the rest of the case.
 - The surgical drape settles over the faceted patient profiles with gravity, tension and bending constraints at admission. Its binding remains pinned to the work site.

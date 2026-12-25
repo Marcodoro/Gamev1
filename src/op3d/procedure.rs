@@ -222,6 +222,14 @@ pub(super) struct ProcedureSummary {
 }
 
 impl ProcedureSummary {
+    pub fn messy_cut(&self) -> bool {
+        self.cut.mistakes > 0 || self.cut.trauma > 0.
+    }
+
+    pub fn incident(&self) -> bool {
+        self.messy_cut() || !self.complications.is_empty() || self.extraction.snags != 0
+    }
+
     fn new(hazards: usize) -> Self {
         Self {
             used: Vec::with_capacity(tools::CATALOG.len() + tools::SCALPELS.len()),
@@ -268,6 +276,7 @@ pub(super) struct ProcedurePlan {
     pub insufficient: bool,
     pub active_interrupt: Option<ComplicationInterrupt>,
     pub calm: f32,
+    messy_bark: f32,
     pub extracted: bool,
     pub dressing: bool,
     pub wash: super::fx::Wash,
@@ -323,7 +332,7 @@ impl ProcedurePlan {
             index: 0, object, fragment: false, accessed:false, incision:Incision::default(),
             extracted:false, dressing: false, wash: super::fx::Wash::default(),
             blade: tools::PRECISION, blade_selected: false,
-            insufficient: false, active_interrupt: None, calm: 0.,
+            insufficient: false, active_interrupt: None, calm: 0., messy_bark: 0.,
             previous: None, total_out: 0, located: false,
             elapsed: 0., budget: budget + (dice.next()%25) as f32-12., stress: 0., stability: reserve,
             loss: Loss::new(seed), pulse: baseline, baseline,
@@ -421,9 +430,11 @@ impl ProcedurePlan {
         self.done() && self.summary.complications.iter().any(|r| r.state == ComplicationState::Aborted)
     }
 
-    pub fn patient_line(&self) -> Option<&'static str> {
-        if self.interrupted() { Some("Hey—what did you just hit?! Fix that!") }
+    pub fn patient_line(&self, script: &super::patients::CharacterDialogueSpec) -> Option<&'static str> {
+        if self.done() { None }
+        else if self.interrupted() { Some(script.complication_barks.vessel) }
         else if self.calm > 0. { Some("Okay… just finish it cleanly.") }
+        else if self.messy_bark > 0. { Some(script.complication_barks.messy) }
         else { None }
     }
 
@@ -490,7 +501,11 @@ impl ProcedurePlan {
                     contact = hit.contact;
                     hit.end.clamp(-anatomy.half, anatomy.half)
                 };
+                let was_messy = self.summary.messy_cut();
                 self.incision.segment(anatomy, end, self.blade, &mut self.summary.cut);
+                if !was_messy && self.summary.messy_cut() && contact.is_none() {
+                    self.messy_bark = CALM_SECONDS;
+                }
                 if self.summary.cut.travel > before.travel || contact.is_some() {
                     self.summary.record_tool(self.blade.tool);
                     let distance = self.summary.cut.travel - before.travel;
@@ -773,6 +788,7 @@ impl ProcedurePlan {
         if self.current().kind==Verify { return; }
         self.elapsed += dt;
         self.calm = (self.calm - dt).max(0.);
+        self.messy_bark = (self.messy_bark - dt).max(0.);
         if let Some(i) = &mut self.active_interrupt {
             let record = &mut self.summary.complications[i.active.record];
             let HazardKind::MajorVessel { bleed_rate, .. } = record.hazard.kind;

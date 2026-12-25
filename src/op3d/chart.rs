@@ -149,6 +149,20 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_f9_case_keeps_the_name_but_matches_the_selected_site() {
+        let original = PatientChart::new(47);
+        for def in super::super::cases::REGISTRY {
+            for &zone in def.site().regions {
+                let c = super::super::cases::Case::from_def(47,def,zone);
+                let chart = c.record.chart;
+                assert_eq!(chart.name,original.name);
+                assert!(SYMPTOMS[def.id as usize][zone as usize].contains(&chart.answers[0]));
+                assert!((def.severity_range.0..=def.severity_range.1).contains(&chart.severity));
+            }
+        }
+    }
+
+    #[test]
     fn chart_and_outcomes_are_reproducible_and_age_gated() {
         let fees = Fees { base: 92, extras: [(22,12),(60,32),(112,46)] };
         let mut accepted = 0;
@@ -178,6 +192,12 @@ mod tests {
 
 impl PatientChart {
     pub fn new(seed: u64) -> Self {
+        Self::for_visit(seed, None)
+    }
+
+    // F9 can keep the person and seed while explicitly changing the case.
+    // The intake question must describe the same site as the film and rig.
+    pub fn for_visit(seed: u64, selected: Option<(&super::cases::CaseDef,super::patient::TreatmentZone)>) -> Self {
         let mut dice = Dice(seed ^ 0x640a_7722_91c2_ff01);
         let id = dice.next() % 900000 + 100000;
         let age = 19 + (dice.next() % 66) as i32;
@@ -185,7 +205,7 @@ impl PatientChart {
             0..=4 => "PUBLIC", 5..=7 => "PRIVATE", _ => "SELF-PAY",
         };
         let vip = dice.next().is_multiple_of(7);
-        let (def,zone) = super::cases::select(seed,age);
+        let (def,zone) = selected.unwrap_or_else(|| super::cases::select(seed,age));
         let (lo,hi) = def.severity_range;
         let severity = lo + (dice.next() % (hi-lo+1) as u32) as i32;
         let gullible = dice.next() % 5 < 2;
@@ -272,6 +292,7 @@ impl Shortcuts {
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ReportLines {
+    pub patient_delta: i32,
     pub complication: Option<&'static str>,
     pub mistakes: u16,
     pub trauma: i32,

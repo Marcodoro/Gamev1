@@ -1,49 +1,34 @@
-# Minor Complications — Core Loop & Design Vision (AI Onboarding Guide)
+# Minor Complications · Core loop vision
 
-> Purpose: Keep all future development and AI coding passes aligned on what makes **Minor Complications** (`Hospitalv1`) unique, cohesive, and addictive—without drifting into menu bloat, generic cozy hospital tropes, or blind clones of other games.
+Read with the [patient design bible](PATIENT_DESIGN_BIBLE.md), [art bible](LOW_POLY_ART_BIBLE.md), [style contract](STYLE_CONTRACT.md) and [UI principles](UI_DESIGN_PRINCIPLES.md).
 
----
+## Identity
 
-## 1. Game Identity
-**Minor Complications** is a **tactile, deadpan, back-alley urgent-care hustle** built in Rust / Bevy / Rapier3d.
-- **Tone:** Dry, restrained, slightly sketchy dark comedy (`"2/5 pairs — optimistic"`). Never slapstick ragdoll farce, never sterile cozy hospital tycoon, never neon/edgy gore.
-- **Visual Pillar:** Matte `#0E1314`, flat-faceted low-poly, clinical minimalism, non-graphic injuries/vessels. Strictly follow `docs/LOW_POLY_ART_BIBLE.md`, `docs/STYLE_CONTRACT.md`, and `docs/UI_DESIGN_PRINCIPLES.md`.
-- **Interaction Pillar:** Physics-first surgery (`Rapier3d`) where tools sit physically on the tray, cuts are unrailed/freehand from X-ray deduction, and mistakes create live physical complications rather than instant game-overs.
+Run a back-alley urgent-care clinic where an invoice can say “2/5 pairs — optimistic.” The humour comes from people trying to get on with their day. A hand on a physical tool commits the player to a choice. A remark from the person on the table changes how that choice feels. Use matte `#0E1314`, quiet chalk lettering, low-poly anatomy and dry reactions. Keep injuries synthetic and non-graphic.
 
----
+## What we borrow
 
-## 2. Design Inspirations (Synthesized, Never Copied Blindly)
-1. **Papers, Please — Observation & Pressure:**
-   - Core skill outside the wound is **reading discrepancies** (how a person looks vs. what they claim) under economic pressure (daily rent + oversight heat).
-2. **Schedule I — Memorable Low-Poly Hustle:**
-   - Ultra-simple low-poly characters stay unforgettable via bold **silhouette cues + distinct attitude**, paired with a clean-vs-dirty profit & heat loop.
-3. **Beholder / Death and Taxes — Anti-Stereotype Motives & Echoes:**
-   - People are not one-note cartoons (`suit` does not always equal `strict`). Hidden motives reward reading intake dialogue, and future passes hook recurring patient memory/consequences.
-4. **Trauma Center / Tactile Physics Sims — Responsive Risk:**
-   - Controls stay **crisp and responsive**—never make cheap tools sluggish/laggy to simulate cost. Cheap/risky tools trade safety/precision for speed or `$0` upfront cost (e.g., aggressive blade reach near vessels).
+- *Papers, Please* rewards close observation under daily pressure. Give the player time to notice a contradiction and a reason to remember it at the end of the shift.
+- *Schedule I* makes a cast readable at a distance and connects small hands-on jobs to a cash and heat loop. Give each visitor a silhouette and each physical shortcut a consequence.
+- *Beholder* and *Death and Taxes* give small decisions a face. Let speech complicate a first impression. Save room for later callbacks to a specific decision.
+- Physics-first sims reward deft handling. A fast blade has more reach. A pinched fragment resists the pull. A mistake creates an opportunity to recover.
 
----
+## A shift
 
-## 3. Core Loop Architecture (Why Every Choice Matters)
-The game succeeds only when **playing clean has a real cost** and **cutting corners has real tension**:
-1. **Diagnose / Intake (`ClinicHub` & `Exam`):**
-   - Inspect X-ray (`CaseAnatomySpec` single source of truth) + read the patient's appearance and 1–2 lines of dialogue to judge both **where to cut** and **who is on the table**.
-2. **OP Room (`Rapier3d` Physics):**
-   - **Scalpel choice on tray:** `$0` Rusty/Aggressive blade (fast, wide/deep reach -> vessel risk) vs. Paid Precision blade.
-   - **Freehand planning & cutting:** Draw ink mark from X-ray (no training-wheel dotted trace), cut freehand (mistakes/vessel nicks trigger real bleed & emergency 1-stitch repair).
-   - **Physics Forceps (`RMB`):** Pinch and pull dynamic foreign objects against tissue resistance via Rapier joints.
-   - **Closure (`Seal`):** Full `5/5` (clean, higher material cost) vs. `2/5` shortcut (saves time/material, leaves visible gaps, variable suspicion depending on *who* the patient is).
-3. **Settlement & Multi-Day Pressure:**
-   - Single centralized settlement boundary (`ProcedureSummary` -> `resolve_procedure_outcome`) updates `ClinicState` (`cash`, `suspicion`) and the 3-patient `DayCycleState` ledger once per signed invoice.
-   - Daily Rent + Suspicion Audit/Shutdown thresholds turn `Cash` vs. `Suspicion` into a real survival tug-of-war.
-4. **Under-the-Table Clinic Hustle (Stage 3):**
-   - Walk-in drug seekers (`stock-pricing` inventory) offer high-margin dirty cash at a suspicion gamble, scaling cleanly into **disguised unmarked police officers** where the player's observation skills decide survival.
+1. **Read the room.** Hover over the waiting chairs or call the next chart. In Exam, listen to the opening line, interview the patient and check the film. The chart and body must agree about the site.
+2. **Make a plan.** Read bone, object and vessel positions from the same anatomy used in OP. Mark a freehand opening. Choose the rusty or precision blade on the tray. Charge a tool only on its first qualifying use.
+3. **Handle the consequences.** Cut off the ink if needed. Repair a nick with a physical stitch. Pinch with RMB, pull against resistance and release to drop. The patient can speak without taking control away.
+4. **Decide when to stop.** A partial Seal saves motion and leaves empty eyelets. Completing every pair takes effort. The person who wants to catch a shift and the person keeping photographs read those gaps differently.
+5. **See the result.** The signed invoice delivers one reaction. Three settled visits lead to the day totals. Keep the final report readable until TOTALS or Esc. START DAY opens the next queue.
 
----
+## Boundaries
 
-## 4. Strict Anti-Slop & Anti-Bloat Rules for Future AIs
-- **Never gate fun behind pre-OP shopping menus.** Keep decisions physical in the room or compact in `ClinicHub`.
-- **Never spoil hidden traits with stat numbers on the normal HUD** (no `"Shortcut Suspicion: +2"` badges). Show temperament through visuals, speech, and post-report reactions.
-- **Never tie cheap gear to frustrating input lag/drag.** Cheap = risky/messy/volatile, not unresponsive controls.
-- **Never hardcode per-case or per-organ booleans.** Extend data registries (`CaseAnatomySpec`, `ToolSpec`, `SurgicalHazardSpec`, `PatientArchetype`, `WalkInArchetype`).
-- **Audio stays deferred** until the full core loop (Characters -> Economy/Rent/Audits -> Walk-Ins) is playtested and fun without sound.
+Keep choices on the tray or in the existing chart. No pre-OP shop menus, cheap-tool input lag, aim rails, archetype badges, visible character modifiers, countdown pressure, gore, neon, floating arrows or decorative HUD filler. Preserve the low-resolution world, native flat UI, shared meshes, fixed picking budget and existing light budget. Audio work stays deferred. Test with sound off.
+
+## Roadmap
+
+- **Stage 1C** delivered shared radiographs, forceps joints, freehand access, vessel repair, partial Seal and daily reporting.
+- **Stage 2A** adds six scheduled characters, readable tells, three dialogue beats and per-patient settlement. Balance the experience by observing whether people can predict the reaction from the conversation.
+- **Stage 2B** will evaluate material costs, rent and oversight at settlement and day close. No new charges or shutdown systems in 2A.
+- **Stage 3** will extend the visitor model to walk-ins and disguised visitors.
+- **Stage 4** will let returning regulars remember outcomes and carry visible history.

@@ -1,7 +1,7 @@
 //! Resident cutaway floor. Only the admission and signed invoice cross the scene boundary.
 use super::{
     CHARCOAL, Game, Mode, OpCamera, Rig, Room3d, TEAL, Workspace, camera, cases, fx,
-    patient::Motion,
+    patient::Motion, patients::{self, CharacterProfile},
 };
 use bevy::{prelude::*, ui::DeprecatedInteraction as Interaction};
 use std::fmt::Write;
@@ -45,7 +45,11 @@ pub(super) fn resolve_procedure_outcome(case:&mut cases::Case, c:&mut crate::car
     let (invoice,rep) = case.report(fees);
     let cash = c.cash;
     let heat = c.heat;
-    invoice.post(c);
+    // Only the clinic's ordinary risk is eligible for administrative discounts.
+    // The person's signed reaction can cool an existing balance, even at zero base risk.
+    let response = invoice.lines.patient_delta;
+    chart::Invoice { risk: invoice.risk - response, ..invoice }.post(c);
+    c.heat = (c.heat + response).clamp(0, if c.story.is_some() { 100 } else { 200 });
     case.record.reputation = c.adjust_reputation(rep);
     case.record.suspicion = c.heat-heat;
     case.record.receipt = Some(invoice);
@@ -164,6 +168,7 @@ fn floor_plan() -> [ClinicRoomSlot; 5] {
 #[derive(Clone, Copy)]
 struct PatientQueueEntry {
     seed: u64,
+    character: CharacterProfile,
     seat: usize,
     def: &'static cases::CaseDef,
     name: (&'static str, &'static str),
@@ -177,6 +182,7 @@ impl PatientQueueEntry {
             seed,
             seat,
             order,
+            character: patients::seeded(seed),
             def: cases::select(seed, chart.age).0,
             name: chart.name,
         }
@@ -254,6 +260,19 @@ impl ClinicState {
         self.arrive(work,game);
     }
 
+    // Reserve a different profile for every visible chair and the person who
+    // just left. Choosing a seat manually must never silently recast another.
+    fn admit(&self, seed:u64, seat:usize, order:u64, previous:Option<CharacterProfile>) -> PatientQueueEntry {
+        let eligible = |p:CharacterProfile| previous.is_none_or(|last|last.id != p.id);
+        let mut entry = PatientQueueEntry::new(seed,seat,order);
+        entry.character = patients::pick(seed, |p| eligible(p)
+            && self.queue.iter().flatten().all(|q|q.character.id != p.id));
+        if !eligible(entry.character) {
+            entry.character = patients::pick(seed,eligible);
+        }
+        entry
+    }
+
     fn next(&self) -> Option<PatientQueueEntry> {
         self.queue.iter().flatten().min_by_key(|e| e.order).copied()
     }
@@ -283,6 +302,7 @@ impl ClinicState {
         }
         work.drawer.close();
         work.case = cases::Case::first(entry.seed);
+        work.case.record.character = entry.character;
         debug_assert_eq!(work.case.def.visibility, entry.def.visibility);
     }
     fn report(&mut self, line: &str) {
@@ -293,12 +313,17 @@ impl ClinicState {
     }
     pub fn arrive(&mut self, work: &mut Workspace, game: &mut Game) {
         self.pending = None;
-        if self.session != work.session || self.queue.iter().all(Option::is_none) {
-            *self = Self::default();
+        // A fresh preview can reuse the same day and career key. Do not retain
+        // the prior admission when its chart or day has been replaced.
+        let replaced = self.active_patient.is_some_and(|e| e.seed != work.case.record.seed)
+            || self.day.patients_completed_today > work.career(game).cases as u32;
+        if self.session != work.session || replaced || self.queue.iter().all(Option::is_none) {
+            let revision = self.revision.wrapping_add(1);
+            *self = Self { revision, ..Self::default() };
             self.cases_completed = (work.career(game).day - 1).max(0) * PATIENTS_PER_DAY as i32 + work.career(game).cases;
             let mut seed = work.case.record.seed;
             for seat in 0..SEATS.len() {
-                self.queue[seat] = Some(PatientQueueEntry::new(seed, seat, seat as u64));
+                self.queue[seat] = Some(self.admit(seed, seat, seat as u64, None));
                 if seat+1 < SEATS.len() {
                     let next = cases::cycle_seed(seed);
                     let def = cases::select(next, super::chart::PatientChart::new(next).age).0;
@@ -332,17 +357,16 @@ impl ClinicState {
                 self.notice.push_str("   /   EXTRA SCAN");
             }
             self.remaining = 6.;
-            self.queue[entry.seat] = Some(PatientQueueEntry::new(
-                self.refill(entry.seed, entry.def),
-                entry.seat,
-                SEATS.len() as u64 + self.cases_completed as u64,
+            self.queue[entry.seat] = Some(self.admit(
+                self.refill(entry.seed, entry.def), entry.seat,
+                SEATS.len() as u64 + self.cases_completed as u64, Some(entry.character),
             ));
             Self::load(work, self.next().unwrap());
         } else if self.active_patient.is_none() && work.case.practice {
             Self::load(work, self.next().unwrap());
         } else if work.case.record.receipt.is_none() && {
             let plan = &work.case.plan;
-            plan.blade_selected || plan.summary.fees > 0 || !plan.summary.complications.is_empty()
+            plan.blade_selected || plan.summary.fees > 0 || plan.summary.incident()
                 || plan.incision.mark > 0. || plan.closure.count() > 0 || plan.closure.armed
                 || plan.summary.shortcuts.closure.is_some()
         } {
@@ -359,10 +383,11 @@ impl ClinicState {
         self.cash = work.career(game).cash;
     }
 
-    pub fn replace_unsigned(&mut self, seed: u64) {
-        if let Some(entry) = &mut self.active_patient {
-            *entry = PatientQueueEntry::new(seed, entry.seat, entry.order);
-        }
+    pub fn replace_unsigned(&mut self, seed: u64) -> CharacterProfile {
+        let Some(old) = self.active_patient else { return patients::seeded(seed) };
+        let fresh = self.admit(seed, old.seat, old.order, Some(old.character));
+        self.active_patient = Some(fresh);
+        fresh.character
     }
 
     pub fn visit(&mut self, target: Target, work: &mut Workspace) -> Option<Room3d> {
@@ -486,7 +511,7 @@ pub(super) enum Readout {
 #[derive(Component)]
 pub(super) struct Control(Target);
 #[derive(Component)]
-pub(super) struct Seated(usize, Option<u64>, Handle<StandardMaterial>);
+pub(super) struct Seated(usize, Option<(u64,&'static str)>, Handle<StandardMaterial>);
 
 // Only replace a chair's occupant on admission/refill, never while hovering.
 pub(super) fn occupants(
@@ -496,14 +521,13 @@ pub(super) fn occupants(
     mut seats: Query<(Entity, &mut Seated)>,
 ) {
     for (root, mut seat) in &mut seats {
-        let seed = state.queue[seat.0].map(|p| p.seed);
-        if seat.1 == seed {
-            continue;
-        }
-        seat.1 = seed;
+        let occupant = state.queue[seat.0];
+        let key = occupant.map(|e| (e.seed, e.character.id));
+        if seat.1 == key { continue; }
+        seat.1 = key;
         commands.entity(root).despawn_children();
-        if let Some(seed) = seed {
-            let profile = super::patient::generate_appearance(seed);
+        if let Some(entry) = occupant {
+            let profile = super::patient::appearance_for(entry.seed, entry.character.appearance);
             let shirt = super::patient::seated(&mut commands, root, &kit, &profile);
             let tint = kit.gown(&profile);
             commands
@@ -668,10 +692,9 @@ pub(super) fn update(
             Readout::Ledger => {
                 let _ = write!(
                     line,
-                    "CLINIC   /   DAY {}     CASH {} EUR     SUSPICION {}     QUEUE {}     TODAY {}/{PATIENTS_PER_DAY}",
+                    "CLINIC   /   DAY {}     CASH {} EUR     QUEUE {}     TODAY {}/{PATIENTS_PER_DAY}",
                     state.day.day_number,
                     state.cash,
-                    state.suspicion,
                     state.queue.iter().flatten().count(),
                     state.day.patients_completed_today
                 );
@@ -688,13 +711,14 @@ pub(super) fn update(
             Readout::Status => match over {
                 Some(Target::Seat(i)) => {
                     if let Some(e) = state.queue[i] {
-                        let _ = write!(
-                            line,
-                            "PATIENT #{}  /  {} {}  /  WAITING",
-                            i + 1,
-                            e.name.0,
-                            e.name.1
-                        );
+                        let [opening, clue] = e.character.dialogue.intake_lines;
+                        let _ = write!(line, "{} {}   /   WAITING {}\n{} {}", e.name.0,e.name.1,i+1,opening,clue);
+                    }
+                }
+                Some(Target::Next | Target::Exam) if state.active_patient.is_none() => {
+                    if let Some(e) = state.next() {
+                        let [opening, clue] = e.character.dialogue.intake_lines;
+                        let _ = write!(line, "{} {}   /   NEXT\n{} {}", e.name.0,e.name.1,opening,clue);
                     }
                 }
                 Some(Target::Room(i)) => {
@@ -1088,7 +1112,7 @@ mod tests {
 
     #[test]
     fn actual_pairs_are_signed_once_and_retired_with_the_patient() {
-        use super::super::chart::{EARLY_CLOSE_DEDUCTION, EARLY_CLOSE_SUSPICION};
+        use super::super::chart::EARLY_CLOSE_DEDUCTION;
         for count in [2, 5] {
             let (mut game, mut work, mut hub) = clinic();
             let entry = hub
@@ -1120,8 +1144,10 @@ mod tests {
             let signed = work.case.record.receipt.unwrap();
             assert_eq!(signed, preview);
             let early = count < 5;
-            assert_eq!(signed.payout, fees.base - if early { EARLY_CLOSE_DEDUCTION } else { 0 });
-            assert_eq!(signed.risk, if early { EARLY_CLOSE_SUSPICION } else { 0 });
+            let terms = entry.character.behavior;
+            let base = (fees.base as f32 * terms.payout_multiplier).round() as i32;
+            assert_eq!(signed.payout, base - if early { EARLY_CLOSE_DEDUCTION } else { 0 });
+            assert_eq!(signed.risk, if early { terms.shortcut_suspicion } else { terms.clean_suspicion_delta });
             let line = signed.shortcuts.closure.unwrap().to_string();
             assert_eq!(line, if early { "2/5 pairs — optimistic" } else { "" });
             let once = work.career(&game).clone();
@@ -1130,7 +1156,7 @@ mod tests {
             hub.arrive(&mut work, &mut game);
             hub.arrive(&mut work, &mut game);
             assert_eq!(hub.cash, before.cash + signed.net());
-            assert_eq!(hub.suspicion, before.heat + signed.risk);
+            assert_eq!(hub.suspicion, (before.heat + signed.risk).max(0));
             assert_eq!(hub.cases_completed, 1);
             assert_eq!(hub.notice.contains("optimistic"), early);
             assert_eq!(work.case.plan.summary.shortcuts, Default::default());

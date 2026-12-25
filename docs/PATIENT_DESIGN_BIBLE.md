@@ -1,52 +1,40 @@
-# Patient & Visitor Design Bible (Characters, Tells & Scalability)
+# Patient design bible
 
-> Purpose: Ensure every patient, walk-in drug seeker, and future undercover officer in **Minor Complications** looks distinct, talks with sharp personality, rewards genuine observation, and shares one scalable data architecture.
+Start with the [core loop](CORE_LOOP_VISION.md). The six profiles in `src/op3d/patients.rs` are the source of truth for writing, wardrobe and behavioural tuning. Assign one immutable profile to the chair and carry it into the chart. The procedure owns only the current attempt.
 
----
+## Read the silhouette
 
-## 1. Visual Readability Rules (Low-Poly, Zero Slop)
-Strictly obey `docs/LOW_POLY_ART_BIBLE.md` and `docs/STYLE_CONTRACT.md`:
-- **Silhouette Break First, Color Second:** Never differentiate characters solely by swapping shirt RGB. Every archetype must combine:
-  1. **Posture / Body Framing:** e.g., `Neutral`, `BroadSlump`, `RigidUpright`, `NervousLean`, `HeavySlouch`.
-  2. **1 Signature Geometric Prop (`HeadAccessory` / Upper Cue):** e.g., `WorkCap`, `ThickGlasses`, `HighCollar`, `HeadBandage`, `Beanie`, `None`.
-  3. **Restrained Matte Palette:** 1 muted primary garment tone + 1 small contrasting accent on matte neutral skin/underlayers (no neon, no painted cartoon eyes/mouths).
-- **OP Visibility Rule:** Character accessories/posture cues must never obstruct the surgical site, X-ray view, or Rapier3d cutting/forceps camera line.
+Combine posture, one `HeadAccessory` and two matte fabric tones. Keep the underlying seeded proportions, skin, hair and working eyelids independent of temperament. A broad slump changes shoulder width. A stiff coat sits differently from a soft hood. The accent belongs on a cuff, fold, brim or frame. Use a single signature prop even on a body that used to roll its own glasses.
 
----
+Use shared faceted meshes and cached materials. Fit hats to the crown, glasses to the head and a collar to the neck. Build posture before fitting the body, sleeves and treatment sockets. Keep the shoulder, forearm and torso openings clear through breathing, garment lift, zoom and OP. Check seated, Exam and OP poses at low resolution. No face decals, hovering props, extra lights or cosmetic post-processing.
 
-## 2. Anti-Stereotype Design (The "Look vs. Talk" Principle)
-If `"Sharp Suit = Always +2 Suspicion"` and `"Beanie = Always 0 Suspicion"`, players stop reading people after 2 minutes.
-Separate **Surface Look** from **True Sensitivity**, and always leave **at least one readable clue** in their intake speech:
-- **Example A (Deceptively Chill Suit):** Crisp coat + high collar, *but* explicitly demands `"No names on any chart. Cash only, make it quick"` -> actually wants off-the-books speed (`0` shortcut suspicion unless messy bleeding draws attention).
-- **Example B (Deceptively Risky Casual):** Rumpled beanie + casual slouch, *but* casually drops `"My sister runs inspections over at County Health"` -> high heat (`+2` shortcut suspicion, `-1` heat cooldown if treated spotless!).
+## Look versus talk
 
-This exact **"spot the clue between how they look and what they say"** loop trains players for **Stage 3 Undercover Officers pretending to be junkies**.
+The appearance supplies a first impression. Speech supplies evidence that can overturn it. A pressed collar asks for discretion and speed. A relaxed relative mentions a County Health inspection. Two patients wear thick glasses and disagree about an early finish. Never infer temperament from skin, age, body shape, insurance or garment colour. Give every profile a concrete, audible-in-prose clue before a decision.
 
----
+## Three beats
 
-## 3. The 3-Beat Character Script
-Keep all lines terse, deadpan, specific, and human—never generic AI filler (`"Hello doctor, please fix my arm"` is banned):
-1. **Beat 1 — Intake Quote (`ClinicHub` / `Exam`):**
-   - `1–2` short sentences conveying: *(a)* bizarre/mundane injury context, *(b)* urgency/mood, and *(c)* a readable clue about money, fussiness, or discretion.
-2. **Beat 2 — Mid-OP Complication Bark (`OP`):**
-   - Triggered when the player cuts off-line sloppily or hits a `SurgicalHazardSpec` (vessel bleed). Must sound distinctly like *that* person (a stoic dockworker grunts `"You nicked something, hurry up"`, a litigious VIP threatens `"I'm noting the timestamp on this bleed"`).
-3. **Beat 3 — Signed Report Payoff (`Report`):**
-   - Tailored 1-line reaction to **Clean (`5/5`, no complications)**, **Shortcut (`2/5` optimistic)**, or **Complication Occurred**. This feedback teaches the player whether they read the patient accurately.
+1. **Intake** uses one or two short lines. Give an incident or a mundane detail and a clue about priorities. Keep the complaint compatible with the selected site. The chair and Exam quote the same person.
+2. **Complication bark** distinguishes a vessel nick from a wandering cut. Nick takes priority. Show the line at the play edge, without delaying treatment or replaying it on every sample.
+3. **Report reaction** is one short payoff. Recall a specific intake detail. A complication outranks an early closure, which outranks a routine clean result. A repaired nick still happened. Keep the line within 54 uppercase film characters.
 
----
+Keep debug IDs and roles inside F9 and tests. The regular HUD shows descriptive cues, the actual stitch count and visible gaps. Only the day overview needs a numeric suspicion breakdown.
 
-## 4. Behavioral Traits & Hidden Feedback Rule
-Each `PatientArchetype` configures `CharacterBehaviorSpec`:
-- `shortcut_suspicion: i32` (`0`, `1`, `2`, etc. added on partial closure `2/5`)
-- `clean_suspicion_delta: i32` (`0` normally, `-1` for connected/observant patients when finished cleanly `5/5` with zero complications and clean cut — rewards cooling heat intentionally)
-- `complication_suspicion_bonus: i32` (extra suspicion if vessel bleed or butchered cut happens)
-- `payout_multiplier: f32` (modulates base surgery reward)
+## Behaviour and accounting
 
-**Golden HUD Rule:** Never expose raw numeric modifiers on the standard patient HUD. Only surface `display_role_debug` inside `F9` Dev Test Mode and unit tests.
+| F9 profile | shortcut_suspicion | clean_suspicion_delta | complication_suspicion_bonus | payout_multiplier |
+|---|---:|---:|---:|---:|
+| dockhand | 0 | 0 | 0 | 1.00 |
+| fixer_suit | 0 | 0 | 1 | 1.25 |
+| connected_local | 2 | -1 | 1 | 1.00 |
+| litigious_vip | 2 | -1 | 1 | 1.35 |
+| cheapskate_cab | 0 | 0 | 0 | 0.85 |
+| med_student | 1 | 0 | 1 | 0.95 |
 
----
+Scale the base procedure fee once, rounding to whole currency before extras, supply costs or deductions. A partial Seal uses the patient's shortcut value in place of the ordinary case default. Keep any explicit case surcharge. A physical complication or messy cut adds the character bonus once per visit, including when repaired. An early closure and a complication can both count. Only spotless full closure qualifies for cooling. Suspicion cannot fall below zero. Practice, previews, repeated renders and repeated signatures must never post twice.
 
-## 5. Scalability Contracts (Upcoming Passes)
-1. **Stage 2B (Suture Cost, Rent & Audits):** Reads `shortcut_suspicion`, `clean_suspicion_delta`, `complication_suspicion_bonus`, and `payout_multiplier` straight through `resolve_procedure_outcome` without altering `PatientArchetype`.
-2. **Stage 3 (Walk-In Drug Seekers & Undercover Police):** Reuses `CharacterAppearanceSpec` + `CharacterDialogueSpec` on `WalkInArchetype`. Undercover officers will reuse street-seeker silhouettes with subtle **Look-vs-Talk discrepancies** (e.g. overly stiff posture or slightly wrong slang) that alert players can catch before selling stock.
-3. **Stage 4 (Recurring Regulars & Persistent Scars):** Future persistent `KnownVisitorId` records can attach directly onto `PatientArchetype` to recall prior `2/5` shortcuts (`"Still got a lump from last week, doc — don't skimp on thread today"`).
+## Extension contracts
+
+- **Stage 2B** reads the existing `CharacterBehaviorSpec` and `ProcedureSummary` through `resolve_procedure_outcome`. Material costs belong in the invoice. Rent and audit policy belong in the existing daily close, outside controls and rendering.
+- **Stage 3** gives a future `WalkInArchetype` the same `CharacterAppearanceSpec` and `CharacterDialogueSpec`. A disguised `UndercoverOfficer` draws from the same wardrobe and speech format. Keep the hidden role out of presentation and give the player a fair conversational discrepancy. No visitor systems ship in this pass.
+- **Stage 4** keys memory by a persistent `KnownVisitorId`, separate from the shared archetype and case seed. On admission, resolve prior marks and a line referring to the earlier outcome. Update that visitor only at signed settlement. Unfinished attempts and F9 never create memories.
