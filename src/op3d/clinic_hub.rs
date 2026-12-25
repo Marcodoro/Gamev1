@@ -194,8 +194,10 @@ impl ClinicState {
         }
     }
 
+    pub fn shut_down(&self) -> bool { self.day.survival.shutdown.is_some() }
+
     pub fn day_complete(&self) -> bool {
-        self.day.complete() || self.day.survival.shutdown.is_some()
+        self.day.complete() || self.shut_down()
     }
 
     pub fn sync_balance(&mut self, c: &crate::career::Career) {
@@ -496,6 +498,9 @@ mod tests {
     #[test]
     fn exact_admission_one_invoice_and_one_refill() {
         let (mut game, mut work, mut hub) = clinic();
+        use super::super::onboarding::ActiveGoalStep as Goal;
+        let here = Room3d::ClinicHub;
+        assert_eq!(Goal::current(&hub,&work,here),Some(Goal::Check));
         let initial = game.c.clone();
         let queue = hub.queue.map(Option::unwrap);
         for v in [
@@ -518,17 +523,24 @@ mod tests {
         assert_eq!(work.case.record.seed, entry.seed);
         assert!(hub.queue[entry.seat].is_none());
         assert_eq!(hub.visit(Target::Op, &mut work), None);
+        assert_eq!(Goal::current(&hub,&work,here),Some(Goal::Diagnose));
         work.case.spot();
         work.case.note_scan(work.case.zone(), cases::XRAY);
         work.case.submit();
         assert_eq!(hub.visit(Target::Op, &mut work), Some(Room3d::Op));
+        assert_eq!(Goal::current(&hub,&work,here),Some(Goal::Operate));
         while !work.case.plan.done() {
             work.case.plan.finish();
         }
         let before = hub.cash;
         work.settle(&mut game);
         let net = work.case.record.receipt.unwrap().net();
+        assert_eq!(Goal::current(&hub,&work,Room3d::Op),Some(Goal::Sign));
         hub.arrive(&mut work, &mut game);
+        assert_eq!(Goal::current(&hub,&work,here),Some(Goal::Check));
+        work.test_cash=Some(0);
+        assert_eq!(Goal::current(&hub,&work,here),None);
+        work.test_cash=None;
         assert!(hub.notice.contains("EXTRA SCAN"));
         assert_eq!(hub.cash, before + net);
         assert_eq!(hub.suspicion, work.career(&game).heat);

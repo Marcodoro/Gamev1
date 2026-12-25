@@ -53,17 +53,23 @@ pub(super) fn feedback(
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
-pub(super) enum MenuState { #[default] Hidden, Main, Saved, Settings }
+pub(super) enum MenuState { #[default] Hidden, Main, Saved, Legacy, Running, ConfirmRestart, Settings }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum MenuAction { Continue, Enter(Room3d), Settings, Window, Audio, Gore, Resolution, Fps, Back }
+pub(super) enum MenuAction { Continue, NewGame, Restart, Enter(Room3d), Settings, Window, Audio, Gore, Resolution, Fps, Back }
 
 pub(super) fn title(game: &crate::game::Game) -> MenuState {
     use crate::game::Page;
     if matches!(game.page, Page::Title | Page::Start)
         && game.checkpoint.as_ref().is_some_and(|c| c.assigned && c.paid == 0
             && (c.survival.active || (!c.lost() && c.ending().is_none()))) {
-        MenuState::Saved
+        if game.checkpoint.as_ref().is_some_and(|c| c.survival.active) {
+            MenuState::Saved
+        } else {
+            MenuState::Legacy
+        }
+    } else if game.c.survival.active && matches!(game.page, Page::Desk | Page::Report) {
+        MenuState::Running
     } else { MenuState::Main }
 }
 
@@ -72,7 +78,11 @@ impl MenuState {
         use MenuAction::*;
         match self {
             Self::Hidden => &[],
-            Self::Saved => &[Continue, Settings],
+            Self::Saved => &[Continue, NewGame, Settings],
+            Self::Legacy => &[Continue, Settings],
+            Self::Running => &[Enter(Room3d::ClinicHub), NewGame, Settings],
+            // Back occupies the old New Game row, including on a double click.
+            Self::ConfirmRestart => &[Back, Restart],
             Self::Main => &[Enter(Room3d::ClinicHub), Settings],
             Self::Settings => &[Window, Audio, Gore, Resolution, Fps, Back],
         }
@@ -83,6 +93,15 @@ impl MenuState {
 fn play_opens_the_clinic_floor() {
     assert!(matches!(MenuState::Main.actions().first(),Some(MenuAction::Enter(Room3d::ClinicHub))));
     assert!(matches!(MenuState::Saved.actions().first(),Some(MenuAction::Continue)));
+    assert!(matches!(MenuState::ConfirmRestart.actions(), [MenuAction::Back,MenuAction::Restart]));
+    let mut game=crate::game::Game::new(None);
+    game.c.assigned=true;
+    game.save();
+    assert!(title(&game)==MenuState::Legacy);
+    assert!(!title(&game).actions().contains(&MenuAction::NewGame));
+    game.c.begin_survival();
+    game.save();
+    assert!(title(&game).actions().contains(&MenuAction::NewGame));
 }
 
 const INSET: f32 = 24.;
@@ -141,6 +160,10 @@ pub(super) fn menu(
         if node.display != Display::Flex { node.display = Display::Flex; }
         let label = match action {
             MenuAction::Continue => "CONTINUE CLINIC",
+            MenuAction::NewGame => "NEW GAME",
+            MenuAction::Restart => "REPLACE SAVE",
+            MenuAction::Back if mode.menu == MenuState::ConfirmRestart => "KEEP CLINIC",
+            MenuAction::Enter(Room3d::ClinicHub) if clinic.game.checkpoint.is_none() => "NEW GAME",
             MenuAction::Enter(Room3d::ClinicHub) => "PLAY CLINIC",
             MenuAction::Enter(Room3d::Office) => "OFFICE ROOM",
             MenuAction::Enter(Room3d::Op) => "OP ROOM",
@@ -227,7 +250,7 @@ pub(super) fn button_at(window: &Window, rig: &Rig, case:&super::cases::Case) ->
     let bounds = viewport(window.size());
     let point = (window.cursor_position()? - bounds.min) / scale(bounds.size());
     [Button::Back, Button::Overview, Button::Office, Button::Exam, Button::Next, Button::Chart,Button::Shirt,Button::Spot].into_iter()
-        .find(|b| b.visible(rig, case) && b.rect(rig.zoomed()).contains(point))
+        .find(|b| b.visible(rig, case) && b.rect(rig.zoomed() && case.record.receipt.is_none()).contains(point))
 }
 
 
@@ -268,6 +291,7 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
     )).id();
     super::clinic_hub::day_overview::spawn(commands,backdrop);
     super::clinic_fps::hud(commands,backdrop);
+    super::onboarding::spawn(commands,backdrop,images);
     super::terminal::spawn(commands,backdrop);
     super::dev::spawn(commands,backdrop);
     let stack = commands.spawn((
@@ -499,6 +523,8 @@ pub(super) fn panels(window: Single<&Window>, rig: Res<Rig>, work: Res<Workspace
     }
     for (label,mut text) in &mut labels {
         let value = match label.0 {
+            Button::Back if super::onboarding::ActiveGoalStep::current(&hub,&work,rig.room)
+                == Some(super::onboarding::ActiveGoalStep::Sign) => super::onboarding::ActiveGoalStep::Sign.label(),
             Button::Back if hub.day_complete() && work.test_cash.is_none() => "TOTALS",
             Button::Back => if rig.zoomed() { "CLINIC" } else { "RETURN TO CLINIC" },
             Button::Chart => if rig.expanded { "COMPACT" } else { "EXPANDED" },
@@ -778,7 +804,7 @@ pub(super) fn update(
     for (&button, mut visibility, mut node) in &mut buttons {
         let visible = button.visible(&rig, &work.case);
         if visible {
-            let rect = button.rect(rig.zoomed());
+            let rect = button.rect(rig.zoomed() && work.case.record.receipt.is_none());
             if node.left != px(rect.min.x) { node.left = px(rect.min.x); }
             if node.width != px(rect.width()) { node.width=px(rect.width()); }
             end = end.max(rect.max.x);
@@ -844,7 +870,7 @@ pub(super) fn update(
             Field::Hint => {
                 let display = if hint.is_empty() { Display::None } else { Display::Flex };
                 if node.display != display { node.display = display; }
-                color.set_if_neq(TextColor(if hint==super::cases::EXTRA_SCAN || hint == "LOW CASH" || p.interrupted() || p.insufficient || hint.starts_with("TRANSFER") || hint.starts_with("EXAM ONLY") { AMBER } else { INK }));
+                color.set_if_neq(TextColor(if op && p.interrupted() { super::onboarding::RUST } else if hint==super::cases::EXTRA_SCAN || hint == "LOW CASH" || p.insufficient || hint.starts_with("TRANSFER") || hint.starts_with("EXAM ONLY") { AMBER } else { INK }));
                 if text.0 != hint { text.0.clear(); text.0.push_str(hint); }
                 continue;
             }

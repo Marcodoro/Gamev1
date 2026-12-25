@@ -1,3 +1,41 @@
+# Minor Complications · Stage 3A.7 · First shift
+
+See [onboarding and visual goals](ONBOARDING_AND_VISUAL_GOALS.md) and the [movement contract](MOVEMENT_AND_CAMERA_BIBLE.md). Older pass notes below describe their original builds.
+
+## Reproduced stop-drop
+
+The explorer ruled out a second camera writer and separate threshold solids. A pre-fix sweep across 28 directions and six rates recorded a peak of **0.45010003 m** at both foot and eye. A separate trace caught a braking request of (0.000009616, 0, 0) m. The floor half-space reported a −1.812 m penetration with the 1.8 m capsule centred at Y 0.912. Rapier 0.36.1 enters idle penetration correction below 0.00001 m of travel and caps the correction at 25% of capsule height. It returned +0.45 m in one step. Gravity then brought the doctor back down.
+
+The earlier tangent cast and early idle exit left this gap while braking. Motor now supplies the analytically integrated XZ and grounded downward intent of 0.20 m/s or ballistic Y in one request. It keeps grounded contacts on the common slab and guards very small airborne inputs separately. The borrowed Rapier solver applies movement once, and the ECS KCC exposes the same requested frame sum. Autostep is off and snap is 0.08 m. Real hop, stance and lens have separate responsibilities.
+
+The regression runs 24, 30, 60, 90, 120 and 144 Hz, walks and brakes in 28 directions per rate and crosses all four open doors. It requires less than 1 mm foot drift and less than 30 mm vertical lens change per frame, including after release.
+
+## First shift
+
+New Game and shutdown restart open probation then terms. Continue and F9 bypass them. The native HUD reads the ledger and admission, with the station and day sheet retaining their own buttons. Day-one inherited demands and bill piles clear on payment. Arrears add FINAL NOTICE. West and south window repairs, paired health notices and room pictograms remain independent of OP picking. From the glass outward, crack, tape, timber and fastener faces sit 24, 48–72, 106–148 and 171 mm away. The card fronts stand 24 mm off their mounts, with print 22 mm further out. The header plate is 36 mm thick with 22 mm print relief. Mounted backs meet their supports at the joint. Door travel has 101 sampled positions in the regression.
+
+## Independent review and polish
+
+- Pass 1 confirmed the grounded pressure path and flagged tiny displacements before initial grounding, near a hop apex and in frame remainders. There are no lifts or stairs in this world. The motor rejects upward corrections beyond the requested arc plus 0.2 mm and recognises contact on the common plane. Regression coverage includes a 1 ms first tick, short remainders and a stationary 165 Hz hop.
+- Legacy desk checkpoints now retain Continue without offering a misleading replacement. The survival save path requires explicit confirmation. F9 and normal rollover skip the notice. The two beats use named quota and heat limits.
+- The auditor checked the condition geometry, admission and receipt priorities, F9 and change-only HUD updates. A dedicated Detail query now invalidates the render cache, independent of patient motion. The Office corkboard and folder supports are in the [Blender handoff](BLENDER_ASSET_HANDOFF.md).
+- A temporary debug capture on Intel Iris Xe, DX12, produced nine 1280 × 720 frames. Scripted viewpoints included the intro, Reception, Office entrance, boarded south pane, street and a forced late ledger. Raised plaque ink contrast, added a stamped warning mark and retained CASH and RENT labels during arrears after review. The harness is removed. Captures used an isolated save and scripted poses, with no human walking or performance assessment.
+
+## Verification
+
+Pass 2 re-read the six design guides and checked the movement guard, legacy save path, static geometry, labels, goal transitions and Office mounting contract against source. The unused import after capture removal now lives in the test module.
+
+| Check on the final tree | Result |
+|---|---|
+| `cargo check --offline --locked` twice | Both clean without warnings |
+| `cargo test --offline --locked` twice | 219 of 221 passed each time, including all 161 OP and clinic tests |
+| `cargo build --offline --locked --release` twice | Both passed. Debug build also refreshed successfully |
+| Release startup | Isolated copy created the game window on Intel Iris Xe via DX12, ran for 27 seconds without a logged error or panic and was stopped by the smoke harness |
+
+The existing stock-pricing failures remain unchanged. `desktop_orders_physical_pack_and_consumes_it_once` at src/tests.rs:2004 returned 28 against 10. `night_supply_has_deterministic_risk_expiry_and_disposal` at src/tests.rs:2082 returned (159, 2, 93) against (165, 1, 83). No changes to stock code or tests. The automated checks do not replace a manual full shift, motion-comfort check or allocation profile.
+
+---
+
 # Minor Complications · Stage 3A.6 · Walking doctor
 
 Use the [movement and camera bible](MOVEMENT_AND_CAMERA_BIBLE.md) with the [floor plan](CLINIC_LAYOUT_AND_FPS_BIBLE.md) and [Office handoff](BLENDER_ASSET_HANDOFF.md). Previous coordinates and Stage 3A.5 test history follow below.

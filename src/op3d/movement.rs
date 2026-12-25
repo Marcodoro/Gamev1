@@ -35,7 +35,7 @@ pub(super) struct MovementTuning {
     pub pitch: f32,
     pub sensitivity: f32,
     pub near: f32,
-    pub step: f32,
+    pub ground_pressure: f32,
     pub snap: f32,
 }
 
@@ -67,8 +67,8 @@ pub(super) const TUNE: MovementTuning = MovementTuning {
     pitch: 78f32.to_radians(),
     sensitivity: 0.0024,
     near: 0.06,
-    step: 0.12,
-    snap: 0.14,
+    ground_pressure: 0.20,
+    snap: 0.08,
 };
 
 #[derive(Default, Copy, Clone)]
@@ -260,17 +260,13 @@ impl Motor<'_> {
             state.launch();
             state.grace = (state.grace - step).max(0.);
             state.buffer = (state.buffer - step).max(0.);
-            // At rest on the level slab a diagonal cast into the floor can
-            // discard horizontal travel differently at different tick rates.
-            // Keep the cast tangent and let the KCC probe maintain grounding.
+            // Even while braking, issue a real downward sweep. With no Y
+            // input, the last few micrometres of travel enter Rapier 0.36's
+            // idle depenetration path. A capsule/half-space contact there
+            // can incorrectly eject the walker by a quarter of its height.
             let floor_height = state.height * 0.5 + TUNE.gap;
-            let on_slab =
-                (self.space.world.bodies[self.space.player].translation().y - floor_height).abs()
-                    < 0.0002;
-            let vertical = if state.grounded && on_slab {
-                0.
-            } else if state.grounded {
-                -0.2 * step
+            let vertical = if state.grounded {
+                -TUNE.ground_pressure * step
             } else {
                 let dy = (state.fall - 0.5 * TUNE.gravity * step) * step;
                 state.fall = (state.fall - TUNE.gravity * step).max(-12.);
@@ -279,11 +275,6 @@ impl Motor<'_> {
             let d = vec3(flat.x, vertical, flat.y);
             let w = &mut self.space.world;
             let id = self.space.player;
-            // Only a motionless walker already settled on the common floor can sleep.
-            if state.grounded && wish == Vec2::ZERO && state.planar == Vec2::ZERO && on_slab {
-                state.grace = TUNE.coyote;
-                break;
-            }
             let k = self.kcc;
             let solver = control::KinematicCharacterController {
                 up: k.up,
@@ -308,7 +299,18 @@ impl Motor<'_> {
                 d,
                 |_| {},
             );
-            let delta = motion.translation;
+            let mut delta = motion.translation;
+            // A short first tick, a remainder or the hop apex can still be
+            // below Rapier's cast epsilon. No elevator or step in this world
+            // can supply upward travel beyond the requested ballistic arc.
+            if delta.y > vertical.max(0.) + 0.0002 {
+                delta.y = 0.;
+            }
+            // All walkable thresholds share a single plane. Reject upward
+            // contact nudges here only. A real hop clears grounded at launch.
+            if state.grounded && (body.translation().y - floor_height).abs() < 0.0002 {
+                delta.y = floor_height - body.translation().y;
+            }
             let next = body.translation() + delta;
             w.bodies[id].set_next_kinematic_translation(next);
             w.integration_parameters.dt = step;
@@ -317,9 +319,9 @@ impl Motor<'_> {
             actual += delta;
             // Rapier predicts floor contact up to 5 cm early. Consume a
             // buffered press only once the downward sweep physically lands.
-            state.grounded = motion.grounded
-                && vertical <= 0.
-                && ((next.y - floor_height).abs() < 0.0002 || delta.y > vertical + 1e-5);
+            state.grounded = vertical <= 0.
+                && ((next.y - floor_height).abs() < 0.0002
+                    || (motion.grounded && delta.y > vertical + 1e-5));
             if state.grounded {
                 if !was_grounded {
                     impact = impact.max(-state.fall);

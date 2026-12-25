@@ -4,7 +4,7 @@ Complete tasks correctly with minimal total Codex usage. Native 2.5D Rust game u
 
 ## Workflow
 
-- Before changing the clinic, movement or cameras, read the [movement and camera bible](docs/MOVEMENT_AND_CAMERA_BIBLE.md), [clinic layout and FPS bible](docs/CLINIC_LAYOUT_AND_FPS_BIBLE.md), [Office Blender handoff](docs/BLENDER_ASSET_HANDOFF.md), [FPS progress](docs/FPS_CLINIC_PROGRESS.md) and [future backlog](docs/FUTURE_IDEAS.md).
+- Before changing the clinic, movement or cameras, read the [onboarding and visual goals](docs/ONBOARDING_AND_VISUAL_GOALS.md), [movement and camera bible](docs/MOVEMENT_AND_CAMERA_BIBLE.md), [clinic layout and FPS bible](docs/CLINIC_LAYOUT_AND_FPS_BIBLE.md), [Office Blender handoff](docs/BLENDER_ASSET_HANDOFF.md), [FPS progress](docs/FPS_CLINIC_PROGRESS.md) and [future backlog](docs/FUTURE_IDEAS.md).
 
 - Before gameplay or character work read the [core loop vision](docs/CORE_LOOP_VISION.md) and [patient design bible](docs/PATIENT_DESIGN_BIBLE.md).
 - For character, tool and site art read the [low-poly art bible](docs/LOW_POLY_ART_BIBLE.md). The Main Menu embeds the version from the heading of [OP handover](docs/OP3D_PROGRESS.md). Extend `BODIES`, `DEFINITIONS`, `PROPS` and `REGISTRY` as described in [Add 3D content](docs/CODE_MAP.md#add-3d-content).

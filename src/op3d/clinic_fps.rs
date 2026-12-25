@@ -3,7 +3,7 @@ use super::{
     CHARCOAL, Clinic, Mode, OpCamera, Rig, Room3d, Workspace,
     clinic_hub::{ClinicState, PATIENTS_PER_DAY, Target},
     clinic_world::{self as world, ClinicSpace, InteractableKind as Hit},
-    dev, ui,
+    dev,
 };
 use crate::economy::{OwnedUpgrades, SHUTDOWN_SUSPICION_LIMIT, UPGRADES};
 use bevy::{
@@ -12,8 +12,8 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 use bevy_rapier3d::prelude::{
-    CharacterAutostep, CharacterLength, Collider, KinematicCharacterController,
-    KinematicCharacterControllerOutput, RigidBody,
+    CharacterLength, Collider, KinematicCharacterController, KinematicCharacterControllerOutput,
+    RigidBody,
 };
 use std::fmt::Write;
 
@@ -187,7 +187,7 @@ pub(super) fn cursor(
 ) {
     let (window, options) = &mut *window;
     let hub_room = rig.room == Room3d::ClinicHub;
-    if mode.menu != ui::MenuState::Hidden || (hub_room && hub.day_complete()) {
+    if !mode.playing() || (hub_room && hub.day_complete()) {
         view.overlay = Overlay::Closed;
         // A fresh preview may reuse the previous seed and day.
         view.session = None;
@@ -265,11 +265,7 @@ fn motor() -> KinematicCharacterController {
         offset: CharacterLength::Absolute(TUNE.gap),
         slide: true,
         snap_to_ground: Some(CharacterLength::Absolute(TUNE.snap)),
-        autostep: Some(CharacterAutostep {
-            max_height: CharacterLength::Absolute(TUNE.step),
-            min_width: CharacterLength::Absolute(0.25),
-            include_dynamic_bodies: false,
-        }),
+        autostep: None,
         apply_impulse_to_dynamic_bodies: false,
         ..default()
     }
@@ -349,7 +345,7 @@ pub(super) fn walk(
             &RigidBody,
             &mut Collider,
             &mut PlayerMovementState,
-            &KinematicCharacterController,
+            &mut KinematicCharacterController,
             &mut KinematicCharacterControllerOutput,
             &mut Transform,
         ),
@@ -358,6 +354,7 @@ pub(super) fn walk(
     mut camera: Single<(&mut Transform, &mut Projection), (With<Camera3d>, With<OpCamera>)>,
 ) {
     let (walker, kind, shape, state, k, out, body) = &mut *player;
+    k.translation = None;
     if !mode.playing() || rig.room != Room3d::ClinicHub || hub.day_complete() {
         state.pause();
         walker.lens = default();
@@ -412,6 +409,7 @@ pub(super) fn walk(
             k,
             out,
         );
+        k.translation = Some(out.desired_translation);
     } else {
         state.pause();
         walker.lens = default();
@@ -447,7 +445,7 @@ pub(super) fn walk(
 #[derive(Component, Clone, Copy)]
 pub(super) enum Readout {
     Dot,
-    Status,
+    Notice,
     Prompt,
     Panel,
 }
@@ -468,7 +466,7 @@ pub(super) fn hud(commands: &mut Commands, parent: Entity) {
         .id();
     for (field, size) in [
         (Readout::Dot, 16.),
-        (Readout::Status, 16.),
+        (Readout::Notice, 16.),
         (Readout::Prompt, 18.),
         (Readout::Panel, 18.),
     ] {
@@ -489,9 +487,9 @@ pub(super) fn hud(commands: &mut Commands, parent: Entity) {
                 node.border = UiRect::all(px(1.));
                 node.border_radius = BorderRadius::MAX;
             }
-            Readout::Status => {
+            Readout::Notice => {
                 node.left = px(20.);
-                node.top = px(20.);
+                node.top = px(104.);
             }
             Readout::Prompt => {
                 node.bottom = px(26.);
@@ -588,6 +586,7 @@ pub(super) fn display(
     for (line, mut node, text) in &mut labels {
         let visible = match line {
             Readout::Panel => overlay != Overlay::Closed,
+            Readout::Notice => roaming && has_notice,
             _ => roaming,
         };
         let layout = if visible {
@@ -606,19 +605,7 @@ pub(super) fn display(
         s.clear();
         match line {
             Readout::Dot => {}
-            Readout::Status => {
-                let _ = write!(
-                    s,
-                    "DAY {day}   {done}/{PATIENTS_PER_DAY}     CASH: ${cash}   |   RENT DUE: ${due}   |   HEAT: {heat}/{SHUTDOWN_SUSPICION_LIMIT}"
-                );
-                if overdue {
-                    s.push_str("   FINAL NOTICE");
-                }
-                if has_notice {
-                    s.push('\n');
-                    s.push_str(hub.notice(0.));
-                }
-            }
+            Readout::Notice => s.push_str(hub.notice(0.)),
             Readout::Prompt => match view.focus {
                 Some(Hit::ExamineOrOperatePatient(t)) => match t {
                     Target::Op if !admitted => {
@@ -655,13 +642,6 @@ pub(super) fn display(
                         super::hospital_doors::PORTALS[i].name
                     );
                 }
-                None if admitted => s.push_str(
-                    if work.case.exam.submitted && work.case.active(Room3d::Op) {
-                        "REFERRED   /   USE THE TABLE IN OP"
-                    } else {
-                        "ADMITTED   /   USE THE TABLE IN DIAGNOSE"
-                    },
-                ),
                 None => s.push_str("WASD  WALK    SHIFT  SPRINT    E  INTERACT    ESC  PAUSE"),
             },
             Readout::Panel => match overlay {
@@ -697,7 +677,7 @@ pub(super) fn display(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{camera, cases};
+    use super::super::{camera, cases, ui};
     use super::*;
     #[test]
     fn capsule_meets_each_closed_leaf_then_walks_through_and_stays_inside_fence() {

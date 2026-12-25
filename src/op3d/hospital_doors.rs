@@ -8,6 +8,9 @@ use bevy::prelude::*;
 
 pub(super) const COUNT: usize = 4;
 pub(super) const PANELS: usize = 4;
+// The innermost leaf runs on the Reception-facing track.
+pub(super) const STREET: usize = COUNT - 1;
+pub(super) const POSTED_LEAF: usize = 0;
 pub(super) const HALF: f32 = 0.96;
 const HEIGHT: f32 = 2.30;
 const SECONDS: f32 = 0.54;
@@ -205,19 +208,24 @@ pub(super) fn spawn(
     let leaf = door_leaf().finish(meshes);
     for (i, d) in PORTALS.iter().enumerate() {
         for j in 0..PANELS {
-            commands.spawn((
-                ChildOf(parent),
-                Panel(i, j),
-                leaf.clone(),
-                MeshMaterial3d(paint.clone()),
-                Transform::from_translation(d.panel(j, 0.).center()).with_rotation(
-                    Quat::from_rotation_y(if d.along_z {
-                        std::f32::consts::FRAC_PI_2
-                    } else {
-                        0.
-                    }),
-                ),
-            ));
+            let entity = commands
+                .spawn((
+                    ChildOf(parent),
+                    Panel(i, j),
+                    leaf.clone(),
+                    MeshMaterial3d(paint.clone()),
+                    Transform::from_translation(d.panel(j, 0.).center()).with_rotation(
+                        Quat::from_rotation_y(if d.along_z {
+                            std::f32::consts::FRAC_PI_2
+                        } else {
+                            0.
+                        }),
+                    ),
+                ))
+                .id();
+            if i == STREET && j == POSTED_LEAF {
+                super::clinic_decay::post_demand(commands, entity, meshes, paint.clone());
+            }
         }
     }
     let glass = mats.add(StandardMaterial {

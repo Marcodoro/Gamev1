@@ -3,8 +3,10 @@ mod camera;
 mod collection;
 mod clinic_hub;
 mod clinic_world;
+mod clinic_decay;
 mod clinic_architecture;
 mod clinic_fps;
+mod onboarding;
 mod movement;
 mod doctor_body;
 mod hospital_doors;
@@ -92,13 +94,14 @@ pub struct Mode {
     active: bool,
     pub(crate) loaded: bool,
     menu: ui::MenuState,
+    intro: onboarding::ColdOpen,
     hide_fps: bool,
     panel: Option<Panel>,
 }
 
 impl Mode {
     fn playing(&self) -> bool {
-        self.active && self.menu == ui::MenuState::Hidden
+        self.active && self.menu == ui::MenuState::Hidden && !self.intro.active()
     }
 
     pub fn active(&self) -> bool {
@@ -126,6 +129,7 @@ impl Plugin for OpRoomPlugin {
             });
         app.init_resource::<Warmup>()
             .init_resource::<clinic_fps::LocalView>()
+            .init_resource::<clinic_decay::ClinicConditionState>()
             .init_resource::<hospital_doors::HospitalDoors>()
             .init_resource::<dev::Panel>()
             .init_resource::<dev::DevTuneSettings>()
@@ -138,7 +142,7 @@ impl Plugin for OpRoomPlugin {
             .init_resource::<scene::TablePlacement>()
             .insert_resource(DirectionalLightShadowMap { size: lighting::SHADOW_SIZE })
             .add_systems(Startup, setup)
-            .add_systems(PreUpdate, (dev::input, clinic_fps::actions.run_if(dev::unblocked),
+            .add_systems(PreUpdate, (dev::input, onboarding::advance, clinic_fps::actions.run_if(dev::unblocked),
                 terminal::input.run_if(dev::unblocked), switch.run_if(dev::unblocked).run_if(clinic_fps::stable), clinic_fps::cursor, fund_build).chain().after(InputSystems))
             .add_systems(Update, (resize, ui::resize))
             .add_systems(Update, ((clinic_fps::walk, doctor_body::animate, hospital_doors::animate, lighting::sync_lamp, camera::navigate).chain(),
@@ -146,7 +150,7 @@ impl Plugin for OpRoomPlugin {
                 (interact.run_if(clinic_fps::stable), patient::animate, garment::animate, ui::clipboard.run_if(clinic_fps::stable), ui::accounts, ui::update, ui::panels).chain().run_if(playing).run_if(dev::unblocked).run_if(|rig:Res<Rig>|rig.room!=Room3d::ClinicHub),
                 (sync_models, tools::hinge, tools::return_bays, collection::sync, loss::hand).chain().run_if(playing),
                 (fx::sync, fx::seam_view, fx::upload).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
-                (clinic_world::refresh,clinic_world::sync_props), patient::blink.run_if(playing), (clinic_fps::display,terminal::display).chain(), clinic_hub::day_overview::update, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, clinic_fps::handoff, cache_view)
+                (clinic_world::refresh,clinic_world::sync_props,clinic_decay::sync), patient::blink.run_if(playing), (clinic_fps::display,terminal::display,onboarding::display).chain(), clinic_hub::day_overview::update, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, clinic_fps::handoff, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
         app.add_systems(Update, ui::fps.run_if(playing));
         if DEV_TEST_TOOLS_ENABLED {
@@ -200,6 +204,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
     let work_cube=fx.rounded.clone();
     let hub=clinic_hub::ClinicState::default();
     clinic_world::spawn(&mut commands,rooms.get(Room3d::ClinicHub).root,&mut meshes,&mut materials);
+    clinic_decay::spawn(&mut commands,rooms.get(Room3d::ClinicHub).root,&mut meshes,&mut materials);
     office_assets::build(&mut commands,rooms.get(Room3d::ClinicHub).root,&assets,&mut meshes,&mut materials);
     let walker=clinic_fps::spawn(&mut commands);
     doctor_body::spawn(&mut commands,walker,&mut meshes,&mut materials);
@@ -293,7 +298,7 @@ fn cache_view(
     screens: Query<(), (Changed<displays::Screen>, With<Mesh3d>)>,
     dirty: Query<(), (
         Or<(With<scene::Highlight>, With<tools::Model>, With<tools::DrawerModel>, With<scene::Table>,
-            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>, With<loss::Glove>, With<fx::Seated>, With<tools::ReturnBay>, With<hospital_doors::Panel>, With<clinic_world::ClinicPropAnchor>,Or<(With<doctor_body::DoctorPart>,With<doctor_body::DoctorBodyRig>,With<lighting::LampBounce>)>)>,
+            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>, With<loss::Glove>, With<fx::Seated>, With<tools::ReturnBay>, With<hospital_doors::Panel>, With<clinic_world::ClinicPropAnchor>,Or<(With<doctor_body::DoctorPart>,With<doctor_body::DoctorBodyRig>,With<lighting::LampBounce>,With<clinic_decay::Detail>)>)>,
         Or<(Changed<Transform>, Changed<Visibility>, Changed<MeshMaterial3d<StandardMaterial>>, Changed<fx::Layer>)>,
     )>,
     mut resized: MessageReader<WindowResized>,
@@ -358,7 +363,7 @@ fn switch(
         mode.active = true;
         mode.menu = ui::title(&clinic.game);
         work.enter(&clinic.game);
-    } else if !window.focused {
+    } else if !window.focused || mode.intro.active() {
         return;
     } else if mode.playing() && work.test_cash.is_none()
         && (hub.day_complete() || work.career(&clinic.game).survival.shutdown.is_some()) {
@@ -374,7 +379,9 @@ fn switch(
             rig.enter(Room3d::ClinicHub);
             rooms.show(&mut commands,Some(rig.room));
         } else if hub.start_requested {
+            let restart = hub.shut_down();
             hub.start_day(&mut work,&mut clinic.game);
+            if restart { mode.intro.begin(); }
         } else if let Some(id) = hub.purchase_requested.take() {
             hub.buy(id,&mut work,&mut clinic.game);
         }
@@ -407,7 +414,7 @@ fn switch(
         }
     } else if mode.menu != MenuState::Hidden {
         if !warm.ready { return; }
-        let action = if escape && mode.menu == MenuState::Settings {
+        let action = if escape && matches!(mode.menu, MenuState::Settings | MenuState::ConfirmRestart) {
             Some(MenuAction::Back)
         } else if click {
             ui::menu_hit(&window, mode.menu)
@@ -416,11 +423,28 @@ fn switch(
             Some(MenuAction::Enter(room)) => {
                 if work.preview.is_some() && clinic.game.checkpoint.is_none() {
                     work.new_clinic(&mut clinic.game);
+                    mode.intro.begin();
                     *hub = default();
                 }
                 hub.arrive(&mut work,&mut clinic.game);
                 rig.enter(room);
                 mode.menu = MenuState::Hidden;
+            }
+            Some(MenuAction::NewGame) => mode.menu = MenuState::ConfirmRestart,
+            Some(MenuAction::Restart) => {
+                // Only a confirmed clinic replacement can leave preview.
+                if clinic.game.checkpoint.as_ref().is_some_and(|c| c.survival.active) {
+                    work.preview = None;
+                } else {
+                    mode.menu = ui::title(&clinic.game);
+                    return;
+                }
+                work.new_clinic(&mut clinic.game);
+                *hub = default();
+                hub.arrive(&mut work, &mut clinic.game);
+                rig.enter(Room3d::ClinicHub);
+                mode.menu = MenuState::Hidden;
+                mode.intro.begin();
             }
             Some(MenuAction::Continue) => {
                 let game = &mut clinic.game;

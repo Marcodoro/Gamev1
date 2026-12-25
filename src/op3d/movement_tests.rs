@@ -39,6 +39,69 @@ impl Trial {
         );
     }
 }
+
+#[test]
+fn braking_along_walls_and_across_thresholds_keeps_the_feet_on_the_slab() {
+    use super::super::hospital_doors::{HospitalDoors, PORTALS};
+    let mut doors = HospitalDoors::default();
+    for d in &mut doors.0 {
+        d.open = true;
+    }
+    doors.tick(0.65, Vec3::ZERO);
+    let work = Workspace::default();
+    let run = |start, axis, brisk, hz: usize, ticks| {
+        let mut t = Trial::new();
+        t.walker = FirstPersonController::new(
+            default(),
+            start,
+            RigidBody::KinematicPositionBased,
+            &t.shape,
+        );
+        t.walker.space.sync(&doors, &work);
+        assert!(t.k.autostep.is_none());
+        let mut eye = 0.;
+        for frame in 0..ticks + hz {
+            let input = if frame < ticks {
+                Drive {
+                    axis,
+                    brisk,
+                    ..default()
+                }
+            } else {
+                default()
+            };
+            t.step(input, 1. / hz as f32);
+            let y = t.foot() + t.walker.lens.bob.y + t.walker.lens.dip;
+            assert!(
+                t.foot().abs() < 0.001 && (y - eye).abs() < 0.03,
+                "{hz} Hz frame {frame}, {axis:?}, foot {} eye {y}",
+                t.foot()
+            );
+            assert!(t.out.desired_translation.y < 0.);
+            eye = y;
+        }
+        t.walker.at()
+    };
+    for hz in [24, 30, 60, 90, 120, 144] {
+        // Include the oblique sprint into the SE corner followed by key-up
+        // that used to lift the camera by 0.4501 m at 24 Hz.
+        for i in 0..28 {
+            let axis = Vec2::from_angle(std::f32::consts::TAU * i as f32 / 28.);
+            run(world::SPAWN, axis, i % 2 == 0, hz, hz * 3 / 2);
+        }
+        for d in PORTALS {
+            let axis = if d.along_z {
+                Vec3::X
+            } else if d.center.z > world::SPAWN.z {
+                Vec3::Z
+            } else {
+                Vec3::NEG_Z
+            };
+            let end = run(d.center - axis * 1.1, axis.xz(), false, hz, hz / 2);
+            assert!((end - d.center).dot(axis) > RADIUS);
+        }
+    }
+}
 #[test]
 fn same_sprint_and_braking_at_sixty_and_one_twenty() {
     let run = |hz: usize| {
@@ -132,8 +195,18 @@ fn crouch_preserves_feet_and_detects_a_shelf_even_off_axis() {
 }
 
 #[test]
+fn short_initial_ticks_and_remainders_do_not_eject_the_capsule() {
+    let mut t = Trial::new();
+    t.state = default();
+    for dt in [0.001, 1. / 60. + 0.00001, 1. / 30. + 0.00002] {
+        t.step(default(), dt);
+        assert!(t.state.grounded && t.foot().abs() < 0.001);
+    }
+}
+
+#[test]
 fn hop_is_bounded_consumes_grace_and_springs_back() {
-    for hz in [60, 120] {
+    for hz in [60, 120, 165] {
         let mut t = Trial::new();
         let dt = 1. / hz as f32;
         let mut peak = 0f32;

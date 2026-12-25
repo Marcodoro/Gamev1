@@ -33,6 +33,14 @@ Leave the moving door leaves, glazing and physics to Rust. The leaves telescope 
 
 Face the monitor toward −X. Keep the desk body inside local X 2.96…4.14, Z 0.94…2.94, top Y 0.80. Keep the seat inside X 2.01…2.81, Z 1.59…2.29, height 1.02. Keep the route between the west door, glass and chair open. No new blocking furniture without matching bounds in `clinic_world.rs`.
 
+## Stage 3A.7 condition layers
+
+Rust supplies two details even after the swap. Leave their supports intact and clear of GLB paperwork.
+
+- On the north corkboard, give HEALTH REVIEW a flat backing at local Z 0.070 facing +Z. Centre it at X 1.838, Y 1.548. Reserve X 1.62…2.06, Y 1.39…1.71 and Z 0.070…0.14 for the angled card.
+- On the desk, keep a flat top under the runtime folders at local (3.33, 0.80, 2.706). Reserve X 3.12…3.54, Z 2.496…2.916 and Y 0.80…1.01 for the removable debt pile.
+- Model the charcoal OFFICE plaque and briefcase on the corridor side of the door header, with RECEPTION on the inside. Keep printed faces at least 0.020 m above any parallel backing.
+
 ## Export and swap
 
 1. Set metric scale, 1 unit = 1 m. Apply object rotations and scales. Keep the root at identity. Use Blender's glTF +Y up conversion once. Target +Y up and −Z forward. In Blender's Z-up scene, (X, Y, Z) maps to glTF (X, Z, −Y).

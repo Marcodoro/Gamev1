@@ -21,12 +21,14 @@ Mount the lights on the permanent room roots in `lighting::spawn`. The OP spot o
 |---|---|
 | WASD, either Shift, either Ctrl or C held | Walk 4.25 m/s, sprint 6.00, crouch 2.10. Crouch wins over sprint |
 | Ground response | Acceleration rate 18/s, braking 26/s. Normalize diagonals |
-| KCC | Radius 0.35, standing height 1.80, crouched 1.20, offset 0.012, step 0.12, snap 0.14 |
+| KCC | Radius 0.35, standing height 1.80, crouched 1.20, offset 0.012, autostep disabled, snap 0.08 |
 | Stance | Standing eye 1.65, crouched eye 1.05. Ease at 17/s |
 | Space | Hop height 0.24 at gravity 9.81 m/s². Coyote and press buffer each 0.10 s |
 | Look | 0.0024 radians per mouse unit, pitch ±78°, vertical FOV 70° rising to 74° |
 | Camera | Maximum bank 1.4°, lens rate 12/s. Critically damped landing spring 20/s, reference dip 0.033 m |
 | Gait | 3.45 radians per metre, 34% more while crouched. At walking pace use 14 mm sideways and 11 mm vertical motion at twice the lateral frequency |
+
+Submit one combined X/Y/Z request on every substep, including idle. Hold the flat slab with 0.20 m/s downward intent. A tangent-only request near zero can enter Rapier’s idle half-space overlap recovery. Keep grounded contacts on the common plane and release that guard on takeoff. Reject motion beyond the requested upward arc if Rapier returns an ejection on a microscopic first tick, substep remainder or jump apex. Mats, strips and thresholds are visual finishes. Do not model them as steps.
 
 Maintain foot Y as centre Y minus half height minus the KCC gap. Switch between cached capsule shapes by moving the centre through half the height difference. Sweep the entire low capsule upward for the added height plus margin before standing. Retry while blocked. Ease the eye separately. Release ground snap during flight and consume grace on takeoff. Drive gait from Rapier's actual planar travel so pushing a wall stills the shoes and camera.
 

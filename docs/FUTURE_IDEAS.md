@@ -1,5 +1,11 @@
 # Long-term backlog
 
+## Night Shift / Clocking Off & After-Hours Clinic Upgrades
+
+Backlog only. After treating the third patient, the doctor could flip the street sign to CLOSED or punch a timeclock. Let the day cool into a quiet, dim clinic with pools of working light. Stay in the same walkable building.
+
+Give the player a short physical preparation round. Install the day's purchased equipment, take boards down and repair broken panes, unpack outside black-market deliveries, mop blood evidence and set out tomorrow's trays. Persist completed work so the morning clinic looks different. Keep ownership and the single daily settlement authoritative even when the player skips the evening. No night phase or extra financial charge runs today.
+
 ## More Interactive Physics Objects & Tactile Clinic Clutter
 
 Future work can let the player grab, nudge, knock over or throw objects in every room. Start with rolling carts, clipboards, pill bottles, chairs, trash bins, trays and desk clutter. Keep the current pass static.

@@ -440,17 +440,71 @@ impl Batch {
             }
         }
         self.place(vec3(x, 2.629, 0.08), Quat::IDENTITY, |m| {
-            m.block(Vec3::Z * 0.018, vec3(1.34, 0.353, 0.036), TRIM);
-            m.block(vec3(-0.48, 0., 0.046), vec3(0.313, 0.30, 0.020), band);
-            m.cross(vec3(-0.48, 0., 0.071), 0.206, LINEN);
-            let size = (0.90 / (front.len() * 4).saturating_sub(1) as f32).min(0.039);
-            m.stencil(vec3(0.151, 0., 0.052), size, front, COTTON);
+            m.room_sign(front, 1.);
         });
-        // The reverse sign sits on the lintel to clear the lowered OP ceiling.
-        self.place(vec3(x, 2.395, -0.132), Quat::from_rotation_y(PI), |m| {
-            m.block(Vec3::ZERO, vec3(0.944, 0.185, 0.024), TRIM);
-            m.stencil(Vec3::Z * 0.028, 0.028, back, LINEN);
+        // Only the street door is an exit. Interior doors lead to Reception.
+        let (height, depth, label, scale) = if front == "CLINIC" {
+            (2.629, -0.08, back, 1.)
+        } else {
+            (2.397, -0.120, "RECEPTION", 0.52)
+        };
+        self.place(vec3(x, height, depth), Quat::from_rotation_y(PI), |m| {
+            m.room_sign(label, scale)
         });
+    }
+
+    fn room_sign(&mut self, label: &str, scale: f32) {
+        let ink = Color::srgb_u8(14, 19, 20);
+        self.block(
+            Vec3::Z * 0.018,
+            vec3(1.70 * scale, 0.36 * scale, 0.036),
+            ink,
+        );
+        // Nine-cut silhouettes read at the native world resolution. The icon
+        // and stencil share one print plane with disjoint footprints.
+        let glyph = match label {
+            "OFFICE" => [0o070, 0o050, 0o777, 0o401, 0o777, 0o421, 0o401, 0o777, 0],
+            "DIAGNOSE" => [0o020, 0o020, 0o050, 0o050, 0o747, 0o004, 0o004, 0, 0],
+            "OP" => [
+                0o003, 0o007, 0o016, 0o034, 0o010, 0o060, 0o140, 0o300, 0o600,
+            ],
+            "EXIT" => [
+                0o376, 0o302, 0o342, 0o342, 0o242, 0o342, 0o342, 0o376, 0o300,
+            ],
+            "CLINIC" => [
+                0o070, 0o070, 0o070, 0o777, 0o777, 0o777, 0o070, 0o070, 0o070,
+            ],
+            _ => [0, 0o707, 0o505, 0o505, 0o777, 0o777, 0o202, 0o202, 0],
+        };
+        let pixel = 0.027 * scale;
+        for (row, bits) in glyph.into_iter().enumerate() {
+            for column in 0..9 {
+                if bits & (0o400 >> column) == 0 {
+                    continue;
+                }
+                let p = vec3(
+                    -0.757 * scale + column as f32 * pixel,
+                    (3.5 - row as f32) * pixel,
+                    0.058,
+                );
+                self.quad(
+                    [
+                        p,
+                        p + Vec3::X * pixel,
+                        p + vec3(pixel, pixel, 0.),
+                        p + Vec3::Y * pixel,
+                    ],
+                    Color::srgb_u8(227, 194, 134),
+                );
+            }
+        }
+        let size = (1.205 / (label.len() * 4 - 1) as f32).min(0.046) * scale;
+        self.stencil(
+            vec3(0.165 * scale, 0., 0.058),
+            size,
+            label,
+            Color::srgb_u8(232, 230, 220),
+        );
     }
 
     fn services(&mut self) {
@@ -979,6 +1033,35 @@ mod tests {
             }
         }
         assert!(slabs >= 3);
+    }
+
+    #[test]
+    fn directional_plaques_have_unique_pictograms_on_one_clear_plane() {
+        let mut seen = Vec::new();
+        for label in ["OFFICE", "OP", "DIAGNOSE", "EXIT", "CLINIC"] {
+            let mut m = Batch::default();
+            m.room_sign(label, 1.);
+            m.assert_separated();
+            // The mounted back is a butt joint. Outward plate and print planes
+            // are separated from the header and from one another.
+            for face in &m.faces {
+                if face.iter().all(|v| (v.z - face[0].z).abs() < 1e-5) {
+                    assert!(
+                        [0., 0.036, 0.058]
+                            .iter()
+                            .any(|z| (face[0].z - z).abs() < 1e-5)
+                    );
+                }
+            }
+            let icon: Vec<_> = m
+                .faces
+                .iter()
+                .filter(|q| q.iter().all(|p| p.x < -0.5 && p.z > 0.056))
+                .copied()
+                .collect();
+            assert!(!icon.is_empty() && !seen.contains(&icon));
+            seen.push(icon);
+        }
     }
 
     #[test]

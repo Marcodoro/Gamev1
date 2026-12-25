@@ -51,6 +51,9 @@ mod tests {
         let c = work.preview.as_mut().unwrap();
         c.cases = PATIENTS_PER_DAY as i32;
         hub.day = super::super::DayCycleState::read(c);
+        use super::super::super::onboarding::ActiveGoalStep as Goal;
+        let field = super::super::super::Workspace::default();
+        assert_eq!(Goal::current(&hub,&field,Room3d::ClinicHub),Some(Goal::NextDay));
         let mut rig = Rig::default();
         rig.enter(Room3d::ClinicHub);
         let mut app = App::new();
@@ -134,6 +137,7 @@ mod tests {
                 .resource_mut::<ClinicState>()
                 .sync_balance(c);
             app.update();
+            assert_eq!(Goal::current(app.world().resource::<ClinicState>(),&field,Room3d::ClinicHub),Some(Goal::Restart));
             assert!(
                 lines
                     .iter(app.world())
@@ -479,8 +483,8 @@ pub(in crate::op3d) fn update(
                     )
                 }
             }
-            Line::Start if lost => write!(out, "NEW GAME"),
-            Line::Start => write!(out, "START DAY {}", day.day_number + 1),
+            Line::Start if lost => write!(out, "{}", super::super::onboarding::ActiveGoalStep::Restart.label()),
+            Line::Start => write!(out, "{} {}", super::super::onboarding::ActiveGoalStep::NextDay.label(), day.day_number + 1),
         };
     }
 }
