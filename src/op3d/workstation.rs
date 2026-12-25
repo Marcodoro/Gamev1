@@ -1,13 +1,12 @@
 //! Office chair pose and desk lens. The clinic owns input capture and the one world camera.
 use super::movement::TUNE;
 use bevy::prelude::*;
-use std::f32::consts::FRAC_PI_2;
 
-pub(super) const CHAIR: Vec3 = Vec3::new(5.48, 0., 5.28);
-pub(super) const SEAT: Vec3 = Vec3::new(5.66, 0., 5.28);
-pub(super) const MONITOR: Vec3 = Vec3::new(6.527, 1.056, 4.357);
-pub(super) const BLOTTER: Vec3 = Vec3::new(6.58, 0.82, 5.32);
-pub(super) const PRINTER: Vec3 = Vec3::new(6.08, 0.90, 6.27);
+pub(super) const CHAIR: Vec3 = Vec3::new(4.27, 0., 4.80);
+pub(super) const SEAT: Vec3 = Vec3::new(4.27, 0., 4.62);
+pub(super) const MONITOR: Vec3 = Vec3::new(5.18, 1.056, 3.713);
+pub(super) const BLOTTER: Vec3 = Vec3::new(4.22, 0.82, 3.65);
+pub(super) const PRINTER: Vec3 = Vec3::new(3.27, 0.90, 4.42);
 
 #[derive(Component, Clone, Copy)]
 pub(super) enum ChairPart {
@@ -21,12 +20,12 @@ const LIMIT: f32 = 65_f32.to_radians();
 const LEAN: f32 = 1.6_f32.to_radians();
 const SPRING_RATE: f32 = 32.;
 
-// Facing east (+X), the doctor's left is north (-Z). Lean over the writing pad,
-// then shift the shoulder back to bring the printer and its outbox into view.
+// North-facing stool. Positive desk angles point right to the monitor.
+// The printer sits on the left return. Lean back to see its paper tray.
 const VIEWS: [(Vec3, Vec3, f32); 3] = [
-    (MONITOR, Vec3::new(0.13, 1.10, -0.12), 39.),
-    (BLOTTER, Vec3::new(0.26, 1.15, 0.01), 43.),
-    (PRINTER, Vec3::new(-0.06, 1.10, 0.15), 44.),
+    (MONITOR, Vec3::new(0.10, 1.10, -0.10), 39.),
+    (BLOTTER, Vec3::new(-0.02, 1.15, -0.25), 42.),
+    (PRINTER, Vec3::new(-0.21, 1.12, 0.27), 48.),
 ];
 
 fn bearing(v: Vec3) -> f32 {
@@ -35,7 +34,8 @@ fn bearing(v: Vec3) -> f32 {
 
 fn angle(i: usize) -> f32 {
     let (target, eye, _) = VIEWS[i];
-    bearing(target - (SEAT + eye))
+    let v = target - (SEAT + eye);
+    v.x.atan2(-v.z)
 }
 
 fn ease(t: f32) -> f32 {
@@ -131,7 +131,11 @@ impl DeskRig {
 
     pub fn swivel(&self) -> Quat {
         let t = self.tuck();
-        Quat::from_rotation_y(self.yaw * t) * Quat::from_rotation_x(-self.lean * t)
+        Quat::from_rotation_y(-self.yaw * t) * Quat::from_rotation_z(self.lean * t)
+    }
+
+    pub fn at_monitor(&self) -> bool {
+        matches!(self.phase, SeatedState::Seated) && self.snap.is_none() && self.focus() == 0
     }
 
     pub fn focus(&self) -> usize {
@@ -154,7 +158,7 @@ impl DeskRig {
         let axis = i32::from(keys.pressed(KeyCode::KeyA)) - i32::from(keys.pressed(KeyCode::KeyD));
         let select = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3]
             .iter()
-            .position(|key| keys.just_pressed(*key))
+            .position(|key| !self.at_monitor() && keys.just_pressed(*key))
             .or_else(|| {
                 let n = VIEWS.len();
                 if keys.just_pressed(KeyCode::KeyQ) {
@@ -194,7 +198,7 @@ impl DeskRig {
             }
             self.target = self.yaw;
         } else {
-            let turn = axis as f32 * 175_f32.to_radians() * dt - delta.x * TUNE.sensitivity;
+            let turn = delta.x * TUNE.sensitivity - axis as f32 * 175_f32.to_radians() * dt;
             self.target = (self.target + turn).clamp(-LIMIT, LIMIT);
             self.trim = (self.trim - delta.y * TUNE.sensitivity).clamp(-0.35, 0.35);
             // Closed form of a critically damped torsion spring. Both angles
@@ -208,7 +212,7 @@ impl DeskRig {
                 self.speed = 0.;
             }
         }
-        let roll = ((self.yaw - old) / dt.max(0.001) * 0.008).clamp(-LEAN, LEAN);
+        let roll = ((old - self.yaw) / dt.max(0.001) * 0.008).clamp(-LEAN, LEAN);
         self.lean += (roll - self.lean) * (1. - (-24. * dt).exp());
     }
 
@@ -266,7 +270,7 @@ impl DeskRig {
         let pa = pitch(a - (SEAT + ea));
         let pb = pitch(b - (SEAT + eb));
         let eye = SEAT + ea.lerp(eb, weight);
-        let rotation = Quat::from_rotation_y(self.yaw - FRAC_PI_2)
+        let rotation = Quat::from_rotation_y(-self.yaw)
             * Quat::from_rotation_x(pa + (pb - pa) * weight + self.trim)
             * Quat::from_rotation_z(self.lean);
         let fov = (fa + (fb - fa) * weight).to_radians();
@@ -345,11 +349,31 @@ mod tests {
                 rig.tick(1. / 120., Vec2::ZERO, &default());
                 assert!(rig.yaw.abs() <= LIMIT && rig.lean.abs() <= LEAN);
             }
-            assert!((rig.yaw + sign * LIMIT).abs() < 0.001);
+            assert!((rig.yaw - sign * LIMIT).abs() < 0.001);
+            // Positive mouse X turns the north-facing lens toward the east wing.
+            let (pose, _) = rig.present();
+            assert!(pose.forward().x * sign > 0.8);
+            assert!((rig.swivel() * Vec3::NEG_Z).x * sign > 0.8);
         }
         let a = Quat::from_rotation_y(179_f32.to_radians());
         let b = Quat::from_rotation_y(-179_f32.to_radians());
         assert!((shortest(a, b, 0.5) * Vec3::X + Vec3::X).length() < 0.001);
+    }
+
+    #[test]
+    fn pc_keys_belong_to_software_and_views_match_the_physical_wings() {
+        let mut rig = DeskRig::default();
+        rig.enter(default(), TUNE.fov);
+        rig.tick(SIT_SECONDS, Vec2::ZERO, &default());
+        for key in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3] {
+            rig.tick(FOCUS_SECONDS, Vec2::ZERO, &press(key));
+            assert!(rig.at_monitor());
+        }
+        assert!(angle(0) > 0. && angle(2) < 0. && angle(1).abs() < 0.1);
+        assert!(angle(0) < LIMIT && angle(2) > -LIMIT);
+        rig.tick(FOCUS_SECONDS, Vec2::ZERO, &press(KeyCode::KeyE));
+        rig.tick(FOCUS_SECONDS, Vec2::ZERO, &press(KeyCode::Digit3));
+        assert_eq!(rig.focus(), 2);
     }
 
     #[test]
@@ -360,7 +384,7 @@ mod tests {
         for (key, i) in [
             (KeyCode::KeyQ, 2),
             (KeyCode::KeyE, 0),
-            (KeyCode::Digit2, 1),
+            (KeyCode::KeyE, 1),
             (KeyCode::Digit3, 2),
             (KeyCode::Digit1, 0),
         ] {

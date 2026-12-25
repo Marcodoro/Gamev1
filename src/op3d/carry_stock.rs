@@ -129,6 +129,7 @@ pub(super) enum Place {
     Bay(usize),
     Hands,
     Loose,
+    Sold,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -268,6 +269,29 @@ impl ShelfSlot {
 }
 
 impl CarryState {
+    // Retire one pooled identity, including any in-flight visual. New Game
+    // restores all IDs through init_units. The caller owns payment.
+    pub fn take_street_unit(&mut self) -> bool {
+        if self.street_offer() != StreetOffer::Vial {
+            return false;
+        }
+        let Some(id) = self.cradle.contents.first() else {
+            return false;
+        };
+        self.vacate(id);
+        let unit = &mut self.units[id];
+        unit.place = Place::Sold;
+        unit.flight = None;
+        unit.bounce = None;
+        self.sim.disable(unit.body);
+        self.controls = default();
+        self.stock_cue = None;
+        if self.cradle.contents.first().is_none() {
+            self.cradle = default();
+        }
+        true
+    }
+
     pub(super) fn init_units(&mut self) {
         self.packages = std::array::from_fn(SupplyCrateData::full);
         self.cradle = default();
@@ -287,7 +311,7 @@ impl CarryState {
             Place::Hands => {
                 self.cradle.pose * Transform::from_translation(cell_offset(cell).with_y(0.))
             }
-            Place::Loose => unreachable!("loose items have a body"),
+            Place::Loose | Place::Sold => unreachable!("item has no slot"),
         }
     }
     fn unit_pose(&self, u: Unit) -> Transform {
@@ -305,7 +329,7 @@ impl CarryState {
             Place::Box(i) => &self.packages[i].contents,
             Place::Bay(j) => &self.slots[j].loose,
             Place::Hands => &self.cradle.contents,
-            Place::Loose => unreachable!(),
+            Place::Loose | Place::Sold => unreachable!(),
         }
     }
     fn grid_mut(&mut self, place: Place) -> &mut Grid {
@@ -313,7 +337,7 @@ impl CarryState {
             Place::Box(i) => &mut self.packages[i].contents,
             Place::Bay(j) => &mut self.slots[j].loose,
             Place::Hands => &mut self.cradle.contents,
-            Place::Loose => unreachable!(),
+            Place::Loose | Place::Sold => unreachable!(),
         }
     }
     fn vacate(&mut self, id: usize) {
@@ -324,7 +348,7 @@ impl CarryState {
     }
     pub(super) fn transfer(&mut self, id: usize, to: Place) -> bool {
         let u = self.units[id];
-        if to == u.place || to == Place::Loose {
+        if to == u.place || u.place == Place::Sold || matches!(to, Place::Loose | Place::Sold) {
             return false;
         }
         let sku = Supply::of(id);
@@ -598,6 +622,7 @@ pub(in crate::op3d) fn present(
         let unit = hand.units[*id];
         let visible = inside
             && match unit.place {
+                Place::Sold => false,
                 Place::Box(i) => {
                     hand.sim.body(hand.items[i].body).is_enabled()
                         && (hand.packages[i].lid != CrateLidState::Closed || unit.flight.is_some())

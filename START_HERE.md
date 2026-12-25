@@ -1,6 +1,6 @@
 # Minor Complications | Start here
 
-**Handoff for a new developer or AI session · 25 December 2026 · Stage 3B, Step 1 · Artist Office and seated workstation · v0.9.12.7**
+**Handoff for a new developer or AI session · 25 December 2026 · Stage 3B, Step 1 · Office props, clinic OS and street visits · v0.9.12.8**
 
 You run a rundown urgent-care clinic on probation. You can afford a better blade or save the money for rent. You can finish every stitch or leave gaps and hope you read the patient correctly. Either way, **you have to do the work with your hands**. A patient who seemed easygoing might have family in County Health. An invoice might read “2/5 pairs — optimistic.”
 
@@ -37,7 +37,7 @@ The useful reference points are observation and mounting pressure in *Papers, Pl
 4. **Operate.** Follow the active case's step list. External, Internal and Surface presentations have different work. A surface closure can skip extraction entirely. For a hidden object, read the film, plan and mark the opening, take a blade and cut, recover from any complication, grip and extract the object, close and dress as instructed. Finish the required counts and report.
 5. **Decide how clean is clean enough.** In a five-pair Seal, two pairs can be enough to continue. The remaining eyelets stay empty. A repair stitch has its own objective and cost. It never silently fills a normal closure pair.
 6. **Sign once.** Read the patient's reaction and itemized invoice. Return beside the station for the next appointment. Three settled visits open the day sheet. Inspect rent, penalties and upgrades before starting the next day. Preview and practice must never post to the live career.
-7. **Between appointments.** Use the standing Office monitor for the chart, finances and upgrades. Aim at the chair with free hands to sit. The seated screen stays on standby. Look back through the observation window. Outside the street entrance find the DELIVERY pad. Bring a box through Reception and the Office to STAFF ONLY. For now this is a working physical storage loop with a limited economic role.
+7. **Between appointments.** Use the standing Office monitor for the chart, finances and upgrades. Aim at the chair with free hands to sit. The seated OS displays finances, probation and the patient manifest. Look back through the observation window. Outside the street entrance find the DELIVERY pad. Bring a box through Reception and the Office to STAFF ONLY. A visitor occasionally waits left of the front entrance for 50 seconds. E with a cradled vial trades one for $30. A whole crate stays in your hands.
 
 **Example choice.** A hurried dockhand might tolerate two stitches. With ordinary thread those three omitted pairs save $21 in materials before any deduction. A patient who mentioned audits may be worth the extra care, particularly near the inspection threshold. The same hand movement has a different value because of who is watching.
 
@@ -47,7 +47,7 @@ The useful reference points are observation and mounting pressure in *Papers, Pl
 |---|---|
 | Walking | Mouse look, WASD, Shift brisk walk, Ctrl or C crouch, Space low hop. E interacts at the reticle. Doors stay open. Esc pauses or closes a panel. M from pause returns to title. |
 | Carrying | F grabs or drops a box, or gathers one item. Hold F or tap G to drop the stack. RMB tosses. R opens or closes. LMB opens a shut box. Hold LMB to stock or pour. E racks or scoops when offered, otherwise it operates the environment. Opening an overlay, losing focus or entering a station releases the grip. |
-| Seated Office | Mouse or A/D to swivel. 1 PC, 2 desk, 3 printer, Q/E cycle, Space/S/Esc stand. |
+| Seated Office | Mouse or A/D swivels. Q/E cycles views. 1–3 selects pages at the PC or focuses a physical view away from it. Space/S/Esc stands. |
 | Exam and OP | Cursor visible, fixed station lens. Follow the clipboard or physical tray. Drag a tool or use T for transfer where available. Q/E rotate, wheel and Z zoom, Esc or OVERVIEW steps back in OP. |
 | Access | X toggles the film. Draw at least 12 mm of ink. CLEAR MARK works before cutting. Ink is a reference. Lift after reaching the target. An imperfect opening can be extended. |
 | Extraction | LMB moves forceps. Hold RMB within grasp range and pull against resistance. Release to drop. Actual clearance drives progress. RMB must never navigate back here. |
@@ -83,7 +83,7 @@ Balance lives in [economy.rs](src/economy.rs), [patients.rs](src/op3d/patients.r
 
 ## Last completed pass
 
-**Artist Office and swivel chair.** The active Office uses `BüroEXP.glb` fitted around the permanent portals, with a second glazed opening aligned to OP. Stand to use the existing accounts overlay. Sit with empty hands to swivel between three desk views. See [the verified setup](docs/FPS_CLINIC_PROGRESS.md). No ordering or networking was added.
+**Artist Office and swivel chair.** The active Office uses `BüroEXP.glb` fitted around the permanent portals, with a second glazed opening aligned to OP. Stand to use the existing accounts overlay. F lifts ten independent accessories including the reading lamp. The blue visitor chairs stay put. Sit with empty hands to swivel between three desk views. See [the verified setup](docs/FPS_CLINIC_PROGRESS.md). No ordering or networking was added.
 
 **Stage 3B Step 1 delivered the physical foundation.** The first-person hospital, operating systems, patients, economy, intro and movement were already working. The two carry passes added synchronized grips, opening packages, individual items, shelf stocking, scooping and physics spills. Market purchases, treatment use of the new supplies and new visitors were explicitly deferred.
 
@@ -138,7 +138,7 @@ Start with [Cargo.toml](Cargo.toml) and the resolved [Cargo.lock](Cargo.lock) fo
 | Bleeding, monitors or complications | `loss.rs`, `rhythm.rs`, `fx.rs` | `procedure.rs`, `displays.rs`, `dev.rs` for the live blood setting |
 | HUD, goals, intro, F9 | `ui.rs`, `onboarding.rs`, `dev.rs` | `clinic_fps.rs::display`, `clinic_decay.rs`, `displays.rs`, `mod.rs` gating |
 | Continuous hospital and cameras | `rooms.rs`, `scene.rs`, `layout.rs`, `camera.rs` | `lighting.rs`, `clinic_world.rs`, `clinic_fps.rs`. The real OP asset is `assets/models/OPSaalEXPUPDATED.glb`. |
-| Walls, windows, doors, Office, exterior | `clinic_architecture.rs`, `office_assets.rs`, `hospital_doors.rs` | `clinic_yard.rs`, `clinic_storage.rs`, `clinic_decay.rs`, `clinic_world.rs` bounds. `office_model.rs` fits the embedded `assets/models/BüroEXP.glb`. `workstation.rs` owns the chair swivel and three seated views. |
+| Walls, windows, doors, Office, exterior | `clinic_architecture.rs`, `office_assets.rs`, `hospital_doors.rs` | `clinic_yard.rs`, `clinic_storage.rs`, `clinic_decay.rs`, `clinic_world.rs` bounds. `office_model.rs` fits the embedded `assets/models/BüroEXP.glb`. `workstation.rs` owns the swivel, `desk_props.rs` the movable items, `clinic_os.rs` the seated screen and `street.rs` the timed visitor. |
 | Walk, stance, body and focus | `movement.rs`, `clinic_fps.rs`, `doctor_body.rs` | `movement_tests.rs`, `clinic_connectivity_tests.rs`, door masks, carry release and station picking |
 | Props, deliveries, racks | `carry.rs` for pool, controls, reset and slots | `carry_controls.rs` for inputs, `carry_stock.rs` for items, `carry_motion.rs` for pose, `carry_physics.rs` for the solver, `carry_art.rs` for meshes, `clinic_storage.rs` for the rack and `carry_tests.rs` for behavior |
 | Office purchases and day sheet | `terminal.rs`, `day_overview.rs`, `clinic_hub.rs` | `src/economy.rs` upgrade registry and modifiers, `src/career.rs` ownership and ledgers, `clinic_world.rs` physical anchors |

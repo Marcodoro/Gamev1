@@ -142,7 +142,7 @@ fn rent_color(cash: i32, due: i32, late: bool) -> Color {
         AMBER
     }
 }
-fn heat_color(heat: i32) -> Color {
+pub(super) fn heat_color(heat: i32) -> Color {
     if heat >= CRITICAL {
         RUST
     } else if heat >= AUDIT_SUSPICION_THRESHOLD {

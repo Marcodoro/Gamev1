@@ -207,6 +207,18 @@ impl ClinicState {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    // Off-book income affects the shift net, never procedure gross, heat or visit count.
+    pub(super) fn street_sale(&mut self, work:&mut Workspace, game:&mut Game, hand:&mut super::carry::CarryState) -> bool {
+        if self.day_complete() || work.test_cash.is_some() {return false;}
+        let c = work.preview.as_mut().unwrap_or(&mut game.c);
+        if !hand.take_street_unit() {return false;}
+        c.cash += super::street::PRICE;
+        c.daily.daily_cash_delta += super::street::PRICE;
+        self.sync_balance(c);
+        if work.preview.is_none() {game.save();}
+        true
+    }
+
     pub fn buy(&mut self, id:&str, work:&mut Workspace, game:&mut Game) -> bool {
         if work.test_cash.is_some() || self.day.survival.shutdown.is_some() { return false; }
         let c = work.preview.as_mut().unwrap_or(&mut game.c);
@@ -445,6 +457,10 @@ impl ClinicState {
 
     pub fn owned(&self)->crate::economy::OwnedUpgrades { self.day.survival.owned_upgrades }
 
+    pub fn arrears(&self)->i32 { self.day.survival.arrears }
+    pub fn active_name(&self)->Option<(&'static str,&'static str)> {
+        self.active_patient.map(|entry| entry.name)
+    }
     pub fn ledger(&self) -> (u32,u32,i32,i32,i32,bool) {
         (self.day.day_number,self.day.patients_completed_today,self.cash,
             self.day.survival.due(self.day.day_number as i32),self.suspicion,

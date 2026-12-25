@@ -250,6 +250,9 @@ impl CarryState {
                 StockBay(g.count())
             }
             Target::Box(i, _) => {
+                if desk_item(i).is_some() {
+                    return Blocked("ITEM IN WAY");
+                }
                 if source != Place::Hands || i >= BOXES {
                     return Blocked("CRATE IN WAY");
                 }
@@ -348,7 +351,11 @@ impl CarryState {
             Prompt::Pluck(Supply::of(id).label())
         } else if let Target::Box(i, _) = target {
             let c = self.packages.get(i).copied();
-            Prompt::Grab(self.items[i].prop.item_label, c.map(|p| p.contents.count()))
+            if let Some(item) = desk_item(i) {
+                Prompt::PickUp(item.label)
+            } else {
+                Prompt::Grab(self.items[i].prop.item_label, c.map(|p| p.contents.count()))
+            }
         } else if self.pending && world::is_inside_secret_room(eye) {
             Prompt::Obstructed
         } else {

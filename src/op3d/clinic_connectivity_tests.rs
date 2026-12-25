@@ -38,8 +38,8 @@ fn clinic_footprints_and_routes_clear_each_finished_jamb() {
     let links = [
         (SPAWN.xz(), hall),
         (hall, vec2(4., 7.65)),
-        (vec2(4., 7.65), vec2(3.69, 7.52)),
-        (vec2(3.69, 7.52), vec2(3.69, 5.10)),
+        (vec2(4., 7.65), vec2(4.27, 7.52)),
+        (vec2(4.27, 7.52), vec2(4.27, 6.35)),
         (vec2(4., 7.65), vec2(4.91, 7.65)),
         (vec2(4.91, 7.65), vec2(4.91, 10.96)),
         (vec2(4.11, 10.96), vec2(5.71, 10.96)),
@@ -62,7 +62,7 @@ fn clinic_footprints_and_routes_clear_each_finished_jamb() {
 }
 #[test]
 fn observation_glass_and_pc_have_clear_sightlines_in_the_office() {
-    let eye = vec3(3.61, 1.65, 5.10);
+    let eye = vec3(4.11, 1.65, 5.32);
     for seat in SEATS {
         let p = vec3(seat.x, 1.33, seat.y);
         let point = eye.lerp(p, (OBSERVATION.center().x - eye.x) / (p.x - eye.x));
@@ -239,6 +239,6 @@ fn the_desk_has_clear_seat_travel_and_a_standing_aisle() {
     };
     assert!(at(STAND + Vec3::Y * 1.65));
     assert!(at(vec3(3.70, 1.65, 6.20)));
-    assert!(!at(vec3(5.5, 1.65, 7.1)));
+    assert!(!at(vec3(6.5, 1.65, 5.05)));
     assert!(!at(vec3(2.40, 1.65, 5.28)));
 }

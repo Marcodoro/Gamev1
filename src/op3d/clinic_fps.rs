@@ -51,14 +51,25 @@ pub(super) struct LocalView {
     desk: DeskRig,
     overlay: Overlay,
     focus: Option<Hit>,
+    sale_request: bool,
     skip_delta: bool,
     toggle: Option<usize>,
     blend: Option<(Transform, f32, f32)>,
     session: Option<(u32, i32)>,
 }
 impl LocalView {
-    pub(super) fn monitor_focused(&self) -> bool {
-        self.mode == CameraControlMode::SeatedAtDesk && self.desk.focus() == 0
+    pub(super) fn os_visible(&self) -> bool {
+        self.mode == CameraControlMode::SeatedAtDesk && self.desk.at_monitor()
+    }
+
+    pub(super) fn workday_active(&self) -> bool {
+        self.mode != CameraControlMode::UiOverlay
+    }
+
+    pub(super) fn take_sale_request(&mut self) -> bool {
+        std::mem::take(&mut self.sale_request)
+            && self.show_body()
+            && self.focus == Some(Hit::StreetBuyer)
     }
 
     pub(super) fn chair_tuck(&self) -> Option<f32> {
@@ -158,7 +169,7 @@ pub(super) fn actions(
         if keys.any_just_pressed([KeyCode::Space, KeyCode::KeyS, KeyCode::Escape]) {
             view.desk.exit();
         }
-        // Q/E and the digit keys belong exclusively to the swivel.
+        // The seated lens and its monitor own all navigation keys.
         return;
     }
     if keys.just_pressed(KeyCode::Escape) {
@@ -204,6 +215,7 @@ pub(super) fn actions(
                 view.desk.return_to(stand_pose(), TUNE.fov);
             }
         }
+        Some(Hit::StreetBuyer) => view.sale_request = true,
         Some(Hit::OfficePc) => view.overlay = Overlay::Terminal,
         Some(Hit::Door(i, _)) => view.toggle = Some(i),
         None => {}
@@ -378,8 +390,8 @@ impl FirstPersonController {
 
 // Inside the open aisle, clear of the fully extended casters and either desk
 // return. A fixed exit avoids restoring a mid-hop or crouched approach.
-pub(super) const STAND: Vec3 = Vec3::new(4.52, 0., 5.32);
-const DESK_YAW: f32 = -std::f32::consts::FRAC_PI_2;
+pub(super) const STAND: Vec3 = Vec3::new(4.27, 0., 5.85);
+const DESK_YAW: f32 = 0.;
 const DESK_PITCH: f32 = -0.46;
 fn stand_pose() -> Transform {
     Transform::from_translation(STAND + Vec3::Y * TUNE.eye)
@@ -436,6 +448,7 @@ pub(super) fn walk(
     time: Res<Time>,
     motion: Res<AccumulatedMouseMotion>,
     mut doors: ResMut<super::hospital_doors::HospitalDoors>,
+    street: Option<Res<super::street::StreetVisit>>,
     hand: Option<Res<CarryState>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut player: Single<
@@ -568,7 +581,11 @@ pub(super) fn walk(
         let base = hand
             .as_deref()
             .map_or(workstation::CHAIR, CarryState::chair_base);
-        view.focus = if world::chair_target(ray, base) {
+        view.focus = if street.as_ref().is_some_and(|visit| visit.targeted(ray))
+            && !hand.as_deref().is_some_and(CarryState::rack_targeted)
+        {
+            Some(Hit::StreetBuyer)
+        } else if world::chair_target(ray, base) {
             Some(Hit::SitAtDesk)
         } else {
             world::pick(ray, &hub, &doors)
@@ -612,6 +629,7 @@ pub(super) fn hud(commands: &mut Commands, parent: Entity) {
         ))
         .id();
     super::clinic_waiting::hud(commands, parent);
+    super::street::hud(commands, parent);
     for (field, size) in [
         (Readout::Dot, 16.),
         (Readout::Notice, 16.),
@@ -708,7 +726,8 @@ pub(super) fn display(
     } else {
         Overlay::Closed
     };
-    let desk = (inside && view.mode == CameraControlMode::SeatedAtDesk).then(|| view.desk.focus());
+    let desk = (inside && view.mode == CameraControlMode::SeatedAtDesk && !view.os_visible())
+        .then(|| view.desk.focus());
     if !roaming && desk.is_none() && overlay == Overlay::Closed && cache.last.is_none() {
         return;
     }
@@ -765,12 +784,13 @@ pub(super) fn display(
             Readout::Notice => s.push_str(hub.notice(0.)),
             Readout::Prompt if desk.is_some() => {
                 s.push_str(match desk {
-                    Some(0) => "[1] PC  /  2 DESK  /  3 PRINTER  /  [SPACE] STAND UP",
+                    Some(0) => "Q / E  CHANGE VIEW     SPACE  STAND UP",
                     Some(1) => "1 PC  /  [2] DESK  /  3 PRINTER  /  [SPACE] STAND UP",
                     _ => "1 PC  /  2 DESK  /  [3] PRINTER  /  [SPACE] STAND UP",
                 });
             }
-            Readout::Prompt if hand.prompt.write(s, view.focus) => {}
+            Readout::Prompt
+                if view.focus != Some(Hit::StreetBuyer) && hand.prompt.write(s, view.focus) => {}
             Readout::Prompt => match view.focus {
                 Some(Hit::ExamineOrOperatePatient(t)) => match t {
                     Target::Op if !admitted => {
@@ -796,6 +816,7 @@ pub(super) fn display(
                         });
                     }
                 },
+                Some(Hit::StreetBuyer) => super::street::prompt(s, hand.street_offer()),
                 Some(Hit::SupplyShelf) => s.push_str("[E] SUPPLY SHELF"),
                 Some(Hit::ClinicLedger) => s.push_str("[E] CLINIC LEDGER"),
                 Some(Hit::OfficePc) => s.push_str("[E] CLINIC ACCOUNTS"),

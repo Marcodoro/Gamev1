@@ -1,6 +1,6 @@
-# Minor Complications · Stage 3B.1 · Minor_Complicationsv0.9.12.7 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
+# Minor Complications · Stage 3B.1 · Minor_Complicationsv0.9.12.8 (If you are reading this as an AI update the version from 0.9.x.x to 0.9.x+1.0 for whole stages and for B stages 0.9.x.x+1 and dont delete this message please)
 
-The walkable Office now uses the artist shell and a seated desk lens. See [clinic progress](FPS_CLINIC_PROGRESS.md) for controls and checks. The OP table is visible through two aligned panes. Treatment camera and input stay separate.
+The north-facing Office now has portable accessories and a read-only seated OS. The visitor outside uses the physical carry pool. See [clinic progress](FPS_CLINIC_PROGRESS.md) for controls and checks. The OP table is visible through two aligned panes. Treatment camera and input stay separate.
 
 See [UI design principles](UI_DESIGN_PRINCIPLES.md) and [archived tools](ARCHIVED_TOOLS.md).
 

@@ -550,13 +550,13 @@ fn f9_spawns_toggle_and_new_game_restore_the_pool() {
             .filter(|p| h.sim.body(p.body).is_enabled())
             .count()
     };
-    assert_eq!(count(state(&app)), 5);
+    assert_eq!(count(state(&app)), 5 + DESK_ITEMS.len());
     assert!(state(&app).installed);
     assert_eq!(app.world().resource::<ClinicState>().owned().count(), 0);
     app.world_mut().resource_mut::<Mode>().new_visit();
     app.update();
     let h = state(&app);
-    assert_eq!(count(h), 3);
+    assert_eq!(count(h), 3 + DESK_ITEMS.len());
     assert!(!h.installed && !h.carrying() && h.slots.iter().all(|slot| slot.occupied_by.is_none()));
 }
 
@@ -677,6 +677,18 @@ fn shift_reset_and_manual_close_respect_the_threshold() {
     assert!(doors.0[staff].open);
     s.reset_clear_doors(&mut doors);
     assert!(doors.0[staff].open && doors.amount(staff) == 1.);
+    let n = super::super::desk_props::MUG;
+    let mug = s.items[BOXES + n].body;
+    s.sim.place(
+        mug,
+        doors::PORTALS[staff].center.with_y(0.10) + Vec3::X * 0.55,
+    );
+    s.tidy_desk_thresholds();
+    assert_eq!(s.sim.body(mug).translation(), DESK_ITEMS[n].center);
+    assert_eq!(
+        s.sim.body(id).translation(),
+        doors::PORTALS[staff].center.with_y(0.18)
+    );
     s.sim.place(id, delivery(0));
     s.reset_clear_doors(&mut doors);
     assert_eq!(doors.amount(staff), 0.);
@@ -1158,7 +1170,7 @@ fn inventory(h: &CarryState) {
     }
     for (id, u) in h.units.iter().enumerate() {
         let b = h.sim.body(u.body);
-        assert_eq!(seen[id], u.place != Place::Loose);
+        assert_eq!(seen[id], !matches!(u.place, Place::Loose | Place::Sold));
         assert_eq!(
             b.is_enabled(),
             matches!(u.place, Place::Loose | Place::Bay(_))
@@ -1166,6 +1178,164 @@ fn inventory(h: &CarryState) {
         if b.is_enabled() {
             assert_eq!(b.is_dynamic(), u.place == Place::Loose);
         }
+    }
+}
+
+#[test]
+fn office_props_are_separate_pickable_sleepers_with_real_toss_and_reset() {
+    let mut app = scene();
+    let w = app.world();
+    let h = state(&app);
+    for (n, item) in DESK_ITEMS.iter().enumerate() {
+        let p = h.items[BOXES + n];
+        let body = h.sim.body(p.body);
+        assert!(body.is_dynamic() && body.is_enabled());
+        assert!(
+            body.translation().distance(item.center) < 0.008,
+            "{}",
+            item.label
+        );
+        assert!(body.linvel().length() < 0.05, "{}", item.label);
+        assert_eq!(w.get::<DeskProp>(p.entity).unwrap().0, n);
+        assert!(w.get::<SupplyCrateData>(p.entity).is_none());
+        assert!(!p.prop.can_rack_on_shelf);
+        let eye = item.center + vec3(0., item.half.y + 0.24, 0.);
+        assert_eq!(
+            h.sim.pick(eye, -Vec3::Y, None).0,
+            Some(BOXES + n),
+            "{}",
+            item.label
+        );
+    }
+    let n = super::super::desk_props::MUG;
+    let item = DESK_ITEMS[n];
+    let body = h.items[BOXES + n].body;
+    aim(
+        app.world_mut(),
+        Transform::from_xyz(4.21, 1.63, 4.31).looking_at(item.center, Vec3::Y),
+    );
+    app.update();
+    assert_eq!(prompt(&app), format!("[F] PICK UP {}", item.label));
+    key(&mut app, KeyCode::KeyF);
+    tick(&mut app, 12);
+    assert!(matches!(
+        state(&app).items[BOXES + n].state,
+        PropCarryState::Held { .. }
+    ));
+    assert_eq!(state(&app).street_offer(), StreetOffer::Empty);
+    press_mouse(&mut app, MouseButton::Right, 5);
+    let b = state(&app).sim.body(body);
+    assert!(b.is_dynamic() && b.linvel().length() > 2. && b.angvel().length() > 1.);
+    app.world_mut().resource_mut::<Mode>().new_visit();
+    app.update();
+    assert!(
+        state(&app)
+            .sim
+            .body(body)
+            .translation()
+            .distance(item.center)
+            < 0.008
+    );
+}
+
+#[test]
+fn office_worktop_and_bin_can_each_be_reached_from_a_standing_view() {
+    let mut app = scene();
+    for (n, item) in DESK_ITEMS.iter().enumerate() {
+        let eye = if n == super::super::desk_props::BIN {
+            vec3(5.8, 1.65, 6.72)
+        } else {
+            vec3(4.25, 1.65, 4.65)
+        };
+        let generation = app.world().resource::<Mode>().generation;
+        app.world_mut()
+            .resource_mut::<CarryState>()
+            .reset(generation);
+        aim(
+            app.world_mut(),
+            Transform::from_translation(eye).looking_at(item.center, Vec3::Y),
+        );
+        tick(&mut app, 2);
+        assert_eq!(prompt(&app), format!("[F] PICK UP {}", item.label));
+        key(&mut app, KeyCode::KeyF);
+        tick(&mut app, 16);
+        let item_state = state(&app).items[BOXES + n].state;
+        assert!(
+            matches!(item_state, PropCarryState::Held { .. }),
+            "{}: {item_state:?}",
+            item.label
+        );
+    }
+}
+
+#[test]
+fn clinic_street_handoff_only_changes_the_live_shift_and_one_unit() {
+    use super::super::{Workspace, street::PRICE};
+    use crate::game::Game;
+    let mut game = Game::new(None);
+    let mut work = Workspace::default();
+    work.enter(&game);
+    let mut hub = ClinicState::default();
+    hub.arrive(&mut work, &mut game);
+    let checkpoint = game.c.clone();
+    let mut expected = work.preview.clone().unwrap();
+    let mut ledger = hub.ledger();
+    let mut app = scene();
+    let w = app.world_mut();
+    let holder = w
+        .query_filtered::<Entity, With<FirstPersonController>>()
+        .single(w)
+        .unwrap();
+    let mut h = w.resource_mut::<CarryState>();
+    h.cradle.holder = Some(holder);
+    assert!(h.transfer(0, Place::Hands));
+    assert!(hub.street_sale(&mut work, &mut game, &mut h));
+    assert!(!hub.street_sale(&mut work, &mut game, &mut h));
+    assert_eq!(h.units[0].place, Place::Sold);
+    assert_eq!(h.units.iter().filter(|u| u.place == Place::Sold).count(), 1);
+    inventory(&h);
+    expected.cash += PRICE;
+    expected.daily.daily_cash_delta += PRICE;
+    ledger.2 += PRICE;
+    assert_eq!(hub.ledger(), ledger);
+    assert_eq!(work.career(&game), &expected);
+    assert_eq!(game.c, checkpoint);
+}
+
+#[test]
+fn street_handoff_retires_one_identity_per_unit_until_new_game() {
+    for id in [0, PER_KIND * COUNT] {
+        let mut app = scene();
+        let w = app.world_mut();
+        let holder = w
+            .query_filtered::<Entity, With<FirstPersonController>>()
+            .single(w)
+            .unwrap();
+        let mut h = w.resource_mut::<CarryState>();
+        assert!(!h.take_street_unit());
+        let profile = h.items[0].prop.profile;
+        h.take(0, holder, profile);
+        assert_eq!(h.street_offer(), StreetOffer::Crate);
+        assert!(!h.take_street_unit());
+        h.release();
+        h.cradle.holder = Some(holder);
+        assert!(h.transfer(id, Place::Hands));
+        assert!(h.transfer(id + 1, Place::Hands));
+        assert_eq!(h.street_offer(), StreetOffer::Vial);
+        assert!(h.take_street_unit());
+        assert_eq!(h.cradle.contents.first(), Some(id + 1));
+        assert_eq!(h.units[id].place, Place::Sold);
+        assert!(!h.sim.body(h.units[id].body).is_enabled());
+        assert!(!h.transfer(id, Place::Hands));
+        inventory(&h);
+        assert!(h.take_street_unit());
+        assert!(!h.carrying());
+        assert!(!h.take_street_unit());
+        h.animate_stock(0.1);
+        inventory(&h);
+        h.reset(1);
+        inventory(&h);
+        assert_eq!(h.packages[id / COUNT].contents.count(), COUNT);
     }
 }
 

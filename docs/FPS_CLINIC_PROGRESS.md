@@ -1,3 +1,28 @@
+# Minor Complications · Office, street visitor and clinic wear · v0.9.12.8
+
+Based on `bb42d3d`. Earlier entries describe their own builds. The [Office handoff](BLENDER_ASSET_HANDOFF.md) and [carry guide](BLACK_MARKET_AND_CARRY_BIBLE.md) contain the current layout and input contracts.
+
+## Office and controls
+
+- The artist GLB has 147 flat nodes. The previous importer turned the desk east, skipped the cantilever chairs and repurposed a visitor back for the stool. The corrected fit faces north, puts the coffee service and printer on the left and the monitor on the right, and restores both chairs and the round caster. Fixed group 1 furniture stays separate from group 3 cargo. Both door leaves and the through-glass OP view retain their original anchors.
+- Press F on a binder, mug, pot, lamp, keyboard, file stack or bin. Ten sleeping cargo bodies share the swept grip and toss system. The warm non-shadow spot follows the lamp. The desk remains solid after pickup. At day change only displaced desk pieces obstructing a doorway are candidates for a safe return home.
+- Press E on the stool with empty hands. The seat travels from (4.27, 0, 4.80) to (4.27, 0, 4.62). Q/E cycles the monitor, paperwork and printer. The CRT takes 1–3 for finances, probation and the patient queue. Space, S or Esc stands at (4.27, 0, 5.85). Standing accounts retain upgrades. The seated OS has no ordering or purchasing path.
+
+## Yard and wear
+
+- A single reusable visitor starts from behind the west corner every 100–140 active shift seconds and takes 6.4 seconds to walk to (-4.14, 0, 9.665). The wait lasts up to 50 seconds. Menus and focus loss pause the clock. E on the waiting visitor exchanges one cradled unit for $30 cash and daily net. Neither a whole box nor an empty hand can complete the exchange. A sale or timeout triggers a brief projected remark and departure.
+- Career cash follows the existing save path. Physical stock, prop positions and the visitor timer are still session-local. Reloading can restore starter items. The preview wallet and F9 test wallet stay separate.
+- A crooked board, torn cartons, ceiling and floor stains, scuffs and exposed brick use repair sites. The existing fluorescent diffuser occasionally dims using two shared materials. No new shadow map, audio or multiplayer dependency.
+
+## Checks and limitations
+
+- An isolated scripted Windows debug run on Intel Iris Xe / DX12 showed both visitor chairs, the unobstructed round seat, coffee and printer grouping, diagonal OP sightline, three OS pages, lit paperwork, printer focus, standing return, STAFF ONLY door and waiting visitor. The capture hooks were removed. The visitor was forced into the waiting pose for that frame. Timing, single-unit transfer, toss physics and wallet isolation were tested separately. This was not a human-paced full-shift walkthrough.
+- Review moved the drain clear of the visitor, corrected UI scale on projected remarks and removed ambiguity for already-open boxes. The swivel test now checks the actual view and chair direction at both stops. A second independent review found no further blockers.
+- Locked check passed without warnings. All 44 carry tests and 239 OP/clinic tests passed. The full run passed 298 of 300. The two unchanged stock tests still fail at `src/tests.rs` lines 2004 and 2082.
+- Targeted formatting checks passed. Both locked debug and release builds succeeded after removing the temporary script. An isolated release copy created a Windows DX12 window on Intel Iris Xe and ran for 27 seconds without a logged error.
+
+---
+
 # Minor Complications · Artist Office and swivel desk · v0.9.12.7
 
 Working baseline `ebd0538`. The standing clinic accounts interaction and the seated standby screen share a monitor. Sitting has no financial or save effects.

@@ -60,6 +60,31 @@ pub(super) enum Detail {
     Final,
 }
 
+#[derive(Component)]
+pub(super) struct Fluorescent {
+    lit: Handle<StandardMaterial>,
+    dim: Handle<StandardMaterial>,
+}
+
+fn weak_contact(seconds: f32) -> bool {
+    // A soft double sag in one diffuser only. No flash or room light change.
+    let phase = seconds % 8.67;
+    (2.01..2.14).contains(&phase) || (2.43..2.51).contains(&phase)
+}
+
+pub(super) fn flicker(
+    time: Res<Time>,
+    mut fixtures: Query<(&Fluorescent, &mut MeshMaterial3d<StandardMaterial>)>,
+) {
+    let dim = weak_contact(time.elapsed_secs());
+    for (tube, mut surface) in &mut fixtures {
+        let next = if dim { &tube.dim } else { &tube.lit };
+        if surface.0 != *next {
+            surface.0 = next.clone();
+        }
+    }
+}
+
 fn clear_of_pocket(travel: f32) -> bool {
     let portal = PORTALS[STREET];
     portal.panel(POSTED_LEAF, travel).min.x > portal.opening().min.x + 0.024
@@ -108,17 +133,38 @@ pub(super) fn spawn(
     for element in wear::registry() {
         let mut b = Batch::default();
         element.build(&mut b);
-        commands.spawn((
-            ChildOf(parent),
-            element.name(),
-            element.layer(),
-            element,
-            b.finish(meshes),
-            MeshMaterial3d(finish.clone()),
-            Transform::IDENTITY,
-            Visibility::Hidden,
-            bevy::light::NotShadowCaster,
-        ));
+        let site = commands
+            .spawn((
+                ChildOf(parent),
+                element.name(),
+                element.layer(),
+                element,
+                b.finish(meshes),
+                MeshMaterial3d(finish.clone()),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                bevy::light::NotShadowCaster,
+            ))
+            .id();
+        if let Some(tube) = element.live_tube() {
+            let mut face = |base_color| {
+                materials.add(StandardMaterial {
+                    base_color,
+                    unlit: true,
+                    ..default()
+                })
+            };
+            let lit = face(Color::srgb_u8(253, 249, 242));
+            let dim = face(Color::srgb_u8(203, 205, 198));
+            commands.spawn((
+                ChildOf(site),
+                Detail::Structure,
+                tube.finish(meshes),
+                MeshMaterial3d(lit.clone()),
+                Fluorescent { lit, dim },
+                bevy::light::NotShadowCaster,
+            ));
+        }
     }
     for layer in [Detail::Review, Detail::Bills, Detail::Final] {
         let mut b = Batch::default();
@@ -249,12 +295,8 @@ fn final_notice(m: &mut Batch) {
     );
 }
 
-// One untidy registration folder per station. The signed debt layer rests
-// exactly on its cover, leaving both the keyboard and clipboard accessible.
-const FILES: [(Vec3, f32); 2] = [
-    (Vec3::new(-8.92, 1., 5.39), FRAC_PI_2),
-    (Vec3::new(5.34, 0.8, 4.41), -FRAC_PI_2),
-];
+// The office paperwork is free cargo. Only the reception pile is built here.
+const FILES: [(Vec3, f32); 1] = [(Vec3::new(-8.92, 1., 5.39), FRAC_PI_2)];
 fn folders(m: &mut Batch, bills: bool) {
     for (origin, yaw) in FILES {
         m.place(origin, Quat::from_rotation_y(yaw), |m| {
@@ -382,6 +424,16 @@ mod tests {
             .copied()
             .map(Vec3::from)
             .collect()
+    }
+
+    #[test]
+    fn waiting_tube_is_a_single_replaceable_diffuser_with_a_brief_dip() {
+        assert_eq!(wear::registry().filter_map(|s| s.live_tube()).count(), 1);
+        assert!(!weak_contact(0.));
+        assert!(weak_contact(2.07));
+        assert!(!weak_contact(2.30));
+        assert!(weak_contact(2.48));
+        assert!(!weak_contact(2.68));
     }
 
     #[test]
@@ -521,11 +573,11 @@ mod tests {
     }
 
     #[test]
-    fn registration_piles_rest_on_the_two_worktops() {
+    fn registration_pile_rests_on_the_reception_counter() {
         for bills in [false, true] {
-            let mut min = [f32::INFINITY; 2];
+            let mut min = [f32::INFINITY; FILES.len()];
             for p in vertices(|m| folders(m, bills)) {
-                let i = usize::from(p.x > 0.);
+                let i = 0;
                 let d = p - FILES[i].0;
                 assert!(d.x.abs() < 0.207 && d.z.abs() < 0.207);
                 min[i] = min[i].min(d.y);

@@ -149,21 +149,35 @@ pub(super) fn ambient() -> AmbientLight {
 #[derive(Component)]
 pub(super) struct LampBounce;
 
+// The non-shadow cone belongs to the portable lamp, including while it tumbles.
+pub(super) fn mount_reading_lamp(
+    mut commands: Commands,
+    roots: Query<(Entity, &super::desk_props::DeskProp), Added<super::desk_props::DeskProp>>,
+) {
+    use super::desk_props::{BULB, ITEMS, LAMP};
+    for (entity, desk_prop) in &roots {
+        if desk_prop.0 != LAMP {
+            continue;
+        }
+        let pivot = ITEMS[LAMP].center;
+        commands.spawn((
+            ChildOf(entity),
+            SpotLight {
+                color: Color::srgb_u8(255, 213, 159),
+                intensity: 5_800.,
+                range: 0.80,
+                inner_angle: 0.33,
+                outer_angle: 0.78,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_translation(BULB - pivot)
+                .looking_at(super::workstation::BLOTTER - pivot, Dir3::Y),
+        ));
+    }
+}
+
 pub(super) fn spawn(commands: &mut Commands, rooms: &Rooms) {
-    // The fitted reading lamp only reaches the blotter. No shadow view.
-    commands.spawn((
-        ChildOf(rooms.get(Room3d::ClinicHub).root),
-        SpotLight {
-            color: Color::srgb_u8(255, 213, 159),
-            intensity: 5_800.,
-            range: 0.80,
-            inner_angle: 0.33,
-            outer_angle: 0.78,
-            shadow_maps_enabled: false,
-            ..default()
-        },
-        Transform::from_xyz(6.65, 1.19, 5.225).looking_at(super::workstation::BLOTTER, Dir3::Y),
-    ));
     for profile in PROFILES {
         let root = rooms.get(profile.room).root;
         let key = &profile.key_spot;

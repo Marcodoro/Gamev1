@@ -5,6 +5,7 @@ use super::{
     clinic_fps::{FirstPersonController, LocalView, PlayerMovementState},
     clinic_hub::ClinicState,
     clinic_world::{self as world, ClinicPropAnchor, InteractableKind},
+    desk_props::{DeskItem, DeskProp, ITEMS as DESK_ITEMS},
     dev,
     hospital_doors::{self as doors, HospitalDoors},
 };
@@ -53,7 +54,14 @@ pub(super) enum CarryJuiceEvent {
     ReleaseHands(Entity, Release),
 }
 const PER_KIND: usize = 8;
-const CAP: usize = BOXES + 1;
+// Preserve the two stock ranges and the last carton slot. Desk props share
+// grip and collision code, never SKU storage or delivery slots.
+const CAP: usize = BOXES + DESK_ITEMS.len() + 1;
+
+fn desk_item(index: usize) -> Option<&'static DeskItem> {
+    DESK_ITEMS.get(index.checked_sub(BOXES)?)
+}
+
 pub(super) const BAY_COLUMNS: usize = 3;
 const SLOTS: usize = BAY_COLUMNS * (BOARD_TOPS.len() - 1);
 const HALF: Vec3 = Vec3::new(0.236, 0.158, 0.185);
@@ -145,9 +153,33 @@ impl CarryProfile {
 pub(super) struct CarryableProp {
     item_label: &'static str,
     can_rack_on_shelf: bool,
+    half: Vec3,
     profile: CarryProfile,
 }
 impl CarryableProp {
+    fn desk(item: &DeskItem) -> Self {
+        let half = item.half;
+        let grip = |side: f32| {
+            Transform::from_xyz(side * half.x.max(0.055), -half.y * 0.18, half.z * 0.28)
+                .with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2 + 0.32))
+        };
+        let weight = item.mass.clamp(0.25, 2.);
+        Self {
+            item_label: item.label,
+            can_rack_on_shelf: false,
+            half,
+            profile: CarryProfile {
+                hold_local_offset: vec3(0., -0.31 - half.y * 0.65, -0.50 - half.z),
+                left_hand_local: grip(-1.),
+                right_hand_local: grip(1.),
+                mass_feel: 0.70 + 0.24 * weight,
+                toss_speed: 7.7 - 0.85 * weight,
+                toss_spin: vec3(-4.2, 1.15, 2.4) / (0.8 + weight * 0.5),
+                ..CarryProfile::package(true)
+            },
+        }
+    }
+
     fn new(data: Option<SupplyCrateData>) -> Self {
         Self {
             item_label: match data.map(|s| s.sku) {
@@ -156,6 +188,7 @@ impl CarryableProp {
                 None => "EMPTY CARTON",
             },
             can_rack_on_shelf: data.is_some(),
+            half: HALF,
             profile: CarryProfile::package(data.is_none()),
         }
     }
@@ -279,6 +312,7 @@ pub(super) enum Prompt {
     #[default]
     None,
     Grab(&'static str, Option<usize>),
+    PickUp(&'static str),
     Pluck(&'static str),
     Inventory(controls::Readout),
     Warning(&'static str),
@@ -307,6 +341,9 @@ impl Prompt {
                 }
                 s.push(']');
             }
+            Self::PickUp(label) => {
+                let _ = write!(s, "[F] PICK UP {label}");
+            }
             Self::Grab(label, count) => {
                 let _ = write!(s, "[F] GRAB {label}");
                 if let Some(n) = count {
@@ -333,6 +370,13 @@ impl Prompt {
         }
         true
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum StreetOffer {
+    Vial,
+    Crate,
+    Empty,
 }
 
 #[derive(Resource)]
@@ -365,6 +409,15 @@ pub(super) fn equipment(owned: OwnedUpgrades, hand: Option<&CarryState>) -> Owne
 }
 
 impl CarryState {
+    pub fn street_offer(&self) -> StreetOffer {
+        if self.cradle.holder.is_some() && self.cradle.contents.first().is_some() {
+            StreetOffer::Vial
+        } else if self.held.is_some_and(|i| i < BOXES) {
+            StreetOffer::Crate
+        } else {
+            StreetOffer::Empty
+        }
+    }
     pub fn chair_base(&self) -> Vec3 {
         self.sim.chair_base()
     }
@@ -393,6 +446,10 @@ impl CarryState {
         for p in &mut self.items {
             p.state = PropCarryState::FreeDynamic;
             self.sim.disable(p.body);
+        }
+        for (i, item) in DESK_ITEMS.iter().enumerate() {
+            self.sim
+                .place_asleep(self.items[BOXES + i].body, item.center);
         }
         for (i, p) in [
             (0, delivery(0)),
@@ -424,7 +481,7 @@ impl CarryState {
                         || (b.translation() - *at)
                             .abs()
                             .cmpgt(
-                                HALF + Mat3::from_quat(*b.rotation()).abs() * HALF
+                                HALF + Mat3::from_quat(*b.rotation()).abs() * p.prop.half
                                     + Vec3::splat(0.04),
                             )
                             .any()
@@ -507,6 +564,29 @@ impl CarryState {
         self.aim = None;
     }
 
+    // Only tidy misplaced office clutter on the day sheet. Keep live piles,
+    // cargo in doorways and occupied worktops under the ordinary safety guard.
+    fn tidy_desk_thresholds(&mut self) {
+        for (n, item) in DESK_ITEMS.iter().enumerate() {
+            let parcel = self.items[BOXES + n];
+            if parcel.state != PropCarryState::FreeDynamic {
+                continue;
+            }
+            let pos = self.sim.body(parcel.body).translation();
+            let at_door = doors::PORTALS.iter().any(|door| {
+                let b = door.opening();
+                pos.distance(pos.clamp(b.min, b.max)) < item.half.length() + 0.08
+            });
+            if at_door
+                && self
+                    .sim
+                    .clear(parcel.body, Transform::from_translation(item.center))
+            {
+                self.sim.place_asleep(parcel.body, item.center);
+            }
+        }
+    }
+
     pub fn reset_clear_doors(&self, doors: &mut HospitalDoors) {
         // Persistent cargo can straddle a doorway when a shift ends.
         for door in &mut doors.0 {
@@ -531,7 +611,8 @@ impl CarryState {
                     let b = self.sim.body(p.body);
                     let pos = b.translation();
                     b.is_enabled()
-                        && pos.distance(pos.clamp(bounds.min, bounds.max)) < HALF.length() + 0.08
+                        && pos.distance(pos.clamp(bounds.min, bounds.max))
+                            < p.prop.half.length() + 0.08
                 })
             {
                 doors.0[i].open = true;
@@ -582,19 +663,24 @@ pub(super) fn spawn(
         };
         let sku = [Some(Supply::Sed), Some(Supply::Coag), None][k];
         let data = sku.map(|_| SupplyCrateData::full(i));
-        let prop = CarryableProp::new(data);
+        let desk = desk_item(i);
+        let prop = desk.map_or_else(|| CarryableProp::new(data), CarryableProp::desk);
         let mut entity = commands.spawn((
             ChildOf(parent),
             Name::new(prop.item_label),
             prop,
             PropCarryState::FreeDynamic,
-            models[k].clone(),
-            MeshMaterial3d(finish.clone()),
             Transform::IDENTITY,
             Visibility::Hidden,
             RigidBody::Dynamic,
             CollisionGroups::from(physics::PROP_GROUPS),
         ));
+        if desk.is_some() {
+            // GLB children are attached once by the office model loader.
+            entity.insert(DeskProp(i - BOXES));
+        } else {
+            entity.insert((models[k].clone(), MeshMaterial3d(finish.clone())));
+        }
         if let Some(data) = data {
             entity.insert(data);
             entity.with_children(|root| {
@@ -675,6 +761,9 @@ pub(super) fn prepare(
     if !view.show_body() || !mode.playing() || panel.blocking() {
         hand.release();
         *visuals = default();
+    }
+    if hub.day_complete() {
+        hand.tidy_desk_thresholds();
     }
     let bought = ClinicPropAnchor::SecretShelves.owned(hub.owned());
     if hand.purchase != bought {
@@ -1083,11 +1172,17 @@ pub(super) fn simulate(
         phase.set_if_neq(item.state);
         groups.set_if_neq(CollisionGroups::from(physics::groups(b.is_dynamic())));
         // Station instruments have independent picking and camera framing.
-        vis.set_if_neq(if b.is_enabled() && rig.room == super::Room3d::ClinicHub {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+        // Keep the office visible through glass without bringing thrown
+        // objects into fixed clinical sightlines north of the partition.
+        let desk_visible =
+            desk_item(i).is_some() && b.translation().z >= super::office_assets::ORIGIN.z;
+        vis.set_if_neq(
+            if b.is_enabled() && (rig.room == super::Room3d::ClinicHub || desk_visible) {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            },
+        );
         if b.is_enabled() {
             pose.set_if_neq(
                 Transform::from_translation(b.translation()).with_rotation(*b.rotation()),

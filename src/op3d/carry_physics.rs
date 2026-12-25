@@ -212,15 +212,19 @@ impl CargoWorld {
     }
 
     pub fn parcel(&mut self, index: usize, mass: f32) -> RigidBodyHandle {
+        let (half, mass, linear, angular) = match super::desk_item(index) {
+            Some(item) => (item.half, item.mass, 0.88, 2.45),
+            None => (HALF, mass, 0.16, 0.64),
+        };
         self.world
             .insert(
                 RigidBodyBuilder::dynamic()
                     .enabled(false)
                     .ccd_enabled(true)
-                    .linear_damping(0.16)
-                    .angular_damping(0.64)
+                    .linear_damping(linear)
+                    .angular_damping(angular)
                     .soft_ccd_prediction(0.025),
-                ColliderBuilder::cuboid(HALF.x, HALF.y, HALF.z)
+                ColliderBuilder::cuboid(half.x, half.y, half.z)
                     .mass(mass)
                     .friction(0.76)
                     .restitution(0.13)
@@ -461,6 +465,11 @@ impl CargoWorld {
         self.dirty = true;
     }
 
+    pub fn place_asleep(&mut self, h: RigidBodyHandle, at: Vec3) {
+        self.place(h, at);
+        self.world.bodies[h].sleep();
+    }
+
     pub fn place(&mut self, h: RigidBodyHandle, at: Vec3) {
         let b = &mut self.world.bodies[h];
         b.set_enabled(true);
@@ -593,19 +602,26 @@ impl CargoWorld {
             .exclude_rigid_body(h)
             .predicate(&enabled);
         let query = self.world.query_pipeline_with_filter(filter);
-        let shape = Cuboid::new(HALF);
+        // The cradle uses a virtual conservative parcel, all real props
+        // sweep the exact collider they use at rest and on release.
+        let fallback = Cuboid::new(HALF);
+        let shape = if let Some(body) = self.world.bodies.get(h) {
+            self.world.colliders[body.colliders()[0]].shape()
+        } else {
+            &fallback
+        };
         let mut pose = Pose::from_translation(start);
         pose.rotation = end.rotation;
         let delta = end.translation - start;
         let len = delta.length();
-        if query.intersect_shape(pose, &shape).next().is_some() {
+        if query.intersect_shape(pose, shape).next().is_some() {
             return None;
         }
         if len <= 1e-6 {
             return Some(len);
         }
         let options = ShapeCastOptions::with_max_time_of_impact(len);
-        let hit = query.cast_shape(&pose, delta / len, &shape, options);
+        let hit = query.cast_shape(&pose, delta / len, shape, options);
         Some(hit.map_or(len, |(_, contact)| (contact.time_of_impact - SKIN).max(0.)))
     }
 
@@ -696,7 +712,12 @@ impl CargoWorld {
         let mut origin = Pose::from_translation(from.translation);
         origin.rotation = from.rotation;
         query
-            .cast_shape(&origin, delta, &Cuboid::new(HALF), options)
+            .cast_shape(
+                &origin,
+                delta,
+                self.world.colliders[self.body(h).colliders()[0]].shape(),
+                options,
+            )
             .is_none()
     }
 }

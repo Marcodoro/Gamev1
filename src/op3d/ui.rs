@@ -293,6 +293,7 @@ pub(super) fn spawn(commands: &mut Commands, display: Entity, image: Handle<Imag
     super::clinic_fps::hud(commands,backdrop);
     super::onboarding::spawn(commands,backdrop,images);
     super::terminal::spawn(commands,backdrop);
+    super::clinic_os::spawn(commands,backdrop);
     super::dev::spawn(commands,backdrop);
     let stack = commands.spawn((
         ChildOf(backdrop), TitleStack, Layer { menu: true },

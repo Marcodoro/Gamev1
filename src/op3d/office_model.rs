@@ -1,7 +1,10 @@
-//! One-shot import of the flat Blender export. Keep the four independent meshes
-//! (shell, contents, casters, cushion) out of physics and the interaction queries.
+//! One-shot import. Bake static geometry, the two stool parts and precisely
+//! one child mesh per persistent cargo root. No GLB traversal while carrying.
 use super::super::{
-    clinic_architecture::{CART, CLAY, ENAMEL, LINEN, OAK, OCHRE, OLIVE, PUTTY, TAPE, TEAL, TRIM},
+    clinic_architecture::{
+        Batch, CART, CLAY, ENAMEL, LINEN, OAK, OCHRE, OLIVE, PUTTY, TAPE, TEAL, TRIM,
+    },
+    desk_props::{self, DeskProp, ITEMS},
     style::{CHARCOAL, COTTON, DRAPE, MATTE, SLATE, STEEL},
     workstation::{CHAIR, ChairPart},
 };
@@ -13,7 +16,7 @@ use bevy::{
 
 const MODEL: &str = "embedded://models/BüroEXP.glb";
 const SWIVEL: Vec3 = Vec3::new(5.2388, 0.21, 4.529);
-const SCALE: Vec3 = Vec3::new(-0.205, 0.2035, 0.205);
+const SCALE: Vec3 = Vec3::new(0.205, 0.2035, 0.205);
 
 #[derive(Component)]
 struct Source {
@@ -75,42 +78,103 @@ fn finish(surface: &str) -> Color {
         "Schubladen" | "Drucker_Fach" | "Kaffemaschine" | "Monitor_Knöpfe" | "Ablagefächer_u" => {
             SLATE
         }
-        "Monitor" | "Papierkarte" | "Ordner_Label" | "Drucker_hell" | "Weiß" => LINEN,
-        "Tastatur" | "Drucker" | "Ablagenfächer_o" => ENAMEL,
-        "Lampe" | "Stuhl_Polster" | "Ordner_l" => DRAPE,
+        "Monitor" | "Papierkarte" | "Ordner_Label" | "Weiß" => LINEN,
+        "Tastatur" | "Ablagenfächer_o" => ENAMEL,
+        "Lampe" => STEEL,
+        "Stuhl_Polster" => Color::srgb_u8(43, 94, 153),
+        "Drucker" => Color::srgb_u8(46, 88, 144),
+        "Drucker_hell" => Color::srgb_u8(126, 176, 207),
+        "Ordner_gl" => Color::srgb_u8(31, 52, 79),
+        "Ordner_l" => Color::srgb_u8(37, 76, 114),
+        "Ordner_r" => Color::srgb_u8(57, 106, 152),
+        "Ornder_gr" => Color::srgb_u8(91, 145, 179),
         "Schreibtisch_Beine" | "Kontrollleuchte_aus" | "IPAD-Halterung" => TRIM,
         "Schubladen_Griffe" | "Kugelschreiber-Metall" | "Metallringe" => STEEL,
         "Licht" | "Kaffetasse" => TAPE,
-        "Ordner_gl" | "Kontrollleuchte_an" | "Textmarker" | "Bleistift-Hülle" => OCHRE,
-        "Stiftehalter" | "Roter_Knopf" | "Ordner_r" => CLAY,
-        "Stoffunterlage" | "Ornder_gr" => TEAL,
-        "Kaffekanne" | "zFüllstand" | "Kugelschreiber-Schwarz" | "Fineliner" => OLIVE,
+        "Kontrollleuchte_an" | "Textmarker" | "Bleistift-Hülle" => OCHRE,
+        "Stiftehalter" | "Roter_Knopf" => CLAY,
+        "Stoffunterlage" => TEAL,
+        "Kaffekanne" | "zFüllstand" => DRAPE,
+        "Kugelschreiber-Schwarz" | "Fineliner" => OLIVE,
         "Ablagenfächer_m" | "Kugelschreiber" => CART,
         _ => COTTON,
     }
 }
 
-// Correct the export's handedness and match the 0.80 m worktop. Layout on
-// the right return is clustered within arm's reach of the tucked chair.
+// The original export is right-handed. A quarter turn faces the clinician
+// north and leaves the tablet on the east wing. Calendar text stays readable.
+fn basis() -> Affine3A {
+    Affine3A::from_scale_rotation_translation(
+        SCALE,
+        Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2),
+        Vec3::ZERO,
+    )
+}
+
 fn desk(node: (&str, u16)) -> Affine3A {
     let shift = match node {
-        ("Cube", 51 | 52) | ("Plane", 9) => vec3(0.70, 0.004, -0.02),
-        ("Cube", 16..=27) => vec3(0.90, -0.01, 0.),
-        ("Cube", 38..=43 | 45..=50) | ("Plane", 1..=8) => Vec3::X * 0.255,
-        ("Cylinder", 24) | ("NurbsPath", 1) => vec3(0.19, 0., -0.16),
+        ("Cube", 51 | 52) | ("Plane", 9) => vec3(0., 0.005, -0.44),
+        ("Cube", 16..=27) => vec3(0., -0.01, -0.30),
+        // Leave the mouse beside the keyboard, clear of the pickup envelope.
+        ("Cube", 11 | 12) => vec3(0.257, 0.008, 0.181),
+        ("Cube", 58..=61) | ("NurbsPath", 5..=8) => Vec3::Y * 0.011,
         _ => Vec3::ZERO,
     };
-    let mut scale = SCALE;
-    let mut pos = vec3(6.70, -0.19 * SCALE.y, 4.34) + shift;
-    // Keep the 1.75 m west aisle clear, compressing only the drawer return.
-    if matches!(
-        node,
-        ("Cube", 15) | ("BézierCurve", _) | ("Cylinder", 15..=18)
-    ) {
-        scale.x *= 0.97;
-        pos.x += SCALE.x.abs() * 0.03;
+    Affine3A::from_translation(vec3(5.20, -0.19 * SCALE.y, 3.54) + shift - ORIGIN) * basis()
+}
+
+// Each multi-part object is kept intact. Include labels, handles, keycaps and
+// bulbs so picking up an object never leaves pieces behind on the worktop.
+fn movable(node: (&str, u16)) -> Option<usize> {
+    match node {
+        ("Cube", 38..=40) | ("Plane", 1 | 2) => Some(0),
+        ("Cube", 41..=43) | ("Plane", 3 | 4) => Some(1),
+        ("Cube", 45..=47) | ("Plane", 5 | 6) => Some(2),
+        ("Cube", 48..=50) | ("Plane", 7 | 8) => Some(3),
+        ("Cube", 13 | 14) | ("Cylinder", 11..=14) | ("Sphere", 0 | 1) => Some(desk_props::LAMP),
+        ("Cube", 10 | 44) | ("Cylinder", 4..=7) => Some(desk_props::KEYBOARD),
+        ("Cylinder", 22 | 28) | ("NurbsPath", 0) | ("Sphere", 2) => Some(desk_props::CARAFE),
+        ("Cylinder", 24) | ("NurbsPath", 1) => Some(desk_props::MUG),
+        ("Mülleimer", 0) => Some(desk_props::BIN),
+        _ => None,
     }
-    Affine3A::from_translation(pos - ORIGIN) * Affine3A::from_scale(scale)
+}
+
+// One dog-eared stack with a turned cover and protruding tab. The original
+// shift sheet and its printed rules stay on the blotter.
+fn files(meshes: &mut Assets<Mesh>) -> Mesh3d {
+    let mut m = Batch::default();
+    m.pad(
+        vec3(0., -0.023, 0.),
+        vec3(0.297, 0.010, 0.394),
+        0.012,
+        DRAPE,
+    );
+    m.pad(
+        vec3(0., -0.011, 0.),
+        vec3(0.286, 0.014, 0.385),
+        0.007,
+        COTTON,
+    );
+    m.block(vec3(0.146, -0.005, 0.084), vec3(0.016, 0.004, 0.07), OCHRE);
+    m.place(Vec3::ZERO, Quat::from_rotation_y(0.045), |m| {
+        m.pad(Vec3::ZERO, vec3(0.28, 0.008, 0.38), 0.004, TEAL);
+        m.pad(vec3(0., 0.013, 0.), vec3(0.273, 0.018, 0.368), 0.006, LINEN);
+        m.block(
+            vec3(-0.062, 0.024, -0.136),
+            vec3(0.097, 0.004, 0.024),
+            SLATE,
+        );
+        for i in 0..4 {
+            m.block(
+                vec3(-0.01, 0.024, -0.072 + 0.026 * i as f32),
+                vec3(0.19, 0.004, 0.005),
+                PUTTY,
+            );
+        }
+        m.block(vec3(0.078, 0.024, 0.124), vec3(0.064, 0.004, 0.033), CLAY);
+    });
+    m.finish(meshes)
 }
 
 #[derive(Default)]
@@ -161,6 +225,15 @@ impl Bake {
             }
         }
     }
+    fn recenter(&mut self) {
+        let (lo, hi) = self.p.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &v| {
+            (lo.min(v.into()), hi.max(v.into()))
+        });
+        let pivot = (lo + hi) * 0.5;
+        for v in &mut self.p {
+            *v = (Vec3::from(*v) - pivot).to_array();
+        }
+    }
     fn mesh(self, meshes: &mut Assets<Mesh>) -> Mesh3d {
         Mesh3d(
             meshes.add(
@@ -188,6 +261,7 @@ fn assemble(
     children: Query<&Children>,
     nodes: Query<(&Name, &Transform)>,
     pieces: Query<(&ChildOf, &Mesh3d, Option<&GltfMaterialName>)>,
+    props: Query<(Entity, &DeskProp)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -195,7 +269,8 @@ fn assemble(
         return;
     };
     let [mut shell, mut contents, mut base, mut seat] = [(); 4].map(|_| Bake::default());
-    let swivel = Affine3A::from_scale(SCALE) * Affine3A::from_translation(-SWIVEL);
+    let mut parts = ITEMS.map(|_| Bake::default());
+    let swivel = basis() * Affine3A::from_translation(-SWIVEL);
     for entity in children.iter_descendants(ready.entity) {
         let Ok((child, handle, material)) = pieces.get(entity) else {
             continue;
@@ -213,23 +288,10 @@ fn assemble(
             .map_or((name.as_str(), 0), |(n, i)| {
                 (n, i.parse::<u16>().unwrap_or(0))
             });
-        let mut tx = transform.compute_affine();
-        if node.0 == "Text" {
-            // The desk is mirrored. Reflect the lettering a second time
-            // about each calendar card's local centre to keep DAY readable.
-            let xs = mesh
-                .attribute(Mesh::ATTRIBUTE_POSITION)
-                .unwrap()
-                .as_float3()
-                .unwrap();
-            let (lo, hi) = xs
-                .iter()
-                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
-                    (lo.min(p[0]), hi.max(p[0]))
-                });
-            tx = tx
-                * Affine3A::from_translation(Vec3::X * (lo + hi))
-                * Affine3A::from_scale(vec3(-1., 1., 1.));
+        let tx = transform.compute_affine();
+        if let Some(item) = movable(node) {
+            parts[item].add(mesh, basis() * tx, paint);
+            continue;
         }
         match node {
             ("Cube", 0 | 1 | 62) => {
@@ -241,19 +303,8 @@ fn assemble(
             }
             ("Cube", 30..=34) | ("Cylinder", 154..=159) => base.add(mesh, swivel * tx, paint),
             ("Cylinder", 160) => seat.add(mesh, swivel * tx, paint),
-            // Give the artist's round stool a visible swivel by reusing the
-            // upholstered visitor backrest, facing +X with its base in the cushion.
-            ("Cube", 60) => {
-                let back = Affine3A::from_scale_rotation_translation(
-                    Vec3::splat(0.205),
-                    Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
-                        * Quat::from_rotation_x(1.48),
-                    vec3(-0.177, 0.598, 0.014),
-                );
-                seat.add(mesh, back, paint);
-            }
-            // Detached visitor furniture and a coat stand outside the export's room.
-            ("Cube", 58..=61) | ("NurbsPath", 5..=8) | ("Cylinder", 26 | 27) | ("Plane", 10..) => {}
+            // The coat stand is exported outside the artist room.
+            ("Cylinder", 26 | 27) | ("Plane", 10..) => {}
             _ => contents.add(mesh, desk(node) * tx, paint),
         }
     }
@@ -264,6 +315,27 @@ fn assemble(
         cull_mode: None,
         ..default()
     }));
+    for (entity, &DeskProp(i)) in &props {
+        let visual = if i == desk_props::FILES {
+            files(&mut meshes)
+        } else {
+            let mut item = std::mem::take(&mut parts[i]);
+            if item.p.is_empty() {
+                warn!("Missing office geometry for {}", ITEMS[i].label);
+                continue;
+            }
+            item.recenter();
+            item.mesh(&mut meshes)
+        };
+        commands.spawn((
+            ChildOf(entity),
+            Name::new(ITEMS[i].label),
+            visual,
+            matte.clone(),
+            Transform::IDENTITY,
+            NotShadowCaster,
+        ));
+    }
     for (name, batch) in [("Office shell", shell), ("Büro workstation", contents)] {
         commands.spawn((
             ChildOf(source.office),
@@ -295,10 +367,18 @@ mod tests {
         assert_eq!(&data[0..4], b"glTF");
         let length = u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize;
         let json = std::str::from_utf8(&data[20..20 + length]).unwrap();
+        assert!(json.contains("Mülleimer") || json.contains(r"M\u00fclleimer"));
         for name in [
             "Cube.001",
             "Cube.062",
             "Cylinder.160",
+            "Cube.058",
+            "Cube.059",
+            "Cube.060",
+            "Cube.061",
+            "NurbsPath.005",
+            "NurbsPath.008",
+            "Kaffekanne",
             "Schreibunterlage",
             "Bildschirm_aus",
             "Drucker_Fach",
@@ -307,10 +387,48 @@ mod tests {
         }
         let world_pos = |i, p| ORIGIN + desk(("Cube", i)).transform_point3(p);
         let edge = world_pos(3, vec3(10.211, 4.122, -1.027));
-        assert!(edge.abs_diff_eq(vec3(4.607, 0.8, 4.129), 0.002));
-        assert!(world_pos(15, vec3(10.68, 4.11, 8.02)).x > 4.57);
+        assert!(edge.abs_diff_eq(vec3(5.41, 0.8, 5.633), 0.002));
+        assert!(
+            world_pos(15, vec3(10.68, 4.11, 8.02)).abs_diff_eq(vec3(3.556, 0.798, 5.729), 0.002)
+        );
+        assert!(basis().matrix3.determinant() > 0.);
         assert!(world_pos(6, vec3(0.845, 5.380, 0.084)).abs_diff_eq(world::PC, 0.005));
-        assert!(world_pos(51, vec3(6.435, 4.415, 9.42)).abs_diff_eq(vec3(6.08, 0.86, 6.25), 0.01));
+        assert!(world_pos(51, vec3(6.435, 4.415, 9.42)).abs_diff_eq(vec3(3.27, 0.865, 4.42), 0.01));
+    }
+    #[test]
+    fn visitor_chairs_stay_in_place_and_small_assemblies_move_together() {
+        for node in [
+            ("Cube", 58),
+            ("Cube", 59),
+            ("Cube", 60),
+            ("Cube", 61),
+            ("NurbsPath", 5),
+            ("NurbsPath", 8),
+        ] {
+            assert_eq!(movable(node), None);
+        }
+        let mut count = [0; ITEMS.len()];
+        for kind in [
+            "Cube",
+            "Plane",
+            "Cylinder",
+            "Sphere",
+            "NurbsPath",
+            "Mülleimer",
+        ] {
+            for number in 0..=160 {
+                if kind == "Mülleimer" && number != 0 {
+                    continue;
+                }
+                if let Some(i) = movable((kind, number)) {
+                    count[i] += 1;
+                }
+            }
+        }
+        assert_eq!(count, [5, 5, 5, 5, 8, 6, 4, 2, 1, 0]);
+        assert_eq!(movable(("Sphere", 1)), Some(desk_props::LAMP));
+        assert_eq!(movable(("NurbsPath", 1)), Some(desk_props::MUG));
+        assert_eq!(movable(("NurbsPath", 0)), Some(desk_props::CARAFE));
     }
     #[test]
     fn slab_bounds_fit_both_doors_and_windows() {

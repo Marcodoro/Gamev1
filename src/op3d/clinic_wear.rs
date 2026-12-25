@@ -24,6 +24,7 @@ enum Repair {
     Electric,
     Drain,
     Masonry,
+    Cleanup,
 }
 
 // SCALABILITY: a renovation changes this component's repaired bit by stable id.
@@ -41,6 +42,26 @@ pub(in super::super) struct DecayElement {
 }
 
 impl DecayElement {
+    // Keep the live tube separate from the baked housing. Both inherit the
+    // same repair site, so replacing the ceiling removes the lamp too.
+    pub(super) fn live_tube(self) -> Option<Batch> {
+        if self.repair_tag != Repair::Electric {
+            return None;
+        }
+        let mut tube = Batch::default();
+        tube.place(self.origin, Quat::from_rotation_y(self.yaw), |m| {
+            m.place(DROP, Quat::from_rotation_z(TILT), |m| {
+                m.pipe(
+                    vec3(-0.552, -0.071, -0.061),
+                    vec3(0.552, -0.071, -0.061),
+                    0.03,
+                    LINEN,
+                );
+            });
+        });
+        Some(tube)
+    }
+
     pub(super) fn build(self, m: &mut Batch) {
         m.place(self.origin, Quat::from_rotation_y(self.yaw), self.style);
     }
@@ -101,6 +122,38 @@ pub(super) fn registry() -> impl Iterator<Item = DecayElement> {
             scuffs,
         ),
         site(
+            "registration_spill",
+            Reception,
+            Cleanup,
+            vec3(-7.21, 0., 5.86),
+            0.38,
+            tide_mark,
+        ),
+        site(
+            "exit_litter",
+            Reception,
+            Cleanup,
+            vec3(2.04, 0., 8.86),
+            -0.09,
+            litter,
+        ),
+        site(
+            "bin_litter",
+            Reception,
+            Cleanup,
+            vec3(-8.88, 0., 7.04),
+            FRAC_PI_2,
+            litter,
+        ),
+        site(
+            "exam_bulletin",
+            Reception,
+            Masonry,
+            vec3(-7.89, 1.80, 3.16),
+            0.,
+            bulletin,
+        ),
+        site(
             "queue_plaster",
             Reception,
             Replaster,
@@ -123,6 +176,22 @@ pub(super) fn registry() -> impl Iterator<Item = DecayElement> {
             vec3(5.17, 0., 6.81),
             1.05,
             scuffs,
+        ),
+        site(
+            "office_spill",
+            Office,
+            Cleanup,
+            vec3(6.21, 0., 7.96),
+            -1.14,
+            tide_mark,
+        ),
+        site(
+            "office_roof",
+            Office,
+            Roof,
+            vec3(6.21, 2.954, 7.96),
+            -1.14,
+            tide_mark,
         ),
         site(
             "exam_lath",
@@ -157,10 +226,37 @@ pub(super) fn registry() -> impl Iterator<Item = DecayElement> {
             rain_marks,
         ),
         site(
+            "exposed_brick",
+            Yard,
+            Masonry,
+            vec3(-4.17, 0.93, 9.351),
+            0.,
+            |m| {
+                // Missing render between the rain pipe and the jamb. Keep the
+                // uneven edge above the plinth and outside the leaf pocket.
+                for row in 0..10 {
+                    for col in 0..3 {
+                        if (row == 0 && col == 2) || (row > 7 && col == 0) || (row == 9 && col == 2)
+                        {
+                            continue;
+                        }
+                        let x =
+                            (col as f32 - 1.) * 0.252 + if row % 2 == 0 { -0.057 } else { 0.057 };
+                        let brick = if (row + col) % 3 == 0 { OAK } else { CLAY };
+                        m.block(
+                            vec3(x, row as f32 * 0.118, 0.),
+                            vec3(0.242, 0.107, 0.014),
+                            brick,
+                        );
+                    }
+                }
+            },
+        ),
+        site(
             "storm_pipe",
             Yard,
             Drain,
-            vec3(-4.46, 0., 9.32),
+            vec3(-4.75, 0., 9.32),
             0.,
             downspout,
         ),
@@ -335,6 +431,105 @@ fn scuffs(m: &mut Batch) {
     }
 }
 
+// Dark drying rim with a paler centre. Shared edges rather than overlaid decals.
+fn tide_mark(m: &mut Batch) {
+    let rim = [
+        (-0.53, -0.08),
+        (-0.37, -0.35),
+        (0.03, -0.29),
+        (0.28, -0.34),
+        (0.57, 0.02),
+        (0.27, 0.13),
+        (0.18, 0.36),
+        (-0.31, 0.21),
+    ];
+    let p = |(x, z): (f32, f32), scale: f32| vec3(x * scale, 0.022, z * scale);
+    for (i, a) in rim.into_iter().enumerate() {
+        let b = rim[(i + 1) % rim.len()];
+        let (u, v) = (p(a, 0.82), p(b, 0.82));
+        m.quad([p(a, 1.), p(b, 1.), v, u], OLIVE);
+        m.quad([u, v, p(a, 0.), u], PUTTY);
+    }
+    for z in [0.36, 0.43] {
+        strip(
+            m,
+            &[
+                p((-0.29, z + 0.10), 1.),
+                p((-0.14, z), 1.),
+                p((-0.03, z + 0.03), 1.),
+            ],
+            Vec3::Z * 0.017,
+            TRIM,
+        );
+    }
+}
+
+fn litter(m: &mut Batch) {
+    // A crushed carton, two creased leaflets and a torn strip of packing tape.
+    m.place(vec3(-0.19, 0., 0.015), Quat::from_rotation_y(-0.17), |m| {
+        m.block(Vec3::Y * 0.025, vec3(0.32, 0.05, 0.20), OAK);
+        for side in [-1., 1.] {
+            let p = |x: f32, y, z| vec3(side * x, y, z);
+            m.quad(
+                [
+                    p(0.16, 0.05, -0.1),
+                    p(0.16, 0.05, 0.1),
+                    p(0.018, 0.119, 0.1),
+                    p(0.018, 0.073, -0.1),
+                ],
+                if side < 0. { TAPE } else { OCHRE },
+            );
+        }
+    });
+    for (x, z, a) in [(0.113, -0.06, 0.46), (0.314, 0.014, -0.13)] {
+        m.place(vec3(x, 0., z), Quat::from_rotation_y(a), |m| {
+            let p = |x, z| vec3(x, 0.022, z);
+            m.quad(
+                [
+                    p(-0.063, -0.08),
+                    p(0.063, -0.08),
+                    p(0.063, 0.017),
+                    p(-0.063, 0.017),
+                ],
+                LINEN,
+            );
+            m.quad(
+                [
+                    p(-0.063, 0.017),
+                    p(0.063, 0.017),
+                    vec3(0.063, 0.053, 0.072),
+                    vec3(-0.063, 0.053, 0.072),
+                ],
+                PUTTY,
+            );
+        });
+    }
+    strip(
+        m,
+        &[
+            vec3(-0.04, 0.022, 0.13),
+            vec3(0.041, 0.047, 0.085),
+            vec3(0.122, 0.022, 0.109),
+        ],
+        Vec3::Z * 0.015,
+        TAPE,
+    );
+}
+
+fn bulletin(m: &mut Batch) {
+    m.place(Vec3::ZERO, Quat::from_rotation_z(-0.112), |m| {
+        m.block(Vec3::Z * 0.021, vec3(1.11, 0.621, 0.042), TRIM);
+        m.block(Vec3::Z * 0.055, vec3(1.044, 0.548, 0.026), OAK);
+        m.stencil(vec3(0., 0.186, 0.09), 0.019, "STAFF ROTA", LINEN);
+        for (x, angle, title, tint) in [(-0.242, 0.09, "MON", OLIVE), (0.241, -0.055, "TUE", CLAY)]
+        {
+            m.place(vec3(x, -0.074, 0.068), Quat::from_rotation_z(angle), |m| {
+                super::paper(m, 0.387, 0.292, title, 0.015, tint);
+            });
+        }
+    });
+}
+
 // The pail itself uses Reception's existing solid. Repairing the leak clears
 // this brown tide mark on the ceiling and the pool inside the pail together.
 fn leak(m: &mut Batch) {
@@ -416,20 +611,26 @@ fn missing_tile(m: &mut Batch) {
     }
 }
 
+const DROP: Vec3 = Vec3::new(0., -0.384, 0.43);
+const TILT: f32 = 0.14;
+
 fn broken_light(m: &mut Batch) {
     missing_tile(m);
     // Two unequal hanger rods and one dead tube leave a skewed silhouette.
-    let drop = vec3(0., -0.384, 0.43);
-    let tilt = Quat::from_rotation_z(0.14);
+    let drop = DROP;
+    let tilt = Quat::from_rotation_z(TILT);
     for x in [-0.50, 0.50] {
         let p = drop + tilt * vec3(x, 0.041, 0.);
         m.pipe(p, p.with_y(-0.128), 0.015, TRIM);
     }
     m.place(drop, tilt, |m| {
         m.pad(Vec3::ZERO, vec3(1.247, 0.082, 0.267), 0.036, TRIM);
-        for (z, c) in [(-0.061, LINEN), (0.061, OLIVE)] {
-            m.pipe(vec3(-0.552, -0.071, z), vec3(0.552, -0.071, z), 0.03, c);
-        }
+        m.pipe(
+            vec3(-0.552, -0.071, 0.061),
+            vec3(0.552, -0.071, 0.061),
+            0.03,
+            OLIVE,
+        );
         for x in [-0.577, 0.577] {
             m.block(vec3(x, -0.077, 0.), vec3(0.05, 0.072, 0.234), CART);
         }
@@ -462,9 +663,9 @@ fn downspout(m: &mut Batch) {
         vec3(-0.17, 3.04, 0.122),
         vec3(0., 2.68, 0.122),
         vec3(0., 1.16, 0.122),
-        vec3(0.23, 0.68, 0.18),
-        vec3(0.23, 0.26, 0.18),
-        vec3(0.36, 0.131, 0.325),
+        vec3(-0.23, 0.68, 0.18),
+        vec3(-0.23, 0.26, 0.18),
+        vec3(-0.36, 0.131, 0.325),
     ];
     for pair in run.windows(2) {
         m.pipe(pair[0], pair[1], 0.057, CART);

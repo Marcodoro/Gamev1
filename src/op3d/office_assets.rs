@@ -35,8 +35,8 @@ pub(super) fn build(
         ))
         .id();
     sockets(commands, root);
-    let face = Quat::from_rotation_y(-40_f32.to_radians());
-    let cursor = world::PC - ORIGIN + face * vec3(-0.174, 0.091, 0.023);
+    let face = Quat::from_rotation_y(-50_f32.to_radians());
+    let cursor = world::PC - ORIGIN + face * vec3(-0.174, 0.091, 0.012);
     commands.spawn((
         ChildOf(root),
         StandbyCursor,
@@ -72,19 +72,17 @@ pub(super) struct StandbyCursor;
 
 pub(super) fn blink(
     view: Res<super::clinic_fps::LocalView>,
-    time: Res<Time>,
     mut marker: Single<&mut Visibility, With<StandbyCursor>>,
 ) {
-    // Let cached frames rest when the doctor is away from the screen.
-    let blink_off = view.monitor_focused() && time.elapsed_secs() % 1.15 > 0.72;
-    marker.set_if_neq(if blink_off {
+    // The seated UI owns the screen. Keep the standby mark on the roaming CRT only.
+    marker.set_if_neq(if !view.show_body() {
         Visibility::Hidden
     } else {
         Visibility::Inherited
     });
 }
 
-const DESK: Vec3 = Vec3::new(3.77, 0., 2.16);
+const DESK: Vec3 = Vec3::new(1.41, 0., 0.49);
 const DOOR: Vec3 = Vec3::new(-0.08, 0., 4.49);
 
 fn storage_door() -> Vec3 {
@@ -165,8 +163,8 @@ fn partition(m: &mut Batch) {
 fn fittings(m: &mut Batch) {
     // The exported paper is blank. Print a small clinic shift form along the
     // sheet's own tilt and keep the status fields free for the next gameplay pass.
-    let orientation = Quat::from_rotation_y(0.227 - FRAC_PI_2) * Quat::from_rotation_x(-FRAC_PI_2);
-    m.place(vec3(6.591, 0.822, 5.317) - ORIGIN, orientation, |m| {
+    let orientation = Quat::from_rotation_y(-0.227) * Quat::from_rotation_x(-FRAC_PI_2);
+    m.place(vec3(4.223, 0.822, 3.649) - ORIGIN, orientation, |m| {
         m.stencil(vec3(0., 0.108, 0.), 0.0044, "SHIFT LOG", TRIM);
         for (i, width) in [0.172, 0.111, 0.172, 0.172, 0.172, 0.076]
             .into_iter()
@@ -182,15 +180,15 @@ fn fittings(m: &mut Batch) {
     });
     // Fan-fold paper in the feed and a short stack in the upper outbox.
     m.place(
-        vec3(6.056, 0.973, 6.455) - ORIGIN,
-        Quat::from_rotation_x(0.55),
+        vec3(3.065, 0.974, 4.444) - ORIGIN,
+        Quat::from_rotation_z(0.55),
         |m| {
-            m.block(Vec3::ZERO, vec3(0.121, 0.118, 0.009), LINEN);
+            m.block(Vec3::ZERO, vec3(0.009, 0.118, 0.121), LINEN);
         },
     );
     m.block(
-        vec3(5.606, 0.928, 6.299) - ORIGIN,
-        vec3(0.19, 0.024, 0.29),
+        vec3(3.241, 0.928, 5.234) - ORIGIN,
+        vec3(0.29, 0.024, 0.19),
         LINEN,
     );
     // The notice board and its shallow tray sit flush against the north wall.
@@ -268,7 +266,7 @@ mod tests {
         scene.flush();
         let mut query = scene.query::<(&Name, &Transform, Has<OfficePcAnchor>)>();
         for (name, p) in [
-            ("Office_Desk", vec3(6.58, 0., 5.32)),
+            ("Office_Desk", vec3(4.22, 0., 3.65)),
             ("Office_PC_Anchor", world::PC),
             ("Office_Door_Anchor", vec3(2.73, 0., 7.65)),
             ("Office_SecretDoor_Opening", vec3(4.91, 0., 9.24)),

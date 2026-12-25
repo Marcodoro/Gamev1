@@ -124,21 +124,26 @@ const RACK: [Bounds; 5] = [
 ];
 // Three measured returns leave an open knee bay for the moving chair.
 const WORKTOPS: [Bounds; 3] = [
-    area(4.607, 6.918, 4.129, 4.68, 0., 0.80),
-    area(6.34, 6.918, 4.68, 5.985, 0., 0.80),
-    area(4.57, 6.905, 5.985, 6.566, 0., 0.80),
+    area(3.555, 5.41, 3.322, 3.90, 0., 0.80),
+    area(4.86, 5.41, 3.90, 5.633, 0., 0.80),
+    area(2.974, 3.555, 3.335, 5.730, 0., 0.80),
 ];
-const MONITOR_BOX: Bounds = area(6.28, 6.902, 4.067, 4.64, 0.80, 1.25);
+const MONITOR_BOX: Bounds = area(5.03, 5.344, 3.523, 3.894, 0.80, 1.205);
+const VISITORS: [Bounds; 2] = [
+    area(5.531, 6.191, 4.804, 5.368, 0., 0.923),
+    area(5.687, 6.30, 4.023, 4.521, 0., 0.923),
+];
 pub(super) const LINEN_BOX: Bounds = area(-2.37, -1.65, 0.75, 1.33, 0., 0.46);
-const FURNITURE: [Bounds; 13] = [
+const FURNITURE: [Bounds; 14] = [
     area(BENCH.min.x, -2.02, BENCH.min.z, BENCH.max.z, 0., 1.9),
     COUNTER,
     BIN,
     DESK,
     MONITOR_BOX,
-    area(5.91, 6.25, 6.06, 6.48, 0.8, 1.004), // printer
-    area(6.29, 6.82, 6.13, 6.45, 0.8, 1.27),  // coffee maker
-    area(6.61, 6.89, 5.10, 5.39, 0.8, 1.31),  // lamp
+    area(3.021, 3.48, 4.248, 4.59, 0.80, 1.008), // printer
+    area(3.086, 3.393, 3.626, 3.953, 0.80, 1.08), // brewing station
+    area(3.046, 3.46, 5.095, 5.362, 0.80, 0.97), // outbox
+    area(5.039, 5.294, 5.124, 5.37, 0.80, 1.115), // tablet
     LINEN_BOX,
     area(-1.62, -0.94, 0.74, 1.34, 0., 0.94),  // OP prep
     area(1.15, 2.26, -0.87, -0.123, 0., 1.65), // monitor cart
@@ -171,6 +176,7 @@ pub(super) fn fixtures(owned: OwnedUpgrades) -> impl Iterator<Item = Bounds> {
     FURNITURE
         .into_iter()
         .chain(WORKTOPS)
+        .chain(VISITORS)
         .chain(RACK)
         .chain(tables())
         .chain([exam_tray()])
@@ -384,6 +390,7 @@ pub(super) enum InteractableKind {
     SupplyShelf,
     OfficePc,
     SitAtDesk,
+    StreetBuyer,
     Door(usize, bool),
 }
 pub(super) const REACH: f32 = 2.8;
@@ -439,28 +446,29 @@ pub(super) fn pick(
     result
 }
 
-// The kneehole is approached from the west. A ray over a return must
+// The kneehole is approached from the south. A ray over a return must
 // never offer a shortcut through the desk, even from a high jump.
 pub(super) fn chair_target(ray: Ray3d, base: Vec3) -> bool {
-    if ray.origin.x < 2.81
-        || ray.origin.x > WORKTOPS[1].min.x
-        || !(3.16..9.16).contains(&ray.origin.z)
-    {
+    if !(2.81..7.01).contains(&ray.origin.x) || !(WORKTOPS[0].max.z..9.16).contains(&ray.origin.z) {
         return false;
     }
-    // A diagonal approach from the west aisle is valid if the segment to
+    // A diagonal approach from the south aisle is valid if the segment to
     // the seat clears both desktop corners in plan view.
     let from = ray.origin.with_y(0.45);
     let delta = base.with_y(0.45) - from;
     if let Ok(dir) = Dir3::new(delta) {
         let path = RayCast3d::from_ray(Ray3d::new(from, dir), delta.length());
-        if WORKTOPS.iter().any(|b| b.hit(&path).is_some()) {
+        if WORKTOPS
+            .iter()
+            .chain(&VISITORS)
+            .any(|b| b.hit(&path).is_some())
+        {
             return false;
         }
     }
     Bounds {
-        min: base - vec3(0.30, 0., 0.30),
-        max: base + vec3(0.30, 0.87, 0.30),
+        min: base - vec3(0.28, 0., 0.28),
+        max: base + vec3(0.28, 0.55, 0.28),
     }
     .hit(&RayCast3d::from_ray(ray, REACH))
     .is_some()

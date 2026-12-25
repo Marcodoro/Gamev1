@@ -10,7 +10,7 @@ impl CarryState {
     fn cargo_bounds(&self) -> impl Iterator<Item = (RigidBodyHandle, Vec3, Vec3)> + '_ {
         self.items
             .iter()
-            .map(|p| (p.body, HALF))
+            .map(|p| (p.body, p.prop.half))
             .chain(
                 self.units
                     .iter()
@@ -46,7 +46,7 @@ impl CarryState {
                 if item.state != PropCarryState::FreeDynamic {
                     continue;
                 }
-                (item.body, HALF)
+                (item.body, item.prop.half)
             } else {
                 let unit = &self.units[i - CAP];
                 if unit.place != Place::Loose {

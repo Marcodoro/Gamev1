@@ -13,6 +13,9 @@ mod movement;
 mod doctor_body;
 mod hospital_doors;
 mod office_assets;
+mod clinic_os;
+mod desk_props;
+mod street;
 mod workstation;
 mod terminal;
 mod cases;
@@ -141,6 +144,7 @@ impl Plugin for OpRoomPlugin {
             });
         app.init_resource::<Warmup>()
             .init_resource::<clinic_fps::LocalView>()
+            .init_resource::<street::StreetVisit>()
             .init_resource::<clinic_waiting::WaitingRoom>()
             .init_resource::<clinic_decay::ClinicConditionState>()
             .init_resource::<hospital_doors::HospitalDoors>()
@@ -160,13 +164,14 @@ impl Plugin for OpRoomPlugin {
                 terminal::input.run_if(dev::unblocked), switch.run_if(dev::unblocked).run_if(clinic_fps::stable), clinic_fps::cursor, fund_build).chain().after(InputSystems))
             .add_systems(Update, (resize, ui::resize))
             .add_systems(Update, carry::prepare.before(clinic_fps::walk))
-            .add_systems(Update, ((clinic_fps::walk, doctor_body::orient, carry::simulate, clinic_fps::chair, office_assets::blink, carry::present, doctor_body::animate, hospital_doors::animate, lighting::sync_lamp, camera::navigate).chain(),
+            .add_systems(Update, ((clinic_fps::walk, street::tick, doctor_body::orient, carry::simulate, clinic_fps::chair, office_assets::blink, carry::present, doctor_body::animate, hospital_doors::animate, lighting::sync_lamp, camera::navigate).chain(),
                 (cases::prepare.run_if(playing).run_if(dev::unblocked), station_patients).chain(),
                 (interact.run_if(clinic_fps::stable), patient::animate, garment::animate, ui::clipboard.run_if(clinic_fps::stable), ui::accounts, ui::update, ui::panels).chain().run_if(playing).run_if(dev::unblocked).run_if(|rig:Res<Rig>|rig.room!=Room3d::ClinicHub),
                 (sync_models, tools::hinge, tools::return_bays, collection::sync, loss::hand).chain().run_if(playing),
                 (fx::sync, fx::seam_view, fx::upload).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
-                (clinic_world::refresh,clinic_world::sync_props,clinic_decay::sync), (patient::blink.run_if(playing), clinic_waiting::tick, patient::animate_waiting.run_if(playing)).chain(), (clinic_fps::display,terminal::display,onboarding::display).chain(), clinic_hub::day_overview::update, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, clinic_fps::handoff, cache_view)
+                (clinic_world::refresh,clinic_world::sync_props,clinic_decay::sync,clinic_decay::flicker), (patient::blink.run_if(playing), clinic_waiting::tick, patient::animate_waiting.run_if(playing)).chain(), (clinic_fps::display,street::remark,terminal::display,clinic_os::display,onboarding::display).chain(), clinic_hub::day_overview::update, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, clinic_fps::handoff, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
+        app.add_systems(Update, lighting::mount_reading_lamp);
         app.add_systems(Update, ui::fps.run_if(playing));
         if DEV_TEST_TOOLS_ENABLED {
             app.add_systems(Update, dev::render.run_if(|mode: Res<Mode>| mode.active()));
@@ -221,6 +226,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, window: Single<&Windo
     clinic_world::spawn(&mut commands,rooms.get(Room3d::ClinicHub).root,&mut meshes,&mut materials);
     clinic_decay::spawn(&mut commands,rooms.get(Room3d::ClinicHub).root,&mut meshes,&mut materials);
     carry::spawn(&mut commands,rooms.get(Room3d::ClinicHub).root,&mut meshes,&mut materials);
+    street::spawn(&mut commands,rooms.get(Room3d::ClinicHub).root,&mut meshes,&mut materials);
     office_assets::build(&mut commands,rooms.get(Room3d::ClinicHub).root,&assets,&mut meshes,&mut materials);
     let walker=clinic_fps::spawn(&mut commands);
     doctor_body::spawn(&mut commands,walker,&mut meshes,&mut materials);
@@ -314,7 +320,7 @@ fn cache_view(
     screens: Query<(), (Changed<displays::Screen>, With<Mesh3d>)>,
     dirty: Query<(), (
         Or<(With<scene::Highlight>, With<tools::Model>, With<tools::DrawerModel>, With<scene::Table>,
-            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>, With<loss::Glove>, With<fx::Seated>, With<tools::ReturnBay>, With<hospital_doors::Panel>, With<clinic_world::ClinicPropAnchor>,Or<(With<doctor_body::DoctorPart>,With<doctor_body::DoctorBodyRig>,With<lighting::LampBounce>,With<clinic_decay::Detail>, With<carry::CarryableProp>, With<carry::SlotCue>, With<carry::Flap>, With<carry::MedicamentProp>, With<carry::CradlePad>, With<workstation::ChairPart>, With<office_assets::StandbyCursor>)>)>,
+            With<scene::PropModel>, With<exam::Leg>, With<patient::PatientRoot>, With<patient::Motion>, With<fx::Layer>, With<loss::Glove>, With<fx::Seated>, With<tools::ReturnBay>, With<hospital_doors::Panel>, With<clinic_world::ClinicPropAnchor>,Or<(With<doctor_body::DoctorPart>,With<doctor_body::DoctorBodyRig>,With<lighting::LampBounce>,With<clinic_decay::Detail>, With<carry::CarryableProp>, With<carry::SlotCue>, With<carry::Flap>, With<carry::MedicamentProp>, With<carry::CradlePad>, With<workstation::ChairPart>, With<office_assets::StandbyCursor>,With<street::Part>)>)>,
         Or<(Changed<Transform>, Changed<Visibility>, Changed<MeshMaterial3d<StandardMaterial>>, Changed<fx::Layer>)>,
     )>,
     mut resized: MessageReader<WindowResized>,
