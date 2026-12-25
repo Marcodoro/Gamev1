@@ -441,7 +441,7 @@ impl Kit {
             .iter()
             .chain(HAIR_COLORS)
             .chain(patients::PATIENTS.iter().flat_map(|p| [&p.appearance.primary_color,&p.appearance.accent_color]))
-            .chain(&[0x17191c, 0xa2a7a4, 0xe7ecea, 0x354752])
+            .chain(&[0x17191c, 0xe7ecea, 0x354752])
             .map(|&rgb| {
                 let base_color = if rgb == 0xe7ecea {
                     super::lighting::CLOTH
@@ -906,7 +906,18 @@ impl SeatedPose {
         Self { hip, knee, sole: vec3(0., shoe.y, knee.z + shoe.x * 0.39), thigh, shoe }
     }
 }
-pub fn seated(commands: &mut Commands, parent: Entity, kit: &Kit, a: &PatientAppearance) -> Entity {
+#[path = "patient_waiting.rs"]
+mod waiting;
+pub(super) use waiting::animate_waiting;
+
+pub fn seated(
+    commands: &mut Commands,
+    parent: Entity,
+    kit: &Kit,
+    a: &PatientAppearance,
+    seat: usize,
+) -> Entity {
+    use waiting::Part;
     let pose = SeatedPose::new(a);
     let mut m = Model::new(commands, kit, a);
     let vertical = Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)
@@ -914,14 +925,10 @@ pub fn seated(commands: &mut Commands, parent: Entity, kit: &Kit, a: &PatientApp
     let front = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
     let chest = vec3(0.375 * a.torso_scale.x, 0.183 * a.torso_scale.y, 0.257 * a.torso_scale.z);
     let tilt = Quat::from_rotation_x(-a.slouch);
-    let root = m
-        .commands
-        .spawn((
-            ChildOf(parent),
-            Visibility::Inherited,
-            Transform::from_translation(pose.hip).with_rotation(tilt * vertical),
-        ))
-        .id();
+    let root = waiting::joint(
+        m.commands, parent, seat, Part::Shoulders,
+        Transform::from_translation(pose.hip).with_rotation(tilt * vertical),
+    );
     let shirt = m
         .commands
         .spawn((
@@ -936,15 +943,15 @@ pub fn seated(commands: &mut Commands, parent: Entity, kit: &Kit, a: &PatientApp
     let collar = -2. * chest.x + 0.058;
     m.form(root, kit.forms.joint.clone(), Vec3::X * collar, vec3(neck, 0.087, 0.09), m.skin.clone());
     fit_collar(&mut m, root, a, vec3(collar - 0.24*neck,0.,0.),vec3(neck*0.42,0.128,0.149));
-    let head = m
-        .commands
-        .spawn((
-            ChildOf(root),
-            Visibility::Inherited,
-            Transform::from_xyz(collar - size.x - neck * 0.50, 0., 0.)
-                .with_rotation(Quat::from_rotation_y(a.tilt)),
-        ))
-        .id();
+    let glance = waiting::joint(
+        m.commands, root, seat, Part::Glance,
+        Transform::from_xyz(collar - size.x - neck * 0.50, 0., 0.),
+    );
+    let head = m.commands.spawn((
+        ChildOf(glance),
+        Visibility::Inherited,
+        Transform::from_rotation(Quat::from_rotation_y(a.tilt)),
+    )).id();
     face(&mut m, head, size, a, super::Room3d::ClinicHub);
     let leg_mat = kit.colors[&0x354752].clone();
     for side in [-1., 1.] {
@@ -960,7 +967,30 @@ pub fn seated(commands: &mut Commands, parent: Entity, kit: &Kit, a: &PatientApp
         m.form(root,kit.forms.cuff.clone(),vec3(collar+0.52,0.,side*width),
             vec3(0.029,arm*1.042,arm*1.042),m.accent.clone());
         let x = Vec3::X * (side * width);
-        let mut limb = |mesh: &Handle<Mesh>, mat: &Handle<StandardMaterial>, at, scale, rot| {
+        let wrist = waiting::joint(
+            m.commands, root, seat, Part::Wrist(side),
+            Transform::from_translation(vertical.inverse() * vec3(x.x, 0.163, 0.))
+                .with_rotation((tilt * vertical).inverse()),
+        );
+        if side < 0. && a.wardrobe.wristwatch {
+            let at = Vec3::Z * 0.238;
+            m.commands.spawn((
+                ChildOf(wrist),
+                Mesh3d(kit.forms.cuff.clone()),
+                MeshMaterial3d(m.ink.clone()),
+                Transform::from_translation(at)
+                    .with_rotation(front)
+                    .with_scale(vec3(0.026, arm * 0.94, arm * 0.96)),
+                bevy::light::NotShadowCaster,
+            ));
+            m.piece(wrist, at + Vec3::Y * (arm * 0.94), vec3(0.058, 0.016, 0.052),
+                m.linen.clone(), false, 0.);
+        }
+        let leg = waiting::joint(
+            m.commands, parent, seat, Part::Leg(side),
+            Transform::from_translation(pose.hip + Vec3::X * (side * 0.145 * a.hips)),
+        );
+        let mut limb = |parent, mesh: &Handle<Mesh>, mat: &Handle<StandardMaterial>, at, scale, rot| {
             m.commands.spawn((
                 ChildOf(parent),
                 Mesh3d(mesh.clone()),
@@ -968,46 +998,49 @@ pub fn seated(commands: &mut Commands, parent: Entity, kit: &Kit, a: &PatientApp
                 Transform::from_translation(at).with_scale(scale).with_rotation(rot),
             ));
         };
-        let elbow = pose.hip + tilt * vec3(x.x, 0.163, 0.);
         limb(
+            wrist,
             &kit.forms.arm,
             &m.skin,
-            elbow + Vec3::Z * 0.131,
+            Vec3::Z * 0.131,
             vec3(0.166, arm * 0.83, arm * 0.84),
             front,
         );
         limb(
+            wrist,
             &kit.forms.hand,
             &m.skin,
-            elbow + Vec3::Z * 0.33,
+            Vec3::Z * 0.33,
             vec3(0.093, arm * 0.67, arm * 0.79)*a.hand.min(1.19),
             front,
         );
         limb(
+            wrist,
             &kit.forms.hand,
             &m.skin,
-            elbow + vec3(-side * arm * 0.78, arm * 0.36, 0.331),
+            vec3(-side * arm * 0.78, arm * 0.36, 0.331),
             vec3(0.052 * a.hand, 0.023, 0.024),
             front,
         );
-        let leg = Vec3::X * (side * 0.145 * a.hips);
         limb(
+            leg,
             &kit.forms.joint,
             &leg_mat,
-            leg + pose.hip.lerp(pose.knee, 0.5),
+            (pose.knee - pose.hip) * 0.5,
             vec3((pose.knee.z - pose.hip.z) * 0.5 + 0.089, pose.thigh, pose.thigh),
             front,
         );
         let heel = pose.sole.y;
         let length = pose.knee.y - heel;
         limb(
+            leg,
             &kit.forms.joint,
             &leg_mat,
-            leg + pose.knee - Vec3::Y * (0.5 * length),
+            pose.knee - pose.hip - Vec3::Y * (0.5 * length),
             vec3(0.5 * length, 0.094, pose.thigh * 0.87),
             vertical,
         );
-        limb(&kit.forms.shoe, &m.ink, leg + pose.sole, pose.shoe, front);
+        limb(leg, &kit.forms.shoe, &m.ink, pose.sole - pose.hip, pose.shoe, front);
     }
     shirt
 }
@@ -1038,7 +1071,9 @@ pub(super) fn spawn_patient_rig(
     let torso = m.joint(root, t.center, "TorsoPivot");
     let chest = m.joint(torso, Vec3::ZERO, "BreathPivot");
     m.commands.entity(chest).insert((Motion, Breath { elapsed: 0., room }));
-    let base = if room == super::Room3d::Exam { kit.colors[&0xa2a7a4].clone() } else { m.gown.clone() };
+    // The Exam shirt folds over the patient's matching abdominal site. The OP
+    // gown and rigid treatment sockets remain independent of that visual layer.
+    let base = if room == super::Room3d::Exam { m.skin.clone() } else { m.gown.clone() };
     m.form(chest, kit.forms.chest(a.pear), Vec3::ZERO, t.half, base);
     let neck = vec3(-t.half.x - a.neck_len * 0.5, plan.head.half.y.min(t.half.y) - t.half.y, 0.);
     m.form(
@@ -1220,6 +1255,12 @@ mod tests {
                 let a=appearance_for(seed,spec);
                 let body=Plan::new(&a);
                 let sockets=body.sockets(Entity::PLACEHOLDER,[Entity::PLACEHOLDER;2],[Entity::PLACEHOLDER;2],table,&a);
+                use super::super::garment::{EXPOSED, panel_pose};
+                let lift = EXPOSED * EXPOSED * (3. - 2. * EXPOSED);
+                let half = sockets.torso.half;
+                let top = panel_pose(half, lift);
+                let hem = top.translation.x + (half.x + 0.002) * top.scale.x;
+                assert!(hem + 0.02 < sockets.get(TreatmentZone::Torso).local_offset.x);
                 for site in sockets.sites {
                     let head_end=body.head.center.x + body.head.half.x + body.head.half.z*a.tilt.sin().abs();
                     let neck_end=body.torso.center.x-body.torso.half.x+0.03;
@@ -1227,9 +1268,19 @@ mod tests {
                 }
             }
             let a=appearance_for(38,spec);
-            let shirt=seated(&mut world.commands(),root,&kit,&a);
+            let shirt=seated(&mut world.commands(),root,&kit,&a,0);
             for room in [super::super::Room3d::Exam,super::super::Room3d::Op] {
-                spawn_patient_rig(&mut world.commands(),root,&kit,table,&a,&mut bench,room);
+                let sockets=spawn_patient_rig(&mut world.commands(),root,&kit,table,&a,&mut bench,room);
+                world.flush();
+                let chest = sockets.torso.pivot;
+                assert!(world.get::<Breath>(chest).is_some());
+                let surface = world.get::<Children>(chest).unwrap()[0];
+                let expected = if room == super::super::Room3d::Exam {
+                    kit.colors[&sockets.skin].clone()
+                } else {
+                    kit.gown(&a)
+                };
+                assert_eq!(world.get::<MeshMaterial3d<StandardMaterial>>(surface).unwrap().0, expected);
             }
             world.flush();
             assert_eq!(world.get::<MeshMaterial3d<StandardMaterial>>(shirt).unwrap().0,kit.gown(&a));

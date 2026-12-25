@@ -361,7 +361,7 @@ pub(super) fn refresh(
         commands.entity(entity).despawn_children();
         if let Some((seed, person)) = visitor {
             let appearance = patient::appearance_for(seed, person.appearance);
-            patient::seated(&mut commands, entity, &kit, &appearance);
+            patient::seated(&mut commands, entity, &kit, &appearance, seat.0);
         }
     }
 }

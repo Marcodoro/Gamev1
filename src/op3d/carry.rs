@@ -32,6 +32,9 @@ mod tests;
 
 #[path = "carry_controls.rs"]
 mod controls;
+#[path = "carry_install.rs"]
+mod install;
+const STEP_CLEAR: &str = "STEP FORWARD FROM BACK WALL TO INSTALL RACK";
 #[path = "carry_stock.rs"]
 mod stock;
 use stock::*;
@@ -279,6 +282,7 @@ pub(super) enum Prompt {
     Pluck(&'static str),
     Inventory(controls::Readout),
     Warning(&'static str),
+    HoldDrop(usize, usize),
     Holding {
         rack: bool,
     },
@@ -296,6 +300,13 @@ impl Prompt {
             }
             Self::Inventory(data) => return data.write(s, hit),
             Self::Warning(reason) => s.push_str(reason),
+            Self::HoldDrop(n, step) => {
+                let _ = write!(s, "[HOLD F] DROP STACK ({n}/{COUNT})  [");
+                for j in 0..10 {
+                    s.push(if j < step { '#' } else { '-' });
+                }
+                s.push(']');
+            }
             Self::Grab(label, count) => {
                 let _ = write!(s, "[F] GRAB {label}");
                 if let Some(n) = count {
@@ -315,7 +326,7 @@ impl Prompt {
                 if hit.is_some() {
                     return false;
                 }
-                s.push_str("CLEAR BACK WALL TO INSTALL RACKS");
+                s.push_str(STEP_CLEAR);
             }
             Self::Push => return false,
             Self::Seating => s.push_str("RACKING    [F] DROP"),
@@ -483,19 +494,7 @@ impl CarryState {
                 }
             }
         } else {
-            let b = world::SECRET_RACK;
-            let closest = |p: Vec3| p.xz().distance(p.xz().clamp(b.min.xz(), b.max.xz()));
-            if self.loose_near(b.min, b.max)
-                || closest(player) < super::clinic_fps::RADIUS + 0.02
-                || self.items.iter().any(|item| {
-                    let body = self.sim.body(item.body);
-                    let pos = body.translation();
-                    body.is_enabled()
-                        && world::is_inside_secret_room(pos)
-                        && closest(pos) < HALF.length() + 0.02
-                        && pos.y < b.max.y + HALF.length()
-                })
-            {
+            if !self.make_room_for_rack(player) {
                 self.pending = true;
                 return;
             }
@@ -696,7 +695,7 @@ pub(super) fn prepare(
     let pending = hand.pending;
     hand.shelves(hand.preview.unwrap_or(bought), player.translation);
     if !pending && hand.pending {
-        hub.report("CLEAR BACK WALL TO INSTALL RACKS");
+        hub.report(STEP_CLEAR);
     }
     if pending && hand.installed {
         hub.report("STORAGE RACKS FITTED");
@@ -984,7 +983,15 @@ pub(super) fn simulate(
     hub: Res<ClinicState>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    player: Single<(Entity, &FirstPersonController, &PlayerMovementState)>,
+    player: Single<
+        (
+            Entity,
+            &FirstPersonController,
+            &PlayerMovementState,
+            &Transform,
+        ),
+        Without<CarryableProp>,
+    >,
     mut visuals: ResMut<CarryVisuals>,
     mut props: Query<(
         &CarryableProp,
@@ -993,6 +1000,7 @@ pub(super) fn simulate(
         &mut Visibility,
         &mut RigidBody,
         &mut PropCarryState,
+        &mut CollisionGroups,
     )>,
     mut cues: Query<(&SlotCue, &mut Visibility), Without<CarryableProp>>,
     rig: Res<super::Rig>,
@@ -1001,13 +1009,16 @@ pub(super) fn simulate(
     let h = &mut *state;
     let roam = view.show_body() && mode.playing();
     h.sim.sync(&doors, equipment(hub.owned(), Some(h)));
-    let (holder, walker, state) = *player;
+    let (holder, walker, state, root) = *player;
     let aim = walker.roam_pose;
     let eye = aim.translation;
     let dir = *aim.forward();
     let dt = time.delta_secs().min(0.10);
     // Dynamic cargo advances at 90 Hz. Apply the current frame's swept grip
     // even on render frames with zero ticks, before posing the sleeves.
+    let foot = root.translation - Vec3::Y * (0.5 * state.height + super::movement::TUNE.gap);
+    h.sim
+        .set_doctor(roam, foot, state.body_yaw, state.velocity, dt);
     h.animate_stock(dt);
     h.clock = (h.clock + dt).min(0.1);
     while h.clock >= physics::DT {
@@ -1059,11 +1070,13 @@ pub(super) fn simulate(
     }
     for (i, item) in h.items.iter().enumerate() {
         let b = h.sim.body(item.body);
-        let (_, data, mut pose, mut vis, mut kind, mut phase) = props.get_mut(item.entity).unwrap();
+        let (_, data, mut pose, mut vis, mut kind, mut phase, mut groups) =
+            props.get_mut(item.entity).unwrap();
         if let Some(mut data) = data {
             data.set_if_neq(h.packages[i]);
         }
         phase.set_if_neq(item.state);
+        groups.set_if_neq(CollisionGroups::from(physics::groups(b.is_dynamic())));
         // Station instruments have independent picking and camera framing.
         vis.set_if_neq(if b.is_enabled() && rig.room == super::Room3d::ClinicHub {
             Visibility::Inherited

@@ -2,6 +2,7 @@
 use super::*;
 
 const CADENCE: f32 = 0.10;
+const HOLD_DROP: f32 = 0.35;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stream {
     Stock(Place),
@@ -13,6 +14,7 @@ enum Stream {
 pub(super) struct Controls {
     stream: Option<Stream>,
     delay: f32,
+    hold_drop: Option<f32>,
     pub recoil: f32,
     pub use_e: bool,
     warning: Option<(&'static str, f32)>,
@@ -81,17 +83,18 @@ impl Readout {
         let sku = self.sku.label();
         let _ = write!(s, "{sku} {}/{}   ", self.count, COUNT);
         if self.hands {
-            if let Some(other) = self.take {
-                if self.count == COUNT {
-                    s.push_str("HANDS FULL    ");
-                } else if other != self.sku {
-                    s.push_str("OTHER TYPE    ");
+            if self.count == COUNT {
+                s.push_str("HANDS FULL    ");
+            } else if let Some(other) = self.take {
+                s.push_str(if other == self.sku {
+                    "[F] TAKE    "
                 } else {
-                    s.push_str("[F] TAKE    ");
-                }
+                    "OTHER TYPE    "
+                });
             } else {
-                s.push_str("[F] DROP    ");
+                s.push_str("[F] GATHER    ");
             }
+            s.push_str("[G] DROP   ");
         }
         if !self.hands && !self.open {
             s.push_str("[LMB/R] OPEN");
@@ -182,14 +185,42 @@ impl CarryState {
             }
             return Target::Box(i, None);
         }
-        if let Some(j) = self.slot_under_ray(eye, dir, limit) {
+        let bay = self.slot_under_ray(eye, dir, limit);
+        // Keep clear bay mouths available for stocking, even beside a
+        // neighbouring row of bottles. A real direct hit was handled above.
+        if let Some(id) = self
+            .sim
+            .assist(eye, dir, limit, self.held.map(|i| self.items[i].body))
+        {
+            match self.units[id].place {
+                Place::Loose if bay.is_none() => return Target::Loose(id),
+                Place::Bay(j) if bay.is_none() || bay == Some(j) => {
+                    return Target::Bay(j, Some(id));
+                }
+                _ => {}
+            }
+        }
+        if let Some(j) = bay {
             let slot = self.slots[j];
             if slot.occupied_by.is_some() {
                 // A mouth alone can block stock, but cannot grant a pickup
                 // through a board or beyond the actual reach of the reticle.
                 return Target::Occupied;
             }
-            return Target::Bay(j, slot.loose.first());
+            // A whole bay remains a forgiving target. Verify sight and
+            // reach to the item, including when aiming above a board.
+            let ignored = self.held.map(|i| self.items[i].body);
+            let visible = slot
+                .loose
+                .0
+                .into_iter()
+                .flatten()
+                .map(usize::from)
+                .find(|&id| {
+                    let p = self.sim.body(self.units[id].body).translation();
+                    self.sim.pick(eye, (p - eye).normalize_or_zero(), ignored).0 == Some(CAP + id)
+                });
+            return Target::Bay(j, visible);
         }
         Target::Air
     }
@@ -335,6 +366,13 @@ impl CarryState {
         if let Some((why, _)) = self.controls.warning {
             self.prompt = Prompt::Warning(why);
         }
+        if let Some(t) = self.controls.hold_drop
+            && t >= 0.075
+            && self.cradle.holder.is_some()
+        {
+            self.prompt =
+                Prompt::HoldDrop(self.cradle.contents.count(), (t / HOLD_DROP * 10.) as usize);
+        }
     }
 
     fn cradle_take(
@@ -424,10 +462,21 @@ impl CarryState {
         events: &mut MessageWriter<CarryJuiceEvent>,
     ) {
         let grab = keys.just_pressed(KeyCode::KeyF);
+        let drop_stack = keys.just_pressed(KeyCode::KeyG);
         let click = mouse.just_pressed(MouseButton::Left);
         let use_key = keys.just_pressed(KeyCode::KeyE);
         let toss = mouse.just_pressed(MouseButton::Right);
-        let edge = grab || toss || click || use_key || keys.just_pressed(KeyCode::KeyR);
+        let edge =
+            grab || drop_stack || toss || click || use_key || keys.just_pressed(KeyCode::KeyR);
+        if !keys.pressed(KeyCode::KeyF) || edge || self.cradle.holder.is_none() {
+            self.controls.hold_drop = None;
+        }
+        if grab && self.cradle.holder.is_some() {
+            self.controls.hold_drop = Some(0.);
+        }
+        if let Some(elapsed) = &mut self.controls.hold_drop {
+            *elapsed += dt;
+        }
         let target = if edge || self.controls.stream.is_some() {
             self.target(aim.translation, *aim.forward())
         } else {
@@ -494,7 +543,11 @@ impl CarryState {
                     return;
                 }
             }
-            if grab && let Some(id) = target.pluck() {
+            if grab
+                && !drop_stack
+                && !toss
+                && let Some(id) = target.pluck()
+            {
                 self.cradle_take(holder, id, events);
                 return;
             }
@@ -504,7 +557,23 @@ impl CarryState {
                 }
                 return;
             }
-            if grab || toss {
+            if grab && !drop_stack && !toss {
+                self.controls
+                    .refuse(if self.cradle.contents.free().is_none() {
+                        "HANDS FULL (10/10)   [G] DROP STACK"
+                    } else {
+                        "AIM AT AN ITEM   [HOLD F] OR [G] DROP STACK"
+                    });
+                return;
+            }
+            if toss
+                || drop_stack
+                || self
+                    .controls
+                    .hold_drop
+                    .is_some_and(|t| t + 1e-6 >= HOLD_DROP)
+            {
+                self.controls = default();
                 let kind = if toss { Release::Toss } else { Release::Drop };
                 self.release_hands(kind.launch(CarryProfile::cradle(), frame).0);
                 events.write(CarryJuiceEvent::ReleaseHands(holder, kind));

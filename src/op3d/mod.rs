@@ -3,6 +3,7 @@ mod camera;
 mod collection;
 mod clinic_hub;
 mod clinic_world;
+mod clinic_waiting;
 mod clinic_decay;
 mod clinic_architecture;
 mod clinic_fps;
@@ -136,6 +137,7 @@ impl Plugin for OpRoomPlugin {
             });
         app.init_resource::<Warmup>()
             .init_resource::<clinic_fps::LocalView>()
+            .init_resource::<clinic_waiting::WaitingRoom>()
             .init_resource::<clinic_decay::ClinicConditionState>()
             .init_resource::<hospital_doors::HospitalDoors>()
             .add_message::<carry::CarryJuiceEvent>()
@@ -154,12 +156,12 @@ impl Plugin for OpRoomPlugin {
                 terminal::input.run_if(dev::unblocked), switch.run_if(dev::unblocked).run_if(clinic_fps::stable), clinic_fps::cursor, fund_build).chain().after(InputSystems))
             .add_systems(Update, (resize, ui::resize))
             .add_systems(Update, carry::prepare.before(clinic_fps::walk))
-            .add_systems(Update, ((clinic_fps::walk, carry::simulate, carry::present, doctor_body::animate, hospital_doors::animate, lighting::sync_lamp, camera::navigate).chain(),
+            .add_systems(Update, ((clinic_fps::walk, doctor_body::orient, carry::simulate, carry::present, doctor_body::animate, hospital_doors::animate, lighting::sync_lamp, camera::navigate).chain(),
                 (cases::prepare.run_if(playing).run_if(dev::unblocked), station_patients).chain(),
                 (interact.run_if(clinic_fps::stable), patient::animate, garment::animate, ui::clipboard.run_if(clinic_fps::stable), ui::accounts, ui::update, ui::panels).chain().run_if(playing).run_if(dev::unblocked).run_if(|rig:Res<Rig>|rig.room!=Room3d::ClinicHub),
                 (sync_models, tools::hinge, tools::return_bays, collection::sync, loss::hand).chain().run_if(playing),
                 (fx::sync, fx::seam_view, fx::upload).chain().run_if(|rig: Res<Rig>| rig.room==Room3d::Op),
-                (clinic_world::refresh,clinic_world::sync_props,clinic_decay::sync), patient::blink.run_if(playing), (clinic_fps::display,terminal::display,onboarding::display).chain(), clinic_hub::day_overview::update, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, clinic_fps::handoff, cache_view)
+                (clinic_world::refresh,clinic_world::sync_props,clinic_decay::sync), (patient::blink.run_if(playing), clinic_waiting::tick, patient::animate_waiting.run_if(playing)).chain(), (clinic_fps::display,terminal::display,onboarding::display).chain(), clinic_hub::day_overview::update, displays::refresh, ui::menu, ui::feedback, scene::highlight, scene::guard_view, clinic_fps::handoff, cache_view)
                 .chain().run_if(|mode: Res<Mode>| mode.active()));
         app.add_systems(Update, ui::fps.run_if(playing));
         if DEV_TEST_TOOLS_ENABLED {

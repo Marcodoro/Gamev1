@@ -1,6 +1,6 @@
 # Minor Complications | Start here
 
-**Handoff for a new developer or AI session · 25 December 2026 · Stage 3B, Step 1 · Carry Pass B · v0.9.12.5**
+**Handoff for a new developer or AI session · 25 December 2026 · Stage 3B, Step 1 · Carry Pass B polish · v0.9.12.6**
 
 You run a rundown urgent-care clinic on probation. You can afford a better blade or save the money for rent. You can finish every stitch or leave gaps and hope you read the patient correctly. Either way, **you have to do the work with your hands**. A patient who seemed easygoing might have family in County Health. An invoice might read “2/5 pairs — optimistic.”
 
@@ -46,7 +46,7 @@ The useful reference points are observation and mounting pressure in *Papers, Pl
 | Where | Interaction |
 |---|---|
 | Walking | Mouse look, WASD, Shift brisk walk, Ctrl or C crouch, Space low hop. E interacts at the reticle. Doors stay open. Esc pauses or closes a panel. M from pause returns to title. |
-| Carrying | F grabs, takes one matching item or drops. RMB tosses. R opens or closes. LMB opens a shut box. Hold LMB to stock or pour. E racks or scoops when offered, otherwise it operates the environment. Opening an overlay, losing focus or entering a station releases the grip. |
+| Carrying | F grabs or drops a box, or gathers one item. Hold F or tap G to drop the stack. RMB tosses. R opens or closes. LMB opens a shut box. Hold LMB to stock or pour. E racks or scoops when offered, otherwise it operates the environment. Opening an overlay, losing focus or entering a station releases the grip. |
 | Exam and OP | Cursor visible, fixed station lens. Follow the clipboard or physical tray. Drag a tool or use T for transfer where available. Q/E rotate, wheel and Z zoom, Esc or OVERVIEW steps back in OP. |
 | Access | X toggles the film. Draw at least 12 mm of ink. CLEAR MARK works before cutting. Ink is a reference. Lift after reaching the target. An imperfect opening can be extended. |
 | Extraction | LMB moves forceps. Hold RMB within grasp range and pull against resistance. Release to drop. Actual clearance drives progress. RMB must never navigate back here. |
@@ -88,7 +88,8 @@ Balance lives in [economy.rs](src/economy.rs), [patients.rs](src/op3d/patients.r
 - **Blender.** The second doorway is 1.92 × 2.30 m. Cut local X 1.14–3.06, Y 0–2.30 through Z 6.00–6.16. Use unscaled empty `Office_SecretDoor_Opening` at local (2.10, 0, 6.08), world (4.91, 0, 9.24). Old solid-wall GLBs need re-export. Rust owns doors, anchors and collision. Follow the [artist handoff](docs/BLENDER_ASSET_HANDOFF.md).
 - **Props.** One SED-X and one COAG-V fictional package start outside with ten items each. The 17-parcel pool includes one plain non-fillable carton. Each of the 160 item identities can occupy a package, a bay, the cradle or a loose Rapier body. Physical contents are session-local.
 - **Handling.** Pass A replaced the old velocity follower with swept kinematic grips. Both hands follow the solved pose. Loose cargo runs at 90 Hz. Pass B adds four hinged folds, 12° working tilt, safe wall tuck, rapid parabolic transfers and contact-triggered spills. Look for an open top to pluck one cap or a side to take the whole package.
-- **Storage.** Buy `secret_shelves` or preview it from F9. Each of the six bays holds one box or ten loose items of one type. F gathers up to ten matching items into the hand cradle. Hold LMB on a bay or matching open package to put them back. E pulls items into an open box. A full, occupied or mismatched destination explains the refusal. See the [handling guide](docs/BLACK_MARKET_AND_CARRY_BIBLE.md).
+- **Storage.** Buy `secret_shelves` or preview it from F9. Each of the six bays holds one box or ten loose items of one type. Tap F to gather up to ten matching items. Hold F for 350 ms or tap G to release the stack. Loose cargo moves aside for installation. If you're standing in the rack footprint, step forward. Hold LMB on a bay or matching open package to put them back. E pulls items into an open box. A full, occupied or mismatched destination explains the refusal. See the [handling guide](docs/BLACK_MARKET_AND_CARRY_BIBLE.md).
+- **Clinic polish.** Planted turns and measured strides drive the doctor. A separate lower-body sensor pushes free cargo. Reception visitors fidget and speak while waiting. The exam shirt folds above the skin-matched site. Repairable wear lives in `clinic_wear.rs`.
 - **Persistence.** Paid rack ownership saves. F9 preview never changes ownership. Day rollover preserves the session's pile. Relaunch restores the starter pool. New Game resets the session. Individual locations, doses and bay occupancy do not yet persist across launches.
 - **Evidence.** The explorer found the available south wall, conflicting grille, drain, lawn and portal ordering. Independent review caught the dual-camera query, range edge, packaging overhang, fence escapes, obstructed door resets and misleading installation text. The second review signed off after fixes. See the [verification record](docs/FPS_CLINIC_PROGRESS.md) for what was actually tested.
 

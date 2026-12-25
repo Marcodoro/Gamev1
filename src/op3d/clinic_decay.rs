@@ -1,4 +1,8 @@
 //! Startup batches for the building's condition. The ledger is read-only here.
+#[path = "clinic_wear.rs"]
+pub(super) mod wear;
+use wear::DecayElement;
+
 use super::{
     Workspace,
     clinic_architecture::{Batch, CLAY, LINEN, OAK, OCHRE, OLIVE, TAPE, TEAL, TRIM},
@@ -37,6 +41,7 @@ impl ClinicConditionState {
     fn shows(self, layer: Detail, leaf_clear: bool) -> bool {
         match layer {
             Detail::Wear => self.decay_level >= WORN && !self.repaired_windows,
+            Detail::Structure => self.decay_level >= WORN,
             Detail::Review => true,
             Detail::Bills => self.overdue_notices_visible,
             Detail::Door => self.overdue_notices_visible && leaf_clear,
@@ -48,6 +53,7 @@ impl ClinicConditionState {
 #[derive(Component, Clone, Copy)]
 pub(super) enum Detail {
     Wear,
+    Structure,
     Review,
     Bills,
     Door,
@@ -65,22 +71,25 @@ pub(super) fn sync(
     doors: Res<HospitalDoors>,
     mut state: ResMut<ClinicConditionState>,
     mut was_clear: Local<Option<bool>>,
-    mut layers: Query<(&Detail, &mut Visibility)>,
+    repairs: Query<(), Changed<DecayElement>>,
+    mut layers: Query<(&Detail, Option<&DecayElement>, &mut Visibility)>,
 ) {
     let c = work.career(&clinic.game);
     let next = ClinicConditionState::read(c.day, &c.survival);
     let clear = clear_of_pocket(doors.amount(STREET));
-    if *state == next && *was_clear == Some(clear) {
+    if *state == next && *was_clear == Some(clear) && repairs.is_empty() {
         return;
     }
     state.set_if_neq(next);
     *was_clear = Some(clear);
-    for (&layer, mut visible) in &mut layers {
-        visible.set_if_neq(if next.shows(layer, clear) {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+    for (&layer, wear, mut visible) in &mut layers {
+        visible.set_if_neq(
+            if next.shows(layer, clear) && !wear.is_some_and(|e| e.repaired) {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            },
+        );
     }
 }
 
@@ -96,21 +105,31 @@ pub(super) fn spawn(
         double_sided: true,
         ..default()
     });
-    for layer in [Detail::Wear, Detail::Review, Detail::Bills, Detail::Final] {
+    for element in wear::registry() {
+        let mut b = Batch::default();
+        element.build(&mut b);
+        commands.spawn((
+            ChildOf(parent),
+            element.name(),
+            element.layer(),
+            element,
+            b.finish(meshes),
+            MeshMaterial3d(finish.clone()),
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            bevy::light::NotShadowCaster,
+        ));
+    }
+    for layer in [Detail::Review, Detail::Bills, Detail::Final] {
         let mut b = Batch::default();
         match layer {
-            Detail::Wear => {
-                for pane in REPAIRS {
-                    pane.build(&mut b);
-                }
-            }
             Detail::Review => {
                 review(&mut b);
                 folders(&mut b, false);
             }
             Detail::Bills => folders(&mut b, true),
             Detail::Final => final_notice(&mut b),
-            Detail::Door => unreachable!(),
+            Detail::Wear | Detail::Structure | Detail::Door => unreachable!(),
         }
         commands.spawn((
             ChildOf(parent),
@@ -363,6 +382,36 @@ mod tests {
             .copied()
             .map(Vec3::from)
             .collect()
+    }
+
+    #[test]
+    fn repair_sites_have_stable_unique_ids_and_keep_routes_and_sightlines_clear() {
+        let protected = [
+            world::SECRET_RACK,
+            world::OBSERVATION,
+            world::area(-2.87, 4.12, 3.55, 6.37, 0.80, 2.15), // seats to office
+            world::area(-1.20, 0.90, 9.62, 11.32, 0., 2.30),  // delivery
+            world::area(-6.98, -4.62, -2.55, 2.68, 0., 2.73), // exam station camera
+        ];
+        let mut ids = std::collections::HashSet::new();
+        for site in wear::registry() {
+            assert!(!site.id.is_empty() && ids.insert(site.id), "{}", site.id);
+            let mut min = Vec3::splat(f32::INFINITY);
+            let mut max = -min;
+            for v in vertices(|m| {
+                site.build(m);
+                m.assert_separated();
+            }) {
+                assert!(v.is_finite(), "{}", site.id);
+                min = min.min(v);
+                max = max.max(v);
+            }
+            assert!(min.is_finite() && max.is_finite() && (max - min).length() > 0.02);
+            for space in protected.into_iter().chain(PORTALS.map(|p| p.opening())) {
+                let gap = (space.min - max).max(min - space.max).max_element();
+                assert!(gap >= 0.02, "{} intrudes on {space:?}", site.id);
+            }
+        }
     }
 
     #[test]

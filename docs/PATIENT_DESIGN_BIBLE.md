@@ -12,6 +12,8 @@ Use shared faceted meshes and cached materials. Fit hats to the crown, glasses t
 
 - Give each patient one readable outline from the waiting room. Push a crooked brim, slab frames, a collar, a folded beanie or an uneven wrap. Build it on the existing head or neck pivot with the shared matte materials. Check the seated, Exam and OP poses with the eyes open and shut.
 - Give every profile an `IdleSpec`. Use the head's rest rotation, seeded phase and a small periodic nod or tilt. A fixer can stay perfectly still, a driver can twitch and a sleepy visitor can drift. Scale motion down on the table. Leave treatment sockets, contacts and camera anchors fixed.
+- Reception uses the profile's waiting gesture and three short waiting lines. Stagger shoulder breathing, glances, shoe taps and weight shifts by seat. Build impatience over elapsed wait. Keep blinking independent. Sample seated motion at 24 Hz and keep one speaker at a time. The 3.5 s chalk line appears only during focused Reception roam, never during a station, overlay or transition.
+- In Diagnosis, use the seeded skin material on the breathing torso beneath the fitted fold. The folded upper panel stays in place. Keep the abdominal site, sleeves and landmarks readable at peak breath. OP keeps its gown.
 - Start with one absurd, site-independent injury excuse. Let the next line reveal a priority. The emergency line should sound like the same person under pressure. Use the invoice to pay off a detail from intake. The driver who blames a running fare meter objects to the scenic route.
 - Fit two lines of up to 40 characters for intake, 46 for a bark and 54 uppercase film characters for the last word. Keep the clue readable in silence.
 

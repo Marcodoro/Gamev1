@@ -13,6 +13,7 @@ pub enum Form {
     Nose,
     Torso,
     Pear,
+    ExamGown,
     Arm,
     Leg,
     Hand,
@@ -38,6 +39,16 @@ const TORSO: &[Ring] = &[
     [0.49, 0.915, 0.875, -0.085],
     [0.84, 0.89, 0.98, -0.11],
     [1., 0.79, 0.93, -0.19],
+];
+// The Exam top gathers toward the neck. A level crest through the hem
+// clears the high point of both body shapes even when scaled lengthwise.
+const EXAM_GOWN: &[Ring] = &[
+    [-1., 0.79, 0.80, 0.],
+    [-0.81, 1., 1.10, 0.],
+    [-0.55, 1., 1.08, 0.],
+    [0.35, 1., 1.00, 0.],
+    [0.86, 1., 1.12, 0.],
+    [1., 1., 1.11, 0.],
 ];
 const ARM: &[Ring] = &[
     [-1., 0.72, 0.84, 0.],
@@ -87,6 +98,7 @@ impl Form {
             Arm => ARM,
             Leg => LEG,
             Torso | Pear => TORSO,
+            ExamGown => EXAM_GOWN,
             Joint => JOINT,
             Sleeve => SLEEVE,
             Cuff => &[[-1., 0.95, 0.95, 0.], [-0.82, 1., 1., 0.], [0.82, 1., 1., 0.], [1., 0.95, 0.95, 0.]],
@@ -155,6 +167,7 @@ impl Form {
 pub(super) struct Forms {
     pub head: Handle<Mesh>,
     pub torso: Handle<Mesh>,
+    pub exam_gown: Handle<Mesh>,
     pub arm: Handle<Mesh>,
     pub leg: Handle<Mesh>,
     pub hand: Handle<Mesh>,
@@ -173,6 +186,7 @@ impl Forms {
         Self {
             head: part(Head),
             torso: part(Torso),
+            exam_gown: part(ExamGown),
             arm: part(Arm),
             leg: part(Leg),
             hand: part(Hand),
@@ -193,7 +207,7 @@ impl Forms {
 #[test]
 fn flat_parts_have_supported_crests_and_no_collapsed_faces() {
     use Form::*;
-    for part in [Head, Hair, Nose, Torso, Pear, Arm, Leg, Hand, Joint, Sleeve, Cuff, Shoe] {
+    for part in [Head, Hair, Nose, Torso, Pear, ExamGown, Arm, Leg, Hand, Joint, Sleeve, Cuff, Shoe] {
         let mesh = part.mesh();
         let p = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
         let n = mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap().as_float3().unwrap();

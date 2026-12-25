@@ -2,9 +2,12 @@
 use bevy::prelude::*;
 use super::{Room3d, Workspace, camera::Rig, patient::{Kit, Motion, PatientSockets, TreatmentZone}};
 
-const LIFT_HEIGHT: f32 = 0.81; // fraction of torso length gathered at collar
+// Keep a folded top over the upper torso even at full lift. The abdominal
+// socket is clear at EXPOSED. Allow for the breathing surface rising 7 mm.
+const LIFT_HEIGHT: f32 = 0.59;
 const SPEED: f32 = 2.4;
-const PANEL_OFFSET: f32 = 0.006;
+const PANEL_OFFSET: f32 = 0.016;
+const PANEL_PAD: Vec3 = Vec3::new(0.002, 0.004, 0.008);
 const PICK_PAD: Vec3 = Vec3::new(0.008,0.024,0.);
 pub const EXPOSED: f32 = 0.7;
 
@@ -68,7 +71,7 @@ pub(super) fn mount(
             ChildOf(chest.pivot),
             Motion,
             Visibility::Inherited,
-            Transform::default(),
+            panel_pose(half, 0.),
             Shirt {
                 slot: GarmentSlot::UpperTop,
                 driver: LiftDriver::Toggle,
@@ -79,9 +82,9 @@ pub(super) fn mount(
         .id();
     commands.spawn((
         ChildOf(shirt),
-        Mesh3d(kit.forms.chest(sockets.pear)),
+        Mesh3d(kit.forms.exam_gown.clone()),
         MeshMaterial3d(gown),
-        Transform::from_translation(-Vec3::Y * half.y).with_scale(half + vec3(0.002, 0.004, 0.008)),
+        Transform::from_translation(-Vec3::Y * half.y).with_scale(half + PANEL_PAD),
     ));
     // Both collar planes and the rolled hem follow the normalized lift.
     for side in [-1., 1.] {
@@ -90,25 +93,18 @@ pub(super) fn mount(
             Mesh3d(kit.forms.cuff.clone()),
             MeshMaterial3d(kit.linen()),
             bevy::light::NotShadowCaster,
-            Transform::from_xyz(-0.70 * half.x, 0.004 - 0.035 * half.y, side * 0.14 * half.z)
-                .with_rotation(
-                    Quat::from_rotation_z((0.22 * half.y / half.x).atan())
-                        * Quat::from_rotation_y(side * 0.58),
-                )
+            Transform::from_xyz(-0.67 * half.x, 0.009, side * 0.14 * half.z)
+                .with_rotation(Quat::from_rotation_y(side * 0.58))
                 .with_scale(vec3(0.135 * half.x, 0.006, 0.05 * half.z)),
         ));
     }
-    let breadth = if sockets.pear { 1.175 } else { 1.01 };
     commands.spawn((
         ChildOf(shirt),
         Mesh3d(kit.forms.cuff.clone()),
         MeshMaterial3d(kit.linen()),
         bevy::light::NotShadowCaster,
-        Transform::from_xyz(0.875 * half.x, -1.11 * half.y, 0.).with_scale(vec3(
-            0.022 * half.x,
-            0.93 * half.y,
-            half.z * breadth + 0.009,
-        )),
+        Transform::from_xyz(0.95 * half.x, 0.009, 0.)
+            .with_scale(vec3(0.034 * half.x, 0.007, 0.67 * half.z)),
     ));
 }
 
@@ -184,6 +180,13 @@ pub(super) fn opening(
     frame
 }
 
+pub(super) fn panel_pose(half: Vec3, lift: f32) -> Transform {
+    let gathered = 1. - (1. - lift).powi(2);
+    let scale = 1. - LIFT_HEIGHT * gathered;
+    Transform::from_xyz((scale - 1.) * half.x, half.y + PANEL_OFFSET + 0.009 * lift, 0.)
+        .with_scale(vec3(scale, 1., 1.))
+}
+
 pub(super) fn animate(time:Res<Time>, rig:Res<Rig>, mut work:ResMut<Workspace>,
     mut shirts:Query<(&Shirt,&mut Transform)>, mut finds:Query<&mut Visibility,With<Finding>>) {
     if rig.room!=Room3d::Exam {return;}
@@ -193,11 +196,9 @@ pub(super) fn animate(time:Res<Time>, rig:Res<Rig>, mut work:ResMut<Workspace>,
             let g=&mut c.garment;
             let f=g.advance(time.delta_secs());
             let h=shirt.half;
-            let scale=1.-LIFT_HEIGHT*f;
-            let offset=vec3((scale-1.)*h.x,h.y+PANEL_OFFSET+0.009*f,0.);
-            let next=Transform::from_translation(offset).with_scale(vec3(scale,1.,1.));
+            let next = panel_pose(h, f);
             if pose.set_if_neq(next) || g.bounds.is_none() {
-                g.bounds=Some(Aabb3d::new(shirt.center+offset,vec3(h.x*scale,0.006,h.z)+PICK_PAD));
+                g.bounds=Some(Aabb3d::new(shirt.center+next.translation,vec3(h.x*next.scale.x,0.006,h.z)+PICK_PAD));
             }
         }
     }
@@ -209,6 +210,27 @@ pub(super) fn animate(time:Res<Time>, rig:Res<Rig>, mut work:ResMut<Workspace>,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folded_gown_clears_the_breathing_crest_without_covering_the_site() {
+        use super::super::mannequin::Form;
+        for half in [vec3(0.216, 0.084, 0.108), vec3(0.422, 0.165, 0.211)] {
+            for i in 0..=20 {
+                let top = panel_pose(half, i as f32 / 20.);
+                let center = top.translation - Vec3::Y * half.y;
+                let size = (half + PANEL_PAD) * top.scale;
+                assert!(center.x + size.x > -0.2 * half.x);
+                for j in -8..=10 {
+                    let p = vec2(center.x + size.x * (j as f32 * 0.099), 0.);
+                    let cloth = Form::ExamGown.support(center, size, p);
+                    for form in [Form::Torso, Form::Pear] {
+                        let skin = form.support(Vec3::Y * 0.007, half, p);
+                        assert!(cloth - skin > 0.01);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn reversible_lift_clamps_at_both_ends() {
         let mut g=Garment::default();

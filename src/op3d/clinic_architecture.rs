@@ -237,25 +237,19 @@ impl Batch {
             })
             .collect();
         for (i, &(n, lo, hi)) in patches.iter().enumerate() {
-            let axis = if n.x.abs() > 0.99 {
-                0
-            } else if n.y.abs() > 0.99 {
-                1
-            } else {
-                2
-            };
             for (j, &(other, p, q)) in patches[..i].iter().enumerate() {
-                if n.dot(other) < 1. - EPS {
+                const CLEARANCE: f32 = 0.015 - EPS;
+                if n.dot(other) < 1. - EPS || (hi.min(q) - lo.max(p)).min_element() < -CLEARANCE {
                     continue;
                 }
-                let overlap = hi.min(q) - lo.max(p);
-                if overlap[(axis + 1) % 3] > EPS && overlap[(axis + 2) % 3] > EPS {
-                    assert!(
-                        (lo[axis] - p[axis]).abs() >= 0.015 - EPS
-                            || disjoint(&self.faces[i], &self.faces[j], n),
-                        "overlapping finishes {lo}..{hi} and {p}..{q}"
-                    );
-                }
+                // A sloped plank's parallel edges can share every AABB range.
+                // Measure separation along its true normal, then check the
+                // projected polygons against both sets of in-plane SAT axes.
+                let gap = (self.faces[i][0] - self.faces[j][0]).dot(n).abs();
+                assert!(
+                    gap >= CLEARANCE || disjoint(&self.faces[i], &self.faces[j], n),
+                    "overlapping finishes {lo}..{hi} and {p}..{q} (gap {gap})"
+                );
             }
         }
     }
@@ -724,17 +718,83 @@ impl Batch {
                 m.clipboard(vec3(0.699, 1., -0.029), 0.104);
             },
         );
-        let bin = world::BIN;
-        let p = bin.center().with_y(0.);
-        self.pipe(p, p + Vec3::Y * 0.59, 0.193, SLATE);
-        self.pipe(p + Vec3::Y * 0.54, p + Vec3::Y * 0.593, 0.211, CART);
-        self.pipe(p + Vec3::Y * 0.593, p + Vec3::Y * 0.597, 0.173, CHARCOAL);
-        self.pad(
-            p + vec3(-0.051, 0.5985, 0.008),
-            vec3(0.128, 0.003, 0.114),
-            0.03,
-            COTTON,
-        );
+        // The leak has commandeered the existing reception bin. Keep the
+        // pail with its solid even after the wet finish is repaired.
+        self.place(world::BIN.center().with_y(0.), Quat::IDENTITY, |m| {
+            let ring = |i: usize, y, radius| {
+                let angle = i as f32 * PI / 4.;
+                vec3(angle.cos() * radius, y, angle.sin() * radius)
+            };
+            let dent = |i| ring(i, 0.327, if i == 0 { 0.142 } else { 0.183 });
+            for i in 0..8 {
+                let j = (i + 1) % 8;
+                let side = if i == 0 { OAK } else { OCHRE };
+                m.quad(
+                    [ring(i, 0., 0.154), dent(i), dent(j), ring(j, 0., 0.154)],
+                    side,
+                );
+                m.quad(
+                    [
+                        dent(i),
+                        ring(i, 0.549, 0.197),
+                        ring(j, 0.549, 0.197),
+                        dent(j),
+                    ],
+                    side,
+                );
+                m.quad(
+                    [
+                        ring(i, 0.549, 0.197),
+                        ring(i, 0.549, 0.215),
+                        ring(j, 0.549, 0.215),
+                        ring(j, 0.549, 0.197),
+                    ],
+                    OAK,
+                );
+                m.quad(
+                    [
+                        ring(i, 0.549, 0.215),
+                        ring(i, 0.60, 0.215),
+                        ring(j, 0.60, 0.215),
+                        ring(j, 0.549, 0.215),
+                    ],
+                    OAK,
+                );
+                m.quad(
+                    [
+                        ring(i, 0.60, 0.215),
+                        ring(i, 0.60, 0.179),
+                        ring(j, 0.60, 0.179),
+                        ring(j, 0.60, 0.215),
+                    ],
+                    TAPE,
+                );
+                m.quad(
+                    [
+                        ring(i, 0.60, 0.179),
+                        ring(i, 0.445, 0.177),
+                        ring(j, 0.445, 0.177),
+                        ring(j, 0.60, 0.179),
+                    ],
+                    TRIM,
+                );
+            }
+            m.pipe(Vec3::Y * 0.419, Vec3::Y * 0.445, 0.177, CHARCOAL);
+            for s in [-1., 1.] {
+                m.pipe(
+                    vec3(0., 0.564, s * 0.215),
+                    vec3(0.21, 0.416, s * 0.132),
+                    0.009,
+                    CART,
+                );
+            }
+            m.pipe(
+                vec3(0.21, 0.416, -0.132),
+                vec3(0.21, 0.416, 0.132),
+                0.016,
+                TRIM,
+            );
+        });
     }
 
     pub(super) fn cross(&mut self, p: Vec3, span: f32, color: Color) {
@@ -1011,6 +1071,20 @@ pub(super) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "overlapping finishes")]
+    fn sloped_finishes_still_reject_a_too_thin_overlay() {
+        let mut m = Batch::default();
+        m.place(Vec3::ZERO, Quat::from_rotation_z(0.35), |m| {
+            for y in [0., 0.009] {
+                let p = Vec3::Y * y;
+                m.quad([p, p + Vec3::X, p + Vec3::X + Vec3::Z, p + Vec3::Z], OAK);
+            }
+        });
+        m.assert_separated();
+    }
+
     #[test]
     fn window_reveals_have_one_owner_and_clear_the_pane() {
         for b in world::WINDOWS {

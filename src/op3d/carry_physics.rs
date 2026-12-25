@@ -24,7 +24,75 @@ pub(super) const PROP_GROUPS: InteractionGroups = InteractionGroups::new(
     InteractionTestMode::And,
 );
 
+// Group 4 is a one-way contact sensor in this solver only. Carry casts use
+// PROP_GROUPS, so neither the walker nor its lower body can block the hands.
+const PUSHER: InteractionGroups =
+    InteractionGroups::new(Group::GROUP_4, Group::GROUP_3, InteractionTestMode::And);
+const FREE_GROUPS: InteractionGroups = InteractionGroups::new(
+    Group::GROUP_3,
+    Group::GROUP_1.union(Group::GROUP_3).union(Group::GROUP_4),
+    InteractionTestMode::And,
+);
+pub(super) fn groups(free: bool) -> InteractionGroups {
+    if free { FREE_GROUPS } else { PROP_GROUPS }
+}
+
+struct DoctorContact {
+    body: RigidBodyHandle,
+    sensor: ColliderHandle,
+    yaw: Option<f32>,
+    speed: f32,
+}
+impl DoctorContact {
+    fn new(world: &mut PhysicsWorld) -> Self {
+        // Sole to lower torso. The swept corners fit inside the walker's
+        // radius even during a yaw change. Fits the shortest crouched stance.
+        let (body, sensor) = world.insert(
+            RigidBodyBuilder::kinematic_position_based().enabled(false),
+            ColliderBuilder::cuboid(0.19, 0.455, 0.205)
+                .sensor(true)
+                .collision_groups(PUSHER),
+        );
+        Self {
+            body,
+            sensor,
+            yaw: None,
+            speed: 0.,
+        }
+    }
+    fn push(&self, world: &mut PhysicsWorld) {
+        if self.speed <= 0. {
+            return;
+        }
+        let origin = world.bodies[self.body].translation();
+        for (a, b, intersecting) in world.narrow_phase.intersection_pairs_with(self.sensor) {
+            if !intersecting {
+                continue;
+            }
+            let other = if a == self.sensor { b } else { a };
+            let Some(h) = world.colliders[other].parent() else {
+                continue;
+            };
+            let item = &mut world.bodies[h];
+            if !item.is_dynamic() || !item.is_enabled() {
+                continue;
+            }
+            // Bound the *addition* even if cargo is pinned against a wall.
+            // No vertical impulse, angular drive, or feedback into the KCC.
+            let radial = (item.translation() - origin)
+                .with_y(0.)
+                .normalize_or(Vec3::X);
+            let v = item.linvel();
+            let dv = (self.speed - v.dot(radial)).clamp(0., 36. * DT);
+            if dv > 0. {
+                item.set_linvel(v + radial * dv, true);
+            }
+        }
+    }
+}
+
 pub(super) struct CargoWorld {
+    doctor: DoctorContact,
     world: PhysicsWorld,
     leaves: [[ColliderHandle; doors::PANELS]; doors::COUNT],
     fittings: Vec<(ClinicPropAnchor, ColliderHandle)>,
@@ -115,6 +183,7 @@ impl CargoWorld {
         w.integration_parameters.dt = DT;
         w.integration_parameters.max_ccd_substeps = 3;
         Self {
+            doctor: DoctorContact::new(&mut w),
             world: w,
             leaves,
             fittings,
@@ -137,7 +206,7 @@ impl CargoWorld {
                     .mass(mass)
                     .friction(0.76)
                     .restitution(0.13)
-                    .collision_groups(PROP_GROUPS)
+                    .collision_groups(FREE_GROUPS)
                     .user_data(index as u128 + 1),
             )
             .0
@@ -162,7 +231,7 @@ impl CargoWorld {
                     .mass(0.085)
                     .friction(0.56)
                     .restitution(0.26)
-                    .collision_groups(PROP_GROUPS)
+                    .collision_groups(FREE_GROUPS)
                     .user_data((CAP + id + 1) as u128),
             )
             .0
@@ -281,6 +350,35 @@ impl CargoWorld {
         }
     }
 
+    pub fn set_doctor(&mut self, active: bool, foot: Vec3, yaw: f32, velocity: Vec3, dt: f32) {
+        let doctor = &mut self.doctor;
+        let b = &mut self.world.bodies[doctor.body];
+        let last = doctor.yaw;
+        doctor.yaw = active.then_some(yaw);
+        let turn = last.map_or(0., |old| {
+            super::motion::wrap(yaw - old).abs() / dt.max(0.001)
+        });
+        let drive = velocity.with_y(0.).length() + turn * 0.23;
+        let pressing = active && drive > 0.04;
+        doctor.speed = if pressing {
+            (drive * 0.8 + 0.45).min(2.6)
+        } else {
+            0.
+        };
+        if b.is_enabled() != pressing {
+            b.set_enabled(pressing);
+            self.dirty = true;
+        }
+        if pressing {
+            let rotation = bevy::math::Quat::from_rotation_y(yaw);
+            let mut pose = Pose::from_translation(foot + rotation * Vec3::new(0., 0.465, -0.055));
+            pose.rotation = rotation;
+            b.set_position(pose, true);
+            b.set_next_kinematic_position(pose);
+            self.dirty = true;
+        }
+    }
+
     pub fn step(&mut self) {
         if self.dirty
             || !self
@@ -290,6 +388,7 @@ impl CargoWorld {
                 .all(|(_, b)| !b.is_enabled() || !b.is_dynamic() || b.is_sleeping())
         {
             self.world.step();
+            self.doctor.push(&mut self.world);
             self.pending_vials.clear();
             self.dirty = false;
         }
@@ -307,6 +406,7 @@ impl CargoWorld {
     pub fn place(&mut self, h: RigidBodyHandle, at: Vec3) {
         let b = &mut self.world.bodies[h];
         b.set_enabled(true);
+        self.world.colliders[b.colliders()[0]].set_collision_groups(FREE_GROUPS);
         b.set_body_type(RigidBodyType::Dynamic, true);
         b.set_position(Pose::from_translation(at), true);
         b.set_linvel(Vec3::ZERO, true);
@@ -342,6 +442,47 @@ impl CargoWorld {
         (None, reach)
     }
 
+    // Broad-phase capsule only on a ray miss. Candidate centres must still
+    // be visible through the same walls, shutters, boxes and shelf boards.
+    pub fn assist(
+        &self,
+        eye: Vec3,
+        dir: Vec3,
+        limit: f32,
+        ignore: Option<RigidBodyHandle>,
+    ) -> Option<usize> {
+        const RADIUS: f32 = 0.135;
+        let tube = Capsule::new(eye, eye + dir * limit, RADIUS);
+        let query = self
+            .world
+            .query_pipeline_with_filter(QueryFilter::default().groups(PROP_GROUPS));
+        let mut nearest = None;
+        let mut best = f32::INFINITY;
+        for (_, collider) in query.intersect_shape(Pose::IDENTITY, &tube) {
+            let Some(id) = (collider.user_data as usize).checked_sub(CAP + 1) else {
+                continue;
+            };
+            let Some(body) = collider.parent() else {
+                continue;
+            };
+            if !self.body(body).is_enabled() {
+                continue;
+            }
+            let delta = collider.translation() - eye;
+            let depth = delta.dot(dir);
+            let across = (delta - dir * depth).length_squared();
+            if depth <= 0. || depth > limit + VIAL_HALF.y || across > RADIUS * RADIUS {
+                continue;
+            }
+            let score = across + 0.001 * delta.length_squared();
+            if score < best && self.pick(eye, delta.normalize_or_zero(), ignore).0 == Some(CAP + id)
+            {
+                best = score;
+                nearest = Some(id);
+            }
+        }
+        nearest
+    }
     pub fn pose(&self, h: RigidBodyHandle) -> Transform {
         let b = self.body(h);
         Transform::from_translation(b.translation()).with_rotation(*b.rotation())
@@ -349,6 +490,7 @@ impl CargoWorld {
 
     pub fn release(&mut self, h: RigidBodyHandle, velocity: Vec3, spin: Vec3) {
         let b = &mut self.world.bodies[h];
+        self.world.colliders[b.colliders()[0]].set_collision_groups(FREE_GROUPS);
         b.set_body_type(RigidBodyType::Dynamic, true);
         b.set_linvel(velocity, true);
         b.set_angvel(spin, true);
@@ -366,6 +508,7 @@ impl CargoWorld {
         if b.is_dynamic() {
             b.set_linvel(Vec3::ZERO, true);
             b.set_angvel(Vec3::ZERO, true);
+            self.world.colliders[b.colliders()[0]].set_collision_groups(PROP_GROUPS);
             b.set_body_type(RigidBodyType::KinematicPositionBased, true);
         }
         b.set_position(next, true);
@@ -503,6 +646,47 @@ impl CargoWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lower_body_only_nudges_free_cargo_and_cannot_block_picking() {
+        assert!(PUSHER.test(FREE_GROUPS));
+        assert!(!PUSHER.test(PROP_GROUPS) && !PUSHER.test(world::WALKER));
+        let foot = Vec3::new(4.91, 0., 10.72);
+        for turning in [false, true] {
+            let mut sim = CargoWorld::new();
+            let h = if turning {
+                sim.vial(0, false)
+            } else {
+                sim.parcel(0, 1.4)
+            };
+            let at = foot + Vec3::new(0.14, 0.2, 0.);
+            let speed = if turning { Vec3::ZERO } else { Vec3::X * 4. };
+            sim.place(h, at);
+            sim.set_doctor(true, foot, 0., Vec3::ZERO, DT);
+            sim.step();
+            sim.set_doctor(true, foot, 0.05, speed, DT);
+            sim.step();
+            let v = sim.body(h).linvel();
+            assert!(v.x > 0. && v.y <= 0. && v.length() < 1., "{v:?}");
+            let grip = Transform::from_translation(at);
+            sim.lock(h, grip);
+            sim.set_doctor(true, foot, 0.1, speed, DT);
+            sim.step();
+            assert_eq!(sim.pose(h), grip);
+            assert_eq!(
+                sim.pick(foot + Vec3::Y * 0.2, Vec3::X, None).0,
+                Some(if turning { CAP } else { 0 })
+            );
+            sim.release(h, Vec3::ZERO, Vec3::ZERO);
+            sim.set_doctor(true, foot, 0.15, speed, DT);
+            sim.step();
+            assert!(sim.body(h).linvel().x > 0.);
+            sim.set_doctor(false, foot, 0.2, speed, DT);
+            sim.place(h, at);
+            sim.step();
+            assert_eq!(sim.body(h).linvel().x, 0.);
+        }
+    }
 
     #[test]
     fn same_tick_vial_reuse_reserves_only_the_new_site() {

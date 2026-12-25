@@ -345,6 +345,7 @@ impl CarryState {
         let start = self.unit_pose(u);
         self.vacate(id);
         self.grid_mut(to).0[cell] = Some(id as u8);
+        debug_assert!(self.grid(to).count() <= COUNT);
         if let Place::Bay(j) = to {
             self.sim
                 .seat_vial(u.body, self.slots[j].vial_pose(cell).translation);
@@ -522,6 +523,7 @@ impl CarryState {
                 count += 1;
             }
         }
+        debug_assert!(count <= COUNT && self.cradle.contents.count() <= COUNT);
         count
     }
 
@@ -574,6 +576,7 @@ pub(in crate::op3d) fn present(
             &mut Transform,
             &mut Visibility,
             &mut RigidBody,
+            &mut CollisionGroups,
         ),
         Without<Flap>,
     >,
@@ -591,7 +594,7 @@ pub(in crate::op3d) fn present(
     for (Flap(i, j), mut local) in &mut flaps {
         local.set_if_neq(art::hinge(*j, hand.packages[*i].lid.angle()));
     }
-    for (MedicamentProp(id), mut pose, mut vis, mut body) in &mut items {
+    for (MedicamentProp(id), mut pose, mut vis, mut body, mut groups) in &mut items {
         let unit = hand.units[*id];
         let visible = inside
             && match unit.place {
@@ -606,6 +609,9 @@ pub(in crate::op3d) fn present(
         } else {
             Visibility::Hidden
         });
+        groups.set_if_neq(CollisionGroups::from(physics::groups(
+            unit.place == Place::Loose,
+        )));
         body.set_if_neq(if unit.place == Place::Loose {
             RigidBody::Dynamic
         } else {

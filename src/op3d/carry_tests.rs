@@ -64,6 +64,77 @@ fn tick(app: &mut App, n: usize) {
 }
 
 #[test]
+fn missed_taps_keep_a_full_or_partial_stack_until_deliberate_drop() {
+    for count in [1, 7, COUNT] {
+        let mut app = scene();
+        let w = app.world_mut();
+        let owner = w
+            .query_filtered::<Entity, With<FirstPersonController>>()
+            .single(w)
+            .unwrap();
+        aim(
+            w,
+            Transform::from_xyz(0., 1.5, 11.42).looking_to(Vec3::Z, Vec3::Y),
+        );
+        {
+            let mut s = w.resource_mut::<CarryState>();
+            s.cradle.holder = Some(owner);
+            for id in 0..count {
+                assert!(s.transfer(id, Place::Hands));
+            }
+            if count == COUNT {
+                assert!(!s.transfer(COUNT, Place::Hands));
+            }
+        }
+        tick(&mut app, 2);
+        if count == COUNT {
+            assert!(prompt(&app).contains("HANDS FULL"));
+        }
+        for _ in 0..12 {
+            key(&mut app, KeyCode::KeyF);
+            assert_eq!(state(&app).cradle.contents.count(), count);
+        }
+        assert!(prompt(&app).contains("DROP STACK"));
+        tick(&mut app, 2);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyF);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .clear();
+        tick(&mut app, 18);
+        assert!(matches!(state(&app).prompt,Prompt::HoldDrop(n,_) if n==count));
+        assert_eq!(state(&app).cradle.contents.count(), count);
+        tick(&mut app, 4);
+        let s = state(&app);
+        assert!(!s.carrying());
+        assert_eq!(
+            s.units.iter().filter(|v| v.place == Place::Loose).count(),
+            count
+        );
+        inventory(s);
+    }
+}
+
+#[test]
+fn assisted_loose_pick_and_closed_door_occlusion() {
+    let mut sim = CargoWorld::new();
+    let eye = vec3(4.91, 1., 8.);
+    let vial = sim.vial(0, false);
+    let at = eye + vec3(0.10, 0., 0.7);
+    sim.launch_vial(vial, at, Vec3::ZERO, Vec3::ZERO);
+    sim.step();
+    let (pick, limit) = sim.pick(eye, Vec3::Z, None);
+    assert_eq!(pick, None);
+    assert_eq!(sim.assist(eye, Vec3::Z, limit, None), Some(0));
+    assert_eq!(sim.assist(eye - Vec3::X * 0.06, Vec3::Z, limit, None), None);
+    sim.place(vial, at + Vec3::Z);
+    sim.step();
+    assert_eq!(sim.assist(eye, Vec3::Z, world::REACH, None), None);
+}
+
+#[test]
 fn mismatches_do_not_steal_e_or_mix_the_cradle() {
     let mut app = ready_box();
     {
@@ -223,7 +294,7 @@ fn tap_pours_one_live_vial_and_e_reclaims_it_from_the_floor() {
 }
 
 #[test]
-fn loose_items_protect_thresholds_and_delay_rack_installation() {
+fn loose_items_protect_thresholds_and_move_clear_of_rack_installation() {
     let mut app = scene();
     let mut h = app.world_mut().resource_mut::<CarryState>();
     let door = doors::STORAGE;
@@ -239,7 +310,11 @@ fn loose_items_protect_thresholds_and_delay_rack_installation() {
     assert!(portals.0[door].open);
     h.sim.place(body, world::SECRET_RACK.center());
     h.shelves(true, world::SPAWN);
-    assert!(h.pending && !h.installed);
+    assert!(!h.pending && h.installed);
+    let b = h.sim.body(body);
+    assert!(b.is_dynamic() && !b.is_sleeping());
+    assert!(b.translation().z + VIAL_HALF.z < world::SECRET_RACK.min.z - 0.08);
+    assert!(world::is_inside_secret_room(b.translation()));
     h.reset_clear_doors(&mut portals);
     assert!(!portals.0[door].open);
     h.sim.place(body, at);
@@ -417,7 +492,7 @@ fn pulling_and_throwing_do_not_cross_the_closed_south_door() {
 }
 
 #[test]
-fn loose_pile_settles_without_shelves_and_blocks_unsafe_installation() {
+fn loose_piles_move_forward_once_the_doctor_clears_the_footprint() {
     let mut app = scene();
     let mut s = app.world_mut().resource_mut::<CarryState>();
     let pos = world::SECRET_RACK.center().with_y(0.30);
@@ -433,12 +508,29 @@ fn loose_pile_settles_without_shelves_and_blocks_unsafe_installation() {
     assert!(lo.is_dynamic() && hi.is_dynamic());
     assert!((lo.translation().y - HALF.y).abs() < 0.015);
     assert!((hi.translation().y - HALF.y * 3.).abs() < 0.025);
-    s.shelves(true, world::SPAWN);
+    s.shelves(true, pos);
     assert!(s.pending && !s.installed);
-    s.sim.place(a, delivery(0));
-    s.sim.place(b, delivery(1));
-    s.shelves(true, world::SPAWN);
+    let player = pos.with_z(world::SECRET_RACK.min.z - 0.46);
+    let other = s.items[CAP - 1].body;
+    let side = pos.with_x(world::SECRET_RACK.min.x - HALF.x - 0.01);
+    s.sim.place(other, side);
+    s.shelves(true, player);
     assert!(!s.pending && s.installed);
+    assert_eq!(s.sim.body(other).translation(), side);
+    for id in [a, b] {
+        let body = s.sim.body(id);
+        let p = body.translation();
+        assert!(p.z + HALF.z < world::SECRET_RACK.min.z - 0.08);
+        assert!(world::is_inside_secret_room(p) && p.y < HALF.y + 0.01);
+        assert!(body.is_dynamic() && !body.is_sleeping());
+        assert!(p.xz().distance(player.xz()) > clinic_fps::RADIUS);
+    }
+    assert!(
+        (s.sim.body(a).translation() - s.sim.body(b).translation())
+            .abs()
+            .cmpgt(2. * HALF)
+            .any()
+    );
 }
 
 #[test]
@@ -1229,7 +1321,7 @@ fn focus_station_and_throw_release_inflight_cradle_without_lost_stock() {
                 app.update();
             }
             2 => press_mouse(&mut app, MouseButton::Right, 1),
-            _ => key(&mut app, KeyCode::KeyF),
+            _ => key(&mut app, KeyCode::KeyG),
         }
         let h = state(&app);
         assert!(!h.carrying());

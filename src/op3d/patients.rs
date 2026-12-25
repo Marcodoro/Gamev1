@@ -30,6 +30,7 @@ pub(super) struct CharacterAppearanceSpec {
     pub head_accessory: HeadAccessory,
     pub primary_color: u32,
     pub accent_color: u32,
+    pub wristwatch: bool,
 }
 
 // Milliseconds and milliradians. Zero period holds the rest pose.
@@ -49,6 +50,7 @@ pub(super) struct ComplicationBarks {
 #[derive(Debug)]
 pub(super) struct CharacterDialogueSpec {
     pub intake_lines: [&'static str; 2],
+    pub waiting_lines: [&'static str; 3],
     pub complication_barks: ComplicationBarks,
     pub report_reaction_clean: &'static str,
     pub report_reaction_shortcut: &'static str,
@@ -100,6 +102,24 @@ impl CharacterBehaviorSpec {
     }
 }
 
+/// Only seated patients use these larger gestures. Exam and OP retain IdleSpec.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WaitingGesture {
+    NeckStretch,
+    CheckWatch,
+    KneeBounce,
+    DoubleTake,
+    Fidget,
+    Doze,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct WaitingSpec {
+    pub gesture: WaitingGesture,
+    pub glance_period: f32,
+    pub tap_hz: f32,
+}
+
 // SCALABILITY: Stage 4 stores scars and prior outcomes per KnownVisitorId
 // on admission. This shared profile is immutable and never holds run state.
 #[derive(Debug)]
@@ -108,6 +128,7 @@ pub(super) struct PatientArchetype {
     pub display_role_debug: &'static str,
     pub appearance: CharacterAppearanceSpec,
     pub dialogue: CharacterDialogueSpec,
+    pub waiting: WaitingSpec,
     pub behavior: CharacterBehaviorSpec,
 }
 pub(super) type CharacterProfile = &'static PatientArchetype;
@@ -141,8 +162,19 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
             head_accessory: WorkCap,
             primary_color: 0x465964,
             accent_color: 0xb38a4b,
+            wristwatch: false,
+        },
+        waiting: WaitingSpec {
+            gesture: WaitingGesture::NeckStretch,
+            glance_period: 5.9,
+            tap_hz: 1.3,
         },
         dialogue: CharacterDialogueSpec {
+            waiting_lines: [
+                "I WAS DUE ON THE DOCKS LAST TUESDAY.",
+                "THE FORKLIFT GOT SEEN FIRST.",
+                "MY REPLACEMENT JUST CLOCKED OUT.",
+            ],
             intake_lines: [
                 "A forklift failed its eye test.",
                 "Wrap me quick. I'm training it at six.",
@@ -175,8 +207,19 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
             head_accessory: HighCollar,
             primary_color: 0x343b3e,
             accent_color: 0x77494b,
+            wristwatch: true,
+        },
+        waiting: WaitingSpec {
+            gesture: WaitingGesture::CheckWatch,
+            glance_period: 4.6,
+            tap_hz: 2.1,
         },
         dialogue: CharacterDialogueSpec {
+            waiting_lines: [
+                "EVEN THE CLOCK HAS A WITNESS.",
+                "I PAID THE METER UNDER A FALSE NAME.",
+                "HOW LONG DO YOU KEEP THE TAPES?",
+            ],
             intake_lines: [
                 "The paper shredder knows too much.",
                 "No names. Cash. Two stitches. I'm gone.",
@@ -209,8 +252,19 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
             head_accessory: Beanie,
             primary_color: 0x69705a,
             accent_color: 0x9ca19a,
+            wristwatch: false,
+        },
+        waiting: WaitingSpec {
+            gesture: WaitingGesture::KneeBounce,
+            glance_period: 5.2,
+            tap_hz: 1.65,
         },
         dialogue: CharacterDialogueSpec {
+            waiting_lines: [
+                "MY COUSIN LOVES A LONG WAIT. MORE NOTES.",
+                "DO I COUNT THE CEILING TILES OR THE GAPS?",
+                "COUNTY SAYS TO KEEP MY TICKET.",
+            ],
             intake_lines: [
                 "I opened a can with another can.",
                 "My cousin audits clinics for County.",
@@ -243,8 +297,19 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
             head_accessory: ThickGlasses,
             primary_color: 0xb8b5a5,
             accent_color: 0x515e68,
+            wristwatch: false,
+        },
+        waiting: WaitingSpec {
+            gesture: WaitingGesture::DoubleTake,
+            glance_period: 3.65,
+            tap_hz: 1.45,
         },
         dialogue: CharacterDialogueSpec {
+            waiting_lines: [
+                "THE TIMESTAMP IS DOING ALL THE WORK.",
+                "IS THIS CHAIR LICENSED?",
+                "MY LAWYER JUST WENT TO LUNCH.",
+            ],
             intake_lines: [
                 "I tripped over a wet floor sign.",
                 "I'm filming. Every stitch, please.",
@@ -277,8 +342,19 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
             head_accessory: HeadBandage,
             primary_color: 0x957641,
             accent_color: 0x614d42,
+            wristwatch: false,
+        },
+        waiting: WaitingSpec {
+            gesture: WaitingGesture::Fidget,
+            glance_period: 3.15,
+            tap_hz: 3.2,
         },
         dialogue: CharacterDialogueSpec {
+            waiting_lines: [
+                "METER'S STILL RUNNING, DOC.",
+                "EVEN MY CAB HAS A WAITING LIMIT.",
+                "IS PARKING PART OF THE TREATMENT?",
+            ],
             intake_lines: [
                 "The cab meter bit me. Still running.",
                 "Easy on the thread. I'm paying cash.",
@@ -311,8 +387,19 @@ pub(super) static PATIENTS: &[PatientArchetype] = &[
             head_accessory: ThickGlasses,
             primary_color: 0x365958,
             accent_color: 0x899595,
+            wristwatch: false,
+        },
+        waiting: WaitingSpec {
+            gesture: WaitingGesture::Doze,
+            glance_period: 6.8,
+            tap_hz: 1.05,
         },
         dialogue: CharacterDialogueSpec {
+            waiting_lines: [
+                "WAKE ME WHEN I'M THE PATIENT.",
+                "I JUST DREAMT I PASSED ANATOMY.",
+                "DOES THIS COUNT AS A ROTATION?",
+            ],
             intake_lines: [
                 "Fell asleep in a revolving door.",
                 "Forty hours up. I still count stitches.",

@@ -1,12 +1,18 @@
-//! First-person coat and scrubs. All parts share the walker's yaw.
+//! First-person coat and scrubs. Feet plant independently of the view.
 //! Only the camera pitches. Distances are in metres from the floor.
 use super::{
-    clinic_fps::{LocalView, PlayerMovementState},
+    clinic_fps::{FirstPersonController, LocalView, PlayerMovementState},
+    clinic_world::{ClinicSpace, WALKER},
     geometry::Surface,
     movement::TUNE,
     style::{CHARCOAL, COTTON, DRAPE, MATTE, SLATE, STEEL},
 };
 use bevy::{light::NotShadowCaster, prelude::*};
+use bevy_rapier3d::rapier::{
+    parry::query::ShapeCastOptions,
+    prelude::{Cuboid, Pose, QueryFilter},
+};
+use std::f32::consts::{PI, TAU};
 
 // SCALABILITY (Future Physics Carry & Co-Op): keep the visual rig under
 // its owning walker. Movement and the two prop contacts also pose a remote rig.
@@ -308,44 +314,158 @@ fn link(start: Vec3, end: Vec3, length: f32) -> Transform {
         .with_scale(vec3(1., (axis.length() / length).max(0.001), 1.))
 }
 
-// No local timer. Blocked movement stops the cycle, even with WASD held.
-fn pose(state: &PlayerMovementState, yaw: Quat) -> [Transform; PARTS] {
+const WALK_THRESHOLD: f32 = 0.15;
+const HEAD_LIMIT: f32 = 45_f32.to_radians();
+const PLANT_LIMIT: f32 = 4_f32.to_radians();
+const TURN_RATE: f32 = 260_f32.to_radians();
+const STEP_ANGLE: f32 = 36_f32.to_radians();
+
+fn wrap(yaw: f32) -> f32 {
+    (yaw + PI).rem_euclid(TAU) - PI
+}
+
+fn heading(yaw: Quat) -> f32 {
+    let back = yaw * Vec3::Z;
+    back.x.atan2(back.z)
+}
+
+// Neither the camera nor the collision sweep inherits this delayed heading.
+// The hysteresis keeps both shoes planted through small corrections.
+fn steer(state: &mut PlayerMovementState, head: f32, dt: f32) {
+    let error = wrap(head - state.body_yaw);
+    let moving = state.velocity.xz().length_squared() >= WALK_THRESHOLD * WALK_THRESHOLD;
+    let turn = &mut state.turn;
+    if moving || !state.grounded {
+        state.body_yaw = wrap(state.body_yaw + error * -(-14. * dt).exp_m1());
+        *turn = default();
+        return;
+    }
+    if !turn.active && error.abs() > HEAD_LIMIT + 1e-6 {
+        turn.active = true;
+        turn.feet = [0.; 2];
+        turn.phase = if error < 0. { 0. } else { PI };
+    }
+    if turn.active && error.abs() > PLANT_LIMIT {
+        let limit = TURN_RATE * dt;
+        let step = (error * -(-18. * dt).exp_m1()).clamp(-limit, limit);
+        state.body_yaw = wrap(state.body_yaw + step);
+        turn.phase = (turn.phase + step.abs() * PI / STEP_ANGLE).rem_euclid(TAU);
+        turn.weight = 1.;
+        // The planted shoe counter-rotates against the pelvis in world space.
+        // Only its lifted partner catches up with the turn.
+        for (lag, (_, _, side)) in turn.feet.iter_mut().zip(ARMS) {
+            let lifted = (side * turn.phase.sin()).max(0.);
+            *lag = ((*lag - step) * (-48. * dt * lifted).exp()).clamp(-HEAD_LIMIT, HEAD_LIMIT);
+        }
+    } else {
+        turn.active = false;
+        turn.weight = (turn.weight - dt / 0.07).max(0.);
+    }
+}
+
+pub(super) fn orient(
+    time: Res<Time>,
+    view: Res<LocalView>,
+    mut player: Single<(&Transform, &mut PlayerMovementState)>,
+) {
+    if view.show_body() {
+        let (root, state) = &mut *player;
+        steer(state, heading(root.rotation), time.delta_secs().min(0.1));
+    }
+}
+
+// Reconstruct signed metres from the motor's measured distance phase. During
+// mid-stance the foot cancels the walker's translation exactly. Ease off at
+// either end of the contact patch to keep the knee inside its reach.
+fn foot_travel(sine: f32, radians_per_metre: f32, reach: f32) -> f32 {
+    let distance = sine.asin() / radians_per_metre;
+    let excess = (distance.abs() - 0.5 * reach).max(0.);
+    let u = (excess / reach).min(1.);
+    distance.signum() * (distance.abs() - excess + reach * u * (1. - 0.5 * u))
+}
+
+// The shoe can reach beyond the walker's radius on the leading step. Sweep
+// the whole clog from inside the capsule, before solving the knee. The proxy
+// encloses its full pitch range, with clearance underneath for the floor.
+fn clear_sole(space: &ClinicSpace, body: Quat, sole: Vec3, shoe_yaw: Quat) -> Vec3 {
+    let offset = sole.with_y(0.) + shoe_yaw * Vec3::NEG_Z * 0.063;
+    let half = vec3(0.084, 0.079, 0.175);
+    if offset.length() + half.xz().length() < TUNE.radius {
+        return sole;
+    }
+    let world = &space.world;
+    let center = world.bodies[space.player].translation();
+    let mut origin = Pose::from_translation(center + Vec3::Y * (sole.y + 0.09));
+    origin.rotation = body * shoe_yaw;
+    let query = world.query_pipeline_with_filter(QueryFilter::only_fixed().groups(WALKER));
+    if let Some((_, hit)) = query.cast_shape(
+        &origin,
+        body * offset,
+        &Cuboid::new(half),
+        ShapeCastOptions::with_max_time_of_impact(1.),
+    ) {
+        let fraction = (hit.time_of_impact - 0.005 / offset.length()).max(0.);
+        return sole - offset * (1. - fraction);
+    }
+    sole
+}
+
+// All pose inputs are physical state. No local camera query or timer.
+fn pose(state: &PlayerMovementState, yaw: Quat, space: Option<&ClinicSpace>) -> [Transform; PARTS] {
     let mut parts = [Transform::IDENTITY; PARTS];
     let floor = -state.height * 0.5 - TUNE.gap;
     let c = state.crouch;
     let tuck = state.airborne;
-    let pace = state.pace * (1. - 0.67 * tuck);
+    let pace = (state.pace * 2.4).min(1.) * (1. - 0.67 * tuck);
     let (step, swing) = state.stride.sin_cos();
-    let travel = (yaw.inverse() * state.velocity)
+    let body = Quat::from_rotation_y(state.body_yaw);
+    let twist = wrap(heading(yaw) - state.body_yaw);
+    let shoulders = Quat::from_rotation_y(0.28 * twist.clamp(-HEAD_LIMIT, HEAD_LIMIT));
+    let travel = (body.inverse() * state.velocity)
         .with_y(0.)
         .normalize_or_zero();
-    let sway = (0.014 + 0.043 * c) * pace * swing;
-    let hip = vec3(sway, floor + 0.905 - 0.495 * c, BACK);
+    let shuffle = state.turn.phase.sin() * state.turn.weight;
+    let sway = (0.014 + 0.025 * c) * pace * swing - 0.024 * shuffle;
+    let hip = vec3(
+        sway,
+        floor + 0.905 - 0.495 * c - 0.014 * shuffle.abs(),
+        BACK,
+    );
     let rise = (floor + state.eye - hip.y - 0.266) / 0.534;
     parts[0] = Transform::from_translation(hip)
-        .with_rotation(Quat::from_rotation_z(sway * 1.45))
+        .with_rotation(shoulders * Quat::from_rotation_z(sway * 1.45))
         .with_scale(vec3(1., rise, 1.));
 
-    for (i, forearm_index, side) in ARMS {
+    let rate = state.radians_per_metre();
+    for ((i, forearm_index, side), lag) in ARMS.into_iter().zip(state.turn.feet) {
         let stride = side * step * pace;
-        let lift = (side * swing).max(0.) * pace;
+        let lift = (side * swing).max(0.).powi(2) * pace;
+        let pivot = (side * shuffle).max(0.);
         let shoulder = parts[0].transform_point(vec3(side * 0.228, 0.465, -0.047));
         let counter = stride * (-travel.z + 0.45 * travel.x.abs());
-        let upper = Quat::from_rotation_z(side * 0.065)
+        let upper = shoulders
+            * Quat::from_rotation_z(side * 0.065)
             * Quat::from_rotation_x(-0.06 - counter * 0.226 + 0.07 * tuck + 0.26 * c);
         let elbow = shoulder + upper * Vec3::NEG_Y * UPPER_ARM;
         // Fold the cuffs above the bent knees instead of through the shins.
-        let forearm =
-            Quat::from_rotation_x(0.52 - counter * 0.36 + 1.46 * c + 0.36 * tuck * (1. - c));
+        let forearm = shoulders
+            * Quat::from_rotation_x(0.52 - counter * 0.36 + 1.46 * c + 0.36 * tuck * (1. - c));
         parts[i] = Transform::from_translation(shoulder).with_rotation(upper);
         parts[i + 1] = Transform::from_translation(elbow).with_rotation(forearm);
         parts[forearm_index] = parts[i + 1];
 
-        let sole = vec3(
-            side * (0.119 + 0.044 * c) + travel.x * stride * 0.046,
-            floor + 0.084 * lift + tuck * (0.114 + side * 0.021),
-            -0.053 - 0.017 * c + travel.z * stride * 0.139 + 0.032 * tuck,
-        );
+        let plant = Quat::from_rotation_y(lag * state.turn.weight);
+        let sole = plant
+            * vec3(
+                side * (0.119 + 0.044 * c + pivot * 0.012)
+                    + travel.x * side * pace * foot_travel(step, rate, 0.055),
+                floor + 0.084 * lift + 0.052 * pivot + tuck * (0.114 + side * 0.021),
+                -0.053 - 0.017 * c
+                    + 0.032 * tuck
+                    + travel.z * side * pace * foot_travel(step, rate, 0.176 - 0.06 * c),
+            );
+        let shoe_yaw = plant * Quat::from_rotation_y(-side * (0.11 + 0.16 * c));
+        let sole = space.map_or(sole, |space| clear_sole(space, body, sole, shoe_yaw));
         let ankle = sole + Vec3::Y * 0.112;
         let pelvis = hip + vec3(side * 0.101, 0., -0.076);
         let axis = ankle - pelvis;
@@ -359,9 +479,15 @@ fn pose(state: &PlayerMovementState, yaw: Quat) -> [Transform; PARTS] {
         parts[i + 2] = link(pelvis, knee, SEGMENT);
         parts[i + 3] = link(knee, ankle, SEGMENT);
         parts[i + 4] = Transform::from_translation(sole).with_rotation(
-            Quat::from_rotation_y(-side * (0.11 + 0.16 * c))
-                * Quat::from_rotation_x(0.15 * lift - 0.145 * tuck),
+            shoe_yaw * Quat::from_rotation_x(0.15 * lift + 0.12 * pivot - 0.145 * tuck),
         );
+    }
+    // The parent remains at view yaw for picking and carry. Convert the pose
+    // back to that space before fit_arms resolves the exact world contacts.
+    let local = yaw.inverse() * body;
+    for part in &mut parts {
+        part.translation = local * part.translation;
+        part.rotation = local * part.rotation;
     }
     parts
 }
@@ -420,7 +546,7 @@ pub(super) fn animate(
     view: Res<LocalView>,
     carry: Option<Res<super::carry::CarryVisuals>>,
     socket: Single<&Transform, (With<CarrySocket>, Without<DoctorPart>)>,
-    player: Single<(&PlayerMovementState, &Transform)>,
+    player: Single<(&PlayerMovementState, &Transform, &FirstPersonController)>,
     mut rig: Single<&mut Visibility, With<DoctorBodyRig>>,
     mut parts: Query<(&DoctorPart, &mut Transform), Without<PlayerMovementState>>,
 ) {
@@ -429,8 +555,8 @@ pub(super) fn animate(
         return;
     }
     rig.set_if_neq(Visibility::Inherited);
-    let (state, transform) = *player;
-    let mut poses = pose(state, transform.rotation);
+    let (state, transform, controller) = *player;
+    let mut poses = pose(state, transform.rotation, Some(controller.clinic_space()));
     if let Some(frame) = carry
         && let Some(hands) = frame.hands
     {
@@ -452,6 +578,44 @@ mod tests {
     use super::*;
     use std::f32::consts::FRAC_PI_2;
 
+    fn pose(state: &PlayerMovementState, yaw: Quat) -> [Transform; PARTS] {
+        super::pose(state, yaw, None)
+    }
+
+    #[test]
+    fn extended_clog_clears_a_closed_door_without_shortening_an_open_stride() {
+        use super::super::{hospital_doors::PORTALS, movement::capsule};
+        use bevy_rapier3d::prelude::RigidBody;
+        let panel = PORTALS[0].panel(3, 0.);
+        let mut state = standing();
+        state.pace = 1.;
+        state.stride = FRAC_PI_2;
+        let free = pose(&state, Quat::IDENTITY)[10];
+        let shoe = |gap| {
+            let origin = vec3(
+                panel.center().x - 0.119,
+                state.height * 0.5 + TUNE.gap,
+                panel.max.z + gap,
+            );
+            let room = ClinicSpace::build(
+                default(),
+                origin,
+                RigidBody::KinematicPositionBased,
+                &capsule(state.height),
+            );
+            super::pose(&state, Quat::IDENTITY, Some(&room))[10]
+        };
+        assert_eq!(shoe(0.80), free);
+        let gap = TUNE.radius + TUNE.gap;
+        let tucked = shoe(gap);
+        assert_eq!(tucked.translation.y, free.translation.y);
+        for x in [-0.0815, 0.0815] {
+            let toe = vec3(x, 0.039, -0.215);
+            assert!(free.transform_point(toe).z < -gap);
+            assert!(tucked.transform_point(toe).z > -gap);
+        }
+    }
+
     fn standing() -> PlayerMovementState {
         PlayerMovementState {
             height: 1.8,
@@ -461,6 +625,70 @@ mod tests {
             pace: 0.,
             ..default()
         }
+    }
+
+    #[test]
+    fn head_turns_first_then_feet_shuffle_past_the_threshold_and_settle() {
+        let mut state = standing();
+        state.velocity = Vec3::ZERO;
+        let dt = 1. / 120.;
+        let neutral = pose(&state, Quat::IDENTITY);
+        for head in [-HEAD_LIMIT, HEAD_LIMIT] {
+            steer(&mut state, head, dt);
+            assert_eq!(state.body_yaw, 0.);
+            assert!(!state.turn.active);
+            let yaw = Quat::from_rotation_y(head);
+            let stance = pose(&state, yaw);
+            assert!((heading(yaw * stance[0].rotation) - head * 0.28).abs() < 1e-5);
+            for shoe in [5, 10] {
+                assert!(
+                    (yaw * stance[shoe].translation).distance(neutral[shoe].translation) < 1e-5
+                );
+            }
+        }
+        let mut lift = [0_f32; 2];
+        let head = Quat::from_rotation_y(FRAC_PI_2);
+        for _ in 0..120 {
+            let previous = state.body_yaw;
+            steer(&mut state, FRAC_PI_2, dt);
+            assert!(wrap(state.body_yaw - previous).abs() <= TURN_RATE * dt + 1e-6);
+            let feet = pose(&state, head);
+            for (height, shoe) in lift.iter_mut().zip([5, 10]) {
+                let dy = feet[shoe].translation.y - neutral[shoe].translation.y;
+                assert!(dy >= -1e-6);
+                *height = height.max(dy);
+            }
+        }
+        assert!(lift.into_iter().all(|h| (0.04..0.06).contains(&h)));
+        assert!((state.body_yaw - FRAC_PI_2).abs() <= PLANT_LIMIT);
+        assert!(!state.turn.active);
+        assert_eq!(state.turn.weight, 0.);
+    }
+
+    #[test]
+    fn steer_takes_short_arc_through_pi_and_planted_sole_cancels_travel() {
+        let mut state = standing();
+        state.body_yaw = 179_f32.to_radians();
+        state.velocity = Vec3::ZERO;
+        let before = state.body_yaw;
+        steer(&mut state, -123_f32.to_radians(), 1. / 60.);
+        assert!(state.body_yaw < 0. && wrap(state.body_yaw - before) > 0.);
+        state.velocity = Vec3::NEG_Z * TUNE.walk;
+        let before = state.body_yaw;
+        steer(&mut state, 179_f32.to_radians(), 1. / 60.);
+        assert!(!state.turn.active);
+        assert!((-0.02..0.).contains(&wrap(state.body_yaw - before)));
+        state.body_yaw = 0.;
+        state.pace = 1.;
+        let start = pose(&state, Quat::IDENTITY)[5];
+        state.stride += 0.04 * state.radians_per_metre();
+        let end = pose(&state, Quat::IDENTITY)[5];
+        assert!(
+            start
+                .translation
+                .distance(end.translation + 0.04 * Vec3::NEG_Z)
+                < 1e-5
+        );
     }
 
     #[test]

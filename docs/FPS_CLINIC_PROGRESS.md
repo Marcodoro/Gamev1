@@ -1,3 +1,29 @@
+# Minor Complications · Stage 3B.1 · Carry and clinic polish · v0.9.12.6
+
+Working baseline `bd336d9`. The [carry guide](BLACK_MARKET_AND_CARRY_BIBLE.md), [movement guide](MOVEMENT_AND_CAMERA_BIBLE.md) and [code map](CODE_MAP.md) describe the current controls. Earlier entries below preserve their original results.
+
+## What changed
+
+- A missed F press fell through to `release_hands`. The underlying ten-slot grid already limited capacity. Tap F now only gathers when cradling. Hold F for 350 ms with progress feedback or tap G to release. F still drops a box immediately. The 13.5 cm assist checks visibility after direct hits. An off-axis item cannot redirect a bay stocking burst.
+- Installation used a radius check that stalled on loose items. `carry_install.rs` tests rotated extents in the rack envelope, including 8 cm of front clearance. Boxes get first choice of clear floor space, then loose items. Each move reserves its new position before the next search and wakes the dynamic body. Only the walker can postpone fitting.
+- `walk → doctor_body::orient → carry::simulate → carry::present → doctor_body::animate` keeps camera-relative palms aligned. The 90 Hz cargo world has a group 4 sensor from 1 cm to 92 cm above the feet. Its bounded horizontal response affects free cargo alone. The walking controller still sees only static architecture. Standing turns begin past 45°, ease at up to 260°/s, shuffle and settle within 4°. The gait measures ground travel.
+- Six seated gestures and 18 remarks use seat and patient identity. The first remark is eligible after 22–28 s. One speaker at a time gets a 3.5 s line with a 0.55 s fade, suppressed outside focused Reception roam. Exam uses the patient's skin at the abdominal site and keeps a fitted upper fold. OP keeps the gown.
+- Fourteen independently tagged wear sites cover damaged glass, plaster, ceilings, linoleum, drains and entry paving. The pail uses the original bin footprint. There are no new shadow lights, save fields, market actions or network dependencies.
+
+## Review and verification
+
+The first independent review caught shoe reach near jambs, the full-cradle label, bay targeting near a loose vial and invalidating stationary renders every tick. A fixed-world shoe sweep now constrains the toe before the knee solve. Full hands always read HANDS FULL. Clear bays retain stocking priority. Seated gestures sample at 24 Hz. The second source review verified those fixes. Geometry checks also caught pipe supports and drain fasteners too close to nearby faces. The test measures tilted finishes along the actual face normal and rejects a 9 mm overlay.
+
+- Locked check passed without warnings. All 39 carry and 217 OP/clinic tests passed. The full suite passed 276 of 278. The same two legacy stock assertions at `src/tests.rs:2004` and `:2082` still fail with the values recorded below. Those paths were left alone.
+- Clean locked debug and release builds passed after removing the temporary script. An isolated release copy created the game window on Intel Iris Xe / DX12 and ran for 27 seconds without a logged error or panic. Focused rustfmt and `git diff --check` passed.
+- An isolated scripted debug run on Intel Iris Xe / DX12 showed staggered seated poses, the watch gesture, the first-person walking pose, damaged glazing, the pail, exterior drain and unobstructed DELIVERY pad. The temporary capture hook was removed. The remark chip, focus/station suppression and six-profile Exam material coverage were checked in tests. No manual full shift or frame-time benchmark was performed.
+
+## Quick route
+
+Stay by the bench for half a minute. Look down and turn past 45°, then walk along a closed door. Try an Exam lift on a torso chart. Take a delivery box to STAFF ONLY, open it and pour some items. Gather with F, deliberately miss and try both drop gestures. Walk through the pile, then preview or buy racks while loose items touch the back wall. Verify floor clearance and whole-box and loose stocking.
+
+---
+
 # Minor Complications · Stage 3B.1 · Carry Pass B
 
 See [handling and controls](BLACK_MARKET_AND_CARRY_BIBLE.md) and the [code map](CODE_MAP.md). Older 4/4 counts and velocity-following notes below describe earlier builds.

@@ -79,10 +79,21 @@ pub(super) struct Drive {
     pub hop: bool,
 }
 
+#[derive(Default)]
+pub(super) struct TurnStep {
+    pub active: bool,
+    pub phase: f32,
+    pub weight: f32,
+    pub feet: [f32; 2],
+}
+
 // SCALABILITY (Future Physics Carry & Co-Op): replicate physical pose, travel,
 // stance and gait from this component. Mouse, lens and UI stay on the client.
 #[derive(Component)]
 pub(super) struct PlayerMovementState {
+    // The walker transform owns view yaw. Feet + cargo proxy share this heading.
+    pub(super) body_yaw: f32,
+    pub(super) turn: TurnStep,
     pub height: f32,
     pub eye: f32,
     pub crouch: f32,
@@ -99,6 +110,8 @@ pub(super) struct PlayerMovementState {
 impl Default for PlayerMovementState {
     fn default() -> Self {
         Self {
+            body_yaw: 0.,
+            turn: default(),
             height: TUNE.standing,
             eye: TUNE.eye,
             crouch: 0.,
@@ -120,7 +133,19 @@ fn response(rate: f32, dt: f32) -> f32 {
 }
 
 impl PlayerMovementState {
+    pub(super) fn radians_per_metre(&self) -> f32 {
+        TUNE.stride_per_m * (1. + 0.34 * self.crouch)
+    }
+
+    fn advance_stride(&mut self, travel: f32) {
+        if self.pace > 0. {
+            self.stride =
+                (self.stride + travel * self.radians_per_metre()).rem_euclid(std::f32::consts::TAU);
+        }
+    }
+
     pub fn pause(&mut self) {
+        self.turn = default();
         self.planar = Vec2::ZERO;
         self.velocity = Vec3::ZERO;
         self.pace = 0.;
@@ -349,16 +374,38 @@ impl Motor<'_> {
             state.crouch = target;
         }
         state.eye = TUNE.eye.lerp(TUNE.low_eye, state.crouch);
-        if state.pace > 0. {
-            state.stride = (state.stride + travel * TUNE.stride_per_m * (1. + 0.34 * state.crouch))
-                .rem_euclid(std::f32::consts::TAU);
-        }
+        state.advance_stride(travel);
         let tuck = if state.grounded { 0. } else { 1. };
         state.airborne += (tuck - state.airborne) * response(TUNE.eye_rate, total);
         if state.airborne < 0.0001 {
             state.airborne = 0.;
         }
         impact
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn stride_tracks_measured_distance_at_any_frame_rate_and_stops_when_blocked() {
+    for crouch in [0., 1.] {
+        let run = |hz: usize| {
+            let mut state = PlayerMovementState {
+                crouch,
+                pace: 0.7,
+                ..default()
+            };
+            for _ in 0..hz {
+                state.advance_stride(1. / hz as f32);
+            }
+            assert!((state.stride - state.radians_per_metre()).abs() < 1e-5);
+            let planted = state.stride;
+            state.advance_stride(0.);
+            state.pause();
+            state.advance_stride(0.5);
+            assert_eq!(state.stride, planted);
+            planted
+        };
+        assert!((run(60) - run(120)).abs() < 1e-5);
     }
 }
 

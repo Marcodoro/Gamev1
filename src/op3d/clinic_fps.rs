@@ -297,6 +297,10 @@ pub(super) fn spawn(commands: &mut Commands) -> Entity {
 }
 
 impl FirstPersonController {
+    pub(super) fn clinic_space(&self) -> &ClinicSpace {
+        &self.space
+    }
+
     fn new(owned: OwnedUpgrades, foot: Vec3, kind: RigidBody, shape: &Collider) -> Self {
         Self {
             space: Box::new(ClinicSpace::build(owned, center(foot), kind, shape)),
@@ -483,6 +487,7 @@ pub(super) fn hud(commands: &mut Commands, parent: Entity) {
             },
         ))
         .id();
+    super::clinic_waiting::hud(commands, parent);
     for (field, size) in [
         (Readout::Dot, 16.),
         (Readout::Notice, 16.),
@@ -669,7 +674,7 @@ pub(super) fn display(
             },
             Readout::Panel => match overlay {
                 Overlay::Pause => {
-                    s.push_str("CLINIC PAUSED\n\nWASD    WALK     SHIFT    SPRINT\nCTRL/C  CROUCH   SPACE    HOP\nE       INTERACT / RACK / SCOOP\nF       GRAB / TAKE / DROP    RMB  TOSS\nR       OPEN / CLOSE    LMB  STOCK / POUR\n\nESC     RESUME\nM       MAIN MENU");
+                    s.push_str("CLINIC PAUSED\n\nWASD    WALK     SHIFT    SPRINT\nCTRL/C  CROUCH   SPACE    HOP\nE       INTERACT / RACK / SCOOP\nF       GRAB / TAKE / DROP BOX    RMB  TOSS\nHOLD F OR G    DROP STACK\nR       OPEN / CLOSE    LMB  STOCK / POUR\n\nESC     RESUME\nM       MAIN MENU");
                 }
                 Overlay::Supply => {
                     s.push_str("SUPPLY SHELF\n\nSTOCK ACCESS — STEP 2\n\nESC  CLOSE")

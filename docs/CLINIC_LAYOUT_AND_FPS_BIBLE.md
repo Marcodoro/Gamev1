@@ -31,7 +31,7 @@ Openings are 1.92 wide by 2.30 high, with 0.16 thick walls. Retain at least 1.6 
 
 The new south Office opening leads into a 4.20 × 3.20 m utility room. The rear wall ends at Z 12.68, leaving 1.82 m before the fence. The outside delivery pad spans X −1.20…0.90, Z 9.62…11.32. Walk from it through the street door and Reception, turn into the Office, then turn south. The private observation window remains clear.
 
-Use the [carry guide](BLACK_MARKET_AND_CARRY_BIBLE.md) and [Office handoff](BLENDER_ASSET_HANDOFF.md). The optional rack occupies X 3.71…6.11, Z 11.90…12.46, height 1.94. Keep loose parcels dynamic, use F to take and release, RMB to toss and E for doors or a clear shelf bay. Preserve the doctor's independent grounding and station input.
+Use the [carry guide](BLACK_MARKET_AND_CARRY_BIBLE.md) and [Office handoff](BLENDER_ASSET_HANDOFF.md). The optional rack occupies X 3.71…6.11, Z 11.90…12.46, height 1.94. During fitting, relocate loose items inside the rack envelope plus 0.08 m on the aisle side. Wait only for the walker to step clear. F takes or releases a parcel. Tap F to gather individual items. Hold F or tap G to drop the stack. RMB tosses and E operates doors or a clear shelf bay. Preserve the doctor's independent grounding and station input.
 
 ## Admission and treatment
 
@@ -53,5 +53,7 @@ Use the [carry guide](BLACK_MARKET_AND_CARRY_BIBLE.md) and [Office handoff](BLEN
 ## Readable route and condition
 
 Use permanent lettered header plaques at X −5.80 and 0 on Z 3.08 (Diagnose and OP), X 2.73 on Z 7.65 (Office) and X −2.60 on Z 9.24 (street). Keep the 1.92 m clear openings. Preserve the Office observation pane and exterior views through the undamaged windows.
+
+Use `clinic_wear.rs` for repair sites. Each `DecayElement` bakes its local geometry once, keeps a stable ID and repair trade, and shares the existing matte material. Preserve the observation sightline, door pockets, delivery slab and Exam camera. Keep the dented pail inside the existing Reception bin footprint.
 
 Weather the west pane near Z 7.47 and south pane near X 0.575. Use separate crack, tape and timber layers at least 0.020 m apart. The entrance demand follows its moving leaf and clears the jamb. Keep HEALTH REVIEW on the south glass and Office board. Tie the bill piles, OVERDUE and extra FINAL NOTICE layer to the ledger. All are visual batches with no collision or interaction surface.
